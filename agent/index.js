@@ -1,0 +1,252 @@
+'use strict'
+
+const http = require('http')
+const fs = require('fs')
+const path = require('path')
+const crypto = require('crypto')
+
+const ROOT = path.join(__dirname, '..')
+const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
+const STATE_FILE = path.join(DATA_DIR, 'state.json')
+const SOCKET_PATH = process.env.PANEL_SOCKET || path.join(DATA_DIR, 'agent.sock')
+const NOTIFY_SOCKET = process.env.NOTIFY_SOCKET
+
+const startedAt = Date.now()
+
+// ---- logging ---------------------------------------------------------------
+
+function redact(value) {
+  return String(value)
+    .replace(/(accessToken|authorization|token|user_code)("?\s*[:=]\s*"?)[A-Za-z0-9._~+/=-]{8,}/gi, '$1$2[redacted]')
+    .replace(/[A-Z0-9]{4}-[A-Z0-9]{4}/g, (m) => (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(m) ? '[code]' : m))
+}
+
+function log(message) {
+  console.log(`${new Date().toISOString()} ${redact(message)}`)
+}
+
+// ---- systemd notify --------------------------------------------------------
+
+// Node's dgram module cannot write to a unix datagram socket, so use the
+// systemd client for READY=1 / WATCHDOG=1. It exits immediately.
+function notify(text) {
+  if (!NOTIFY_SOCKET) return
+  require('child_process').execFile('systemd-notify', [text], { timeout: 2000 }, () => {})
+}
+
+// ---- state -----------------------------------------------------------------
+
+function emptyState() {
+  return {
+    version: 1,
+    settings: {
+      joinDelayMs: null,
+      extraCommands: [],
+      antiIdle: false,
+      webhookUrl: '',
+      detailedLogs: false,
+      staggerMs: 2000
+    },
+    accounts: [],
+    servers: [],
+    bots: []
+  }
+}
+
+function validState(candidate) {
+  return !!candidate && typeof candidate === 'object' &&
+    Array.isArray(candidate.accounts) && Array.isArray(candidate.servers) && Array.isArray(candidate.bots) &&
+    !!candidate.settings && typeof candidate.settings === 'object'
+}
+
+function readStateFile(file) {
+  const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (!validState(parsed)) throw new Error('state shape is invalid')
+  return parsed
+}
+
+function loadState() {
+  try {
+    return readStateFile(STATE_FILE)
+  } catch (err) {
+    if (err.code !== 'ENOENT') log(`state.json unreadable (${err.message}); trying state.json.bak`)
+    try {
+      const backup = readStateFile(STATE_FILE + '.bak')
+      log('recovered state from state.json.bak')
+      return backup
+    } catch (bakErr) {
+      if (bakErr.code !== 'ENOENT') log(`state.json.bak unreadable (${bakErr.message}); starting with empty state`)
+      return emptyState()
+    }
+  }
+}
+
+const state = loadState()
+let saveTimer = null
+
+function persist() {
+  const json = JSON.stringify(state, null, 2)
+  const tmp = STATE_FILE + '.tmp'
+  fs.writeFileSync(tmp, json, { mode: 0o600 })
+  if (fs.existsSync(STATE_FILE)) {
+    try {
+      fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak')
+      fs.chmodSync(STATE_FILE + '.bak', 0o600)
+    } catch (err) {
+      log(`state backup failed: ${err.message}`)
+    }
+  }
+  fs.renameSync(tmp, STATE_FILE)
+  fs.chmodSync(STATE_FILE, 0o600)
+}
+
+function saveNow() {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  try {
+    persist()
+  } catch (err) {
+    log(`state save failed: ${err.message}`)
+  }
+}
+
+function save() {
+  if (saveTimer) return
+  saveTimer = setTimeout(() => {
+    saveTimer = null
+    saveNow()
+  }, 300)
+}
+
+// ---- helpers ---------------------------------------------------------------
+
+function sendJson(res, status, body) {
+  const payload = JSON.stringify(body)
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
+    'Cache-Control': 'no-store'
+  })
+  res.end(payload)
+}
+
+function readJson(req, limit = 16384) {
+  return new Promise((resolve, reject) => {
+    let size = 0
+    const chunks = []
+    req.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('request body too large'))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    req.on('end', () => {
+      if (chunks.length === 0) return resolve({})
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      } catch {
+        reject(new Error('invalid JSON'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
+
+function newId() {
+  return crypto.randomBytes(8).toString('hex')
+}
+
+// ---- HTTP API on the unix socket ------------------------------------------
+
+function health() {
+  return {
+    ok: true,
+    pid: process.pid,
+    uptimeSeconds: Math.round((Date.now() - startedAt) / 1000),
+    accounts: state.accounts.length,
+    servers: state.servers.length,
+    bots: state.bots.length,
+    botsRunning: state.bots.filter((b) => b.desiredState === 'running').length
+  }
+}
+
+async function route(req, res) {
+  const url = new URL(req.url, 'http://localhost')
+  const method = req.method
+
+  if (method === 'GET' && url.pathname === '/health') {
+    return sendJson(res, 200, health())
+  }
+
+  sendJson(res, 404, { error: 'not found' })
+}
+
+const server = http.createServer((req, res) => {
+  route(req, res).catch((err) => {
+    log(`request failed: ${err.stack || err.message}`)
+    if (!res.headersSent) sendJson(res, 500, { error: 'internal error' })
+    else res.end()
+  })
+})
+
+// ---- watchdog --------------------------------------------------------------
+
+function tick() {
+  if (NOTIFY_SOCKET) notify('WATCHDOG=1')
+}
+
+// ---- startup ---------------------------------------------------------------
+
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
+fs.chmodSync(DATA_DIR, 0o700)
+
+try {
+  fs.unlinkSync(SOCKET_PATH)
+} catch (err) {
+  if (err.code !== 'ENOENT') log(`could not remove stale socket: ${err.message}`)
+}
+
+server.listen(SOCKET_PATH, () => {
+  fs.chmodSync(SOCKET_PATH, 0o600)
+  log(`agent listening on ${SOCKET_PATH}`)
+  notify('READY=1')
+  notify('STATUS=agent online')
+})
+
+const watchdogTimer = setInterval(tick, 15000)
+const schedulerTimer = setInterval(() => {}, 1000)
+
+let shuttingDown = false
+function shutdown(signal) {
+  if (shuttingDown) return
+  shuttingDown = true
+  log(`received ${signal}; saving state and exiting`)
+  notify('STOPPING=1')
+  clearInterval(watchdogTimer)
+  clearInterval(schedulerTimer)
+  saveNow()
+  server.close()
+  try {
+    fs.unlinkSync(SOCKET_PATH)
+  } catch {}
+  process.exit(0)
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))
+
+process.on('uncaughtException', (err) => {
+  fs.writeSync(1, `uncaughtException: ${err && err.stack ? err.stack : err}\n`)
+  process.exit(1)
+})
+process.on('unhandledRejection', (err) => {
+  fs.writeSync(1, `unhandledRejection: ${err && err.stack ? err.stack : err}\n`)
+  process.exit(1)
+})
+
+log(`agent started (pid ${process.pid}, node ${process.version})`)

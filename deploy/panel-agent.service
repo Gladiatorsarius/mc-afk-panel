@@ -1,0 +1,19 @@
+[Unit]
+Description=mc-panel agent
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=/home/paul/.local/node22/bin/node /home/paul/mc-panel/agent/index.js
+WorkingDirectory=/home/paul/mc-panel
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+WatchdogSec=45
+MemoryMax=1G
+UMask=0077
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target

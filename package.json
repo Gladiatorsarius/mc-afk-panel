@@ -1,0 +1,21 @@
+{
+  "name": "mc-panel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Self-hosted Minecraft Java AFK bot panel",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "agent": "node agent/index.js",
+    "web": "node web/index.js",
+    "set-password": "node scripts/set-password.js",
+    "test": "node test/versions.test.js && node test/backoff.test.js && node test/authqueue.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "minecraft-data": "^3.120.0",
+    "mineflayer": "^4.39.1"
+  }
+}

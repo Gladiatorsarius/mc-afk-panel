@@ -1,0 +1,17 @@
+[Unit]
+Description=mc-panel web
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/home/paul/.local/node22/bin/node /home/paul/mc-panel/web/index.js
+WorkingDirectory=/home/paul/mc-panel
+Restart=always
+RestartSec=3
+TimeoutStopSec=20
+MemoryMax=256M
+UMask=0077
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target

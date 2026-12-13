@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mc-panel</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>mc-panel</h1>
+    <div class="agent" id="agent">
+      <span class="dot" id="agent-dot"></span>
+      <span id="agent-text">checking agent…</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card" id="status-card">
+      <h2>Status</h2>
+      <dl class="facts">
+        <dt>Agent</dt><dd id="f-agent">—</dd>
+        <dt>PID</dt><dd id="f-pid">—</dd>
+        <dt>Uptime</dt><dd id="f-uptime">—</dd>
+        <dt>Accounts</dt><dd id="f-accounts">—</dd>
+        <dt>Servers</dt><dd id="f-servers">—</dd>
+        <dt>Bots</dt><dd id="f-bots">—</dd>
+      </dl>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
