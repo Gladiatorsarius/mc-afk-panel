@@ -3,6 +3,7 @@
 const $ = (id) => document.getElementById(id)
 
 let accounts = []
+let servers = []
 let refreshTimer = null
 let sse = null
 
@@ -126,14 +127,89 @@ function startEvents() {
   })
 }
 
+// ---- servers ---------------------------------------------------------------
+
+function formatAge(timestamp) {
+  if (!timestamp) return 'never'
+  const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000))
+  if (seconds < 60) return seconds + 's ago'
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return minutes + 'm ago'
+  return Math.floor(minutes / 60) + 'h ago'
+}
+
+function renderServers(list) {
+  const container = $('servers-list')
+  container.replaceChildren()
+  if (!list.length) {
+    container.append(el('p', { class: 'muted', text: 'No servers yet.' }))
+    return
+  }
+  for (const server of list) {
+    const detail = el('div', { class: 'muted small' })
+    detail.textContent = server.host + ':' + server.port + ' · ' +
+      (server.version ? `${server.version} (protocol ${server.protocol}${server.clamped ? ', clamped' : ''})` : 'version unresolved') +
+      ' · ping ' + formatAge(server.lastPing)
+    const info = el('div', { class: 'grow' }, [el('strong', { text: server.name }), detail])
+    if (server.lastError) info.append(el('div', { class: 'error small', text: server.lastError }))
+    const test = el('button', { type: 'button', class: 'ghost', text: 'Test' })
+    test.addEventListener('click', () => testServer(server))
+    const remove = el('button', { type: 'button', class: 'danger', text: 'Remove' })
+    remove.addEventListener('click', () => removeServer(server))
+    container.append(el('div', { class: 'row item' }, [info, test, remove]))
+  }
+}
+
+async function testServer(server) {
+  showError($('server-error'), '')
+  try {
+    await api('/api/servers/' + encodeURIComponent(server.id) + '/test', { method: 'POST', body: '{}' })
+    await refresh()
+  } catch (err) {
+    showError($('server-error'), server.name + ': ' + err.message)
+    await refresh()
+  }
+}
+
+async function removeServer(server) {
+  if (!confirm(`Remove server “${server.name}”?`)) return
+  showError($('server-error'), '')
+  try {
+    await api('/api/servers/' + encodeURIComponent(server.id), { method: 'DELETE' })
+    await refresh()
+  } catch (err) {
+    showError($('server-error'), err.message)
+  }
+}
+
+$('server-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('server-error'), '')
+  const body = {
+    name: $('server-name').value,
+    host: $('server-host').value,
+    port: Number($('server-port').value)
+  }
+  try {
+    await api('/api/servers', { method: 'POST', body: JSON.stringify(body) })
+    $('server-name').value = ''
+    $('server-host').value = ''
+    await refresh()
+  } catch (err) {
+    showError($('server-error'), err.message)
+  }
+})
+
 // ---- accounts --------------------------------------------------------------
 
 async function refresh() {
   try {
     const [health, state] = await Promise.all([api('/api/health'), api('/api/state')])
     accounts = state.accounts
+    servers = state.servers
     renderHealth(health)
     renderAccounts(accounts)
+    renderServers(servers)
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')

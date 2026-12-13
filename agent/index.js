@@ -5,6 +5,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const auth = require('./auth')
+const versions = require('./versions')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -287,6 +288,26 @@ async function startLogin(account) {
 
 const loginPending = new Set()
 
+// ---- servers ---------------------------------------------------------------
+
+function findServer(id) {
+  return state.servers.find((s) => s.id === id) || null
+}
+
+function cleanHost(value) {
+  const host = String(value == null ? '' : value).trim()
+  if (!host || host.length > 255 || !/^[A-Za-z0-9._:-]+$/.test(host)) {
+    throw new Error('invalid host')
+  }
+  return host
+}
+
+function cleanPort(value) {
+  const port = Number(value)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid port')
+  return port
+}
+
 // ---- HTTP API on the unix socket ------------------------------------------
 
 function health() {
@@ -357,6 +378,95 @@ async function route(req, res) {
       await startLogin(account)
       stateChanged()
       return sendJson(res, 202, { ok: true })
+    }
+  }
+
+  if (parts[0] === 'servers') {
+    if (method === 'POST' && parts.length === 1) {
+      const body = await readJson(req)
+      let host, port
+      try {
+        host = cleanHost(body.host)
+        port = cleanPort(body.port)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      const server = {
+        id: newId(),
+        name: cleanLabel(body.name) || `${host}:${port}`,
+        host,
+        port,
+        version: null,
+        protocol: null,
+        clamped: false,
+        lastPing: null,
+        lastError: null,
+        createdAt: Date.now()
+      }
+      state.servers.push(server)
+      try {
+        const status = await versions.refreshServer(server)
+        log(`server ${server.id} resolved ${host}:${port} -> ${server.version} (protocol ${server.protocol})`)
+      } catch (err) {
+        server.lastError = redact(err.message).slice(0, 300)
+        log(`server ${server.id} ping failed: ${server.lastError}`)
+      }
+      saveNow()
+      stateChanged()
+      return sendJson(res, 201, { server })
+    }
+
+    const server = parts.length >= 2 ? findServer(parts[1]) : null
+
+    if (parts.length === 2 && server && method === 'DELETE') {
+      if (state.bots.some((bot) => bot.serverId === server.id)) {
+        return sendJson(res, 409, { error: 'server has bots attached' })
+      }
+      state.servers = state.servers.filter((s) => s.id !== server.id)
+      saveNow()
+      log(`server ${server.id} removed`)
+      stateChanged()
+      return sendJson(res, 200, { ok: true })
+    }
+
+    if (parts.length === 2 && server && (method === 'PUT' || method === 'PATCH')) {
+      const body = await readJson(req)
+      let host, port
+      try {
+        host = cleanHost(body.host === undefined ? server.host : body.host)
+        port = cleanPort(body.port === undefined ? server.port : body.port)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      server.name = cleanLabel(body.name === undefined ? server.name : body.name) || `${host}:${port}`
+      server.host = host
+      server.port = port
+      try {
+        await versions.refreshServer(server)
+        log(`server ${server.id} re-resolved -> ${server.version} (protocol ${server.protocol})`)
+      } catch (err) {
+        server.lastError = redact(err.message).slice(0, 300)
+        log(`server ${server.id} ping failed: ${server.lastError}`)
+      }
+      saveNow()
+      stateChanged()
+      return sendJson(res, 200, { server })
+    }
+
+    if (parts.length === 3 && parts[2] === 'test' && server && method === 'POST') {
+      try {
+        const result = await versions.refreshServer(server)
+        saveNow()
+        log(`server ${server.id} verified ${server.host}:${server.port} -> ${server.version} (protocol ${server.protocol})`)
+        stateChanged()
+        return sendJson(res, 200, { server, result })
+      } catch (err) {
+        server.lastError = redact(err.message).slice(0, 300)
+        saveNow()
+        log(`server ${server.id} test failed: ${server.lastError}`)
+        stateChanged()
+        return sendJson(res, 502, { error: server.lastError })
+      }
     }
   }
 

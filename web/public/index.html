@@ -48,6 +48,18 @@
       </section>
 
       <section class="card">
+        <h2>Servers</h2>
+        <div class="list" id="servers-list"></div>
+        <form id="server-form" class="row">
+          <input id="server-name" name="name" placeholder="Name (optional)" maxlength="80">
+          <input id="server-host" name="host" placeholder="Host or IP" required maxlength="255">
+          <input id="server-port" name="port" type="number" min="1" max="65535" value="25565" required class="port">
+          <button type="submit">Add server</button>
+        </form>
+        <p class="error" id="server-error" role="alert"></p>
+      </section>
+
+      <section class="card">
         <h2>Accounts</h2>
         <div class="list" id="accounts-list"></div>
         <form id="account-form" class="row">
