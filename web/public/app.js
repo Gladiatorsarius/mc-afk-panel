@@ -2,28 +2,43 @@
 
 const $ = (id) => document.getElementById(id)
 
-function setAgent(online, detail) {
-  $('agent-dot').className = 'dot ' + (online ? 'online' : 'offline')
-  $('agent-text').textContent = detail
-  $('f-agent').textContent = online ? 'online' : 'offline'
+let accounts = []
+let refreshTimer = null
+let sse = null
+
+// ---- helpers ---------------------------------------------------------------
+
+function el(tag, props, children) {
+  const node = document.createElement(tag)
+  if (props) {
+    for (const [key, value] of Object.entries(props)) {
+      if (key === 'class') node.className = value
+      else if (key === 'text') node.textContent = value
+      else node.setAttribute(key, value)
+    }
+  }
+  for (const child of children || []) {
+    if (typeof child === 'string') node.append(document.createTextNode(child))
+    else if (child) node.append(child)
+  }
+  return node
 }
 
-async function refresh() {
-  try {
-    const res = await fetch('/api/health', { cache: 'no-store' })
-    if (!res.ok) throw new Error('HTTP ' + res.status)
-    const data = await res.json()
-    setAgent(true, 'agent online')
-    $('f-pid').textContent = data.pid
-    $('f-uptime').textContent = formatDuration(data.uptimeSeconds)
-    $('f-accounts').textContent = data.accounts
-    $('f-servers').textContent = data.servers
-    $('f-bots').textContent = data.bots + ' (' + data.botsRunning + ' running)'
-  } catch {
-    setAgent(false, 'agent offline')
-    $('f-pid').textContent = '—'
-    $('f-uptime').textContent = '—'
+async function api(path, options) {
+  const res = await fetch(path, {
+    cache: 'no-store',
+    headers: { 'Content-Type': 'application/json' },
+    ...options
+  })
+  let data = {}
+  try { data = await res.json() } catch {}
+  if (!res.ok) {
+    const error = new Error(data.error || 'HTTP ' + res.status)
+    error.status = res.status
+    error.retryAfter = data.retryAfter
+    throw error
   }
+  return data
 }
 
 function formatDuration(seconds) {
@@ -35,5 +50,180 @@ function formatDuration(seconds) {
   return Math.floor(hours / 24) + 'd ' + (hours % 24) + 'h'
 }
 
-refresh()
-setInterval(refresh, 2000)
+function showError(node, message) {
+  if (node) node.textContent = message || ''
+}
+
+// ---- login -----------------------------------------------------------------
+
+async function checkSession() {
+  try {
+    const data = await api('/api/session')
+    if (data.authenticated) {
+      $('login-view').hidden = true
+      $('app-view').hidden = false
+      $('logout').hidden = false
+      startEvents()
+      await refresh()
+    } else {
+      showLogin()
+    }
+  } catch {
+    showLogin()
+  }
+}
+
+function showLogin() {
+  $('login-view').hidden = false
+  $('app-view').hidden = true
+  $('logout').hidden = true
+  if (sse) { sse.close(); sse = null }
+}
+
+$('login-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('login-error'), '')
+  try {
+    await api('/api/login', { method: 'POST', body: JSON.stringify({ password: $('password').value }) })
+    $('password').value = ''
+    await checkSession()
+  } catch (err) {
+    const wait = err.retryAfter ? ` Try again in ${err.retryAfter}s.` : ''
+    showError($('login-error'), (err.status === 401 ? 'Wrong password.' : err.message) + wait)
+  }
+})
+
+$('logout').addEventListener('click', async () => {
+  try { await api('/api/logout', { method: 'POST', body: '{}' }) } catch {}
+  showLogin()
+})
+
+// ---- live events -----------------------------------------------------------
+
+function startEvents() {
+  if (sse) return
+  sse = new EventSource('/api/events')
+  sse.addEventListener('state', () => {
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(refresh, 500)
+  })
+  sse.addEventListener('auth-code', (event) => {
+    let data = {}
+    try { data = JSON.parse(event.data) } catch {}
+    if (!data.code) return
+    const account = accounts.find((a) => a.id === data.accountId)
+    $('auth-code-label').textContent = `Enter this code for ${account ? account.label : 'the account'} at `
+    $('auth-code-link').href = data.uri || 'https://www.microsoft.com/link'
+    $('auth-code').textContent = data.code
+    $('auth-code-hint').textContent = 'Waiting for approval. This card closes when the account is ready.'
+    $('auth-code-card').hidden = false
+  })
+  sse.addEventListener('error', () => {
+    if (sse && sse.readyState === EventSource.CLOSED) {
+      sse = null
+      setTimeout(startEvents, 3000)
+    }
+  })
+}
+
+// ---- accounts --------------------------------------------------------------
+
+async function refresh() {
+  try {
+    const [health, state] = await Promise.all([api('/api/health'), api('/api/state')])
+    accounts = state.accounts
+    renderHealth(health)
+    renderAccounts(accounts)
+  } catch (err) {
+    if (err.status === 401) return showLogin()
+    setAgent(false, 'agent offline')
+  }
+}
+
+function renderHealth(data) {
+  setAgent(true, 'agent online')
+  $('f-agent').textContent = 'online'
+  $('f-pid').textContent = data.pid
+  $('f-uptime').textContent = formatDuration(data.uptimeSeconds)
+  $('f-accounts').textContent = data.accounts
+  $('f-servers').textContent = data.servers
+  $('f-bots').textContent = data.bots + ' (' + data.botsRunning + ' running)'
+}
+
+function setAgent(online, detail) {
+  $('agent-dot').className = 'dot ' + (online ? 'online' : 'offline')
+  $('agent-text').textContent = detail
+  $('f-agent').textContent = online ? 'online' : 'offline'
+}
+
+function renderAccounts(list) {
+  const container = $('accounts-list')
+  container.replaceChildren()
+  if (!list.length) {
+    container.append(el('p', { class: 'muted', text: 'No accounts yet.' }))
+    return
+  }
+  for (const account of list) {
+    const status = el('span', { class: 'badge' })
+    if (account.name) {
+      status.textContent = 'ready'
+      status.classList.add('ok')
+    } else if (account.needsLogin) {
+      status.textContent = 'needs sign-in'
+      status.classList.add('warn')
+    } else {
+      status.textContent = 'unknown'
+    }
+    const info = el('div', { class: 'grow' }, [
+      el('strong', { text: account.label }),
+      el('div', { class: 'muted small', text: account.name ? 'Microsoft: ' + account.name : 'Microsoft account not signed in' })
+    ])
+    if (account.lastError) {
+      info.append(el('div', { class: 'error small', text: account.lastError }))
+    }
+    const signIn = el('button', { type: 'button', text: account.name ? 'Re-sign in' : 'Sign in' })
+    signIn.addEventListener('click', () => loginAccount(account.id))
+    const remove = el('button', { type: 'button', class: 'danger', text: 'Remove' })
+    remove.addEventListener('click', () => removeAccount(account))
+    container.append(el('div', { class: 'row item' }, [info, status, signIn, remove]))
+  }
+  const waiting = list.some((a) => a.needsLogin && !a.lastError)
+  if (!waiting) $('auth-code-card').hidden = true
+}
+
+async function loginAccount(id) {
+  showError($('account-error'), '')
+  try {
+    await api('/api/accounts/' + encodeURIComponent(id) + '/login', { method: 'POST', body: '{}' })
+  } catch (err) {
+    showError($('account-error'), err.message)
+  }
+}
+
+async function removeAccount(account) {
+  if (!confirm(`Remove account “${account.label}”? Its cached token is deleted.`)) return
+  showError($('account-error'), '')
+  try {
+    await api('/api/accounts/' + encodeURIComponent(account.id), { method: 'DELETE' })
+    await refresh()
+  } catch (err) {
+    showError($('account-error'), err.message)
+  }
+}
+
+$('account-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('account-error'), '')
+  try {
+    await api('/api/accounts', { method: 'POST', body: JSON.stringify({ label: $('account-label').value }) })
+    $('account-label').value = ''
+    await refresh()
+  } catch (err) {
+    showError($('account-error'), err.message)
+  }
+})
+
+// ---- boot ------------------------------------------------------------------
+
+checkSession()
+setInterval(() => { if (!$('app-view').hidden) refresh() }, 5000)

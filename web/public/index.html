@@ -13,20 +13,50 @@
       <span class="dot" id="agent-dot"></span>
       <span id="agent-text">checking agent…</span>
     </div>
+    <button id="logout" class="ghost" hidden>Sign out</button>
   </header>
 
   <main>
-    <section class="card" id="status-card">
-      <h2>Status</h2>
-      <dl class="facts">
-        <dt>Agent</dt><dd id="f-agent">—</dd>
-        <dt>PID</dt><dd id="f-pid">—</dd>
-        <dt>Uptime</dt><dd id="f-uptime">—</dd>
-        <dt>Accounts</dt><dd id="f-accounts">—</dd>
-        <dt>Servers</dt><dd id="f-servers">—</dd>
-        <dt>Bots</dt><dd id="f-bots">—</dd>
-      </dl>
+    <section id="login-view" class="card narrow" hidden>
+      <h2>Sign in to the panel</h2>
+      <form id="login-form">
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <button type="submit">Sign in</button>
+        <p class="error" id="login-error" role="alert"></p>
+      </form>
     </section>
+
+    <div id="app-view" hidden>
+      <section class="card">
+        <h2>Status</h2>
+        <dl class="facts">
+          <dt>Agent</dt><dd id="f-agent">—</dd>
+          <dt>PID</dt><dd id="f-pid">—</dd>
+          <dt>Uptime</dt><dd id="f-uptime">—</dd>
+          <dt>Accounts</dt><dd id="f-accounts">—</dd>
+          <dt>Servers</dt><dd id="f-servers">—</dd>
+          <dt>Bots</dt><dd id="f-bots">—</dd>
+        </dl>
+      </section>
+
+      <section class="card" id="auth-code-card" hidden>
+        <h2>Microsoft sign-in</h2>
+        <p id="auth-code-label">Enter this code at <a id="auth-code-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">microsoft.com/link</a>:</p>
+        <p class="code" id="auth-code"></p>
+        <p class="muted" id="auth-code-hint">Waiting for approval. This card closes when the account is ready.</p>
+      </section>
+
+      <section class="card">
+        <h2>Accounts</h2>
+        <div class="list" id="accounts-list"></div>
+        <form id="account-form" class="row">
+          <input id="account-label" name="label" placeholder="Label (optional)" maxlength="80">
+          <button type="submit">Add account</button>
+        </form>
+        <p class="error" id="account-error" role="alert"></p>
+      </section>
+    </div>
   </main>
 
   <script src="/app.js"></script>

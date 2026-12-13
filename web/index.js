@@ -2,18 +2,129 @@
 
 const express = require('express')
 const http = require('http')
+const fs = require('fs')
 const path = require('path')
+const crypto = require('crypto')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
 const SOCKET_PATH = process.env.PANEL_SOCKET || path.join(DATA_DIR, 'agent.sock')
+const PASSWORD_FILE = path.join(DATA_DIR, 'password.json')
+const SECRET_FILE = path.join(DATA_DIR, 'session-secret')
 const HOST = '127.0.0.1'
 const PORT = Number(process.env.PANEL_PORT || 3005)
+const SECURE = process.env.PANEL_SECURE === '1'
+const COOKIE = 'panel_session'
+const SESSION_MS = 7 * 24 * 60 * 60 * 1000
+const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
+const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
+
+fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
+
+// ---- credentials -----------------------------------------------------------
+
+let credCache = { password: null, secret: null, stamp: '' }
+
+function loadCredentials() {
+  try {
+    const stamp = [PASSWORD_FILE, SECRET_FILE]
+      .map((file) => {
+        try { return fs.statSync(file).mtimeMs } catch { return 0 }
+      })
+      .join(':')
+    if (stamp === credCache.stamp) return credCache
+    const password = JSON.parse(fs.readFileSync(PASSWORD_FILE, 'utf8'))
+    const secret = fs.readFileSync(SECRET_FILE, 'utf8').trim()
+    if (!password.salt || !password.hash || !secret) throw new Error('incomplete credentials')
+    credCache = { password, secret, stamp }
+    return credCache
+  } catch {
+    return { password: null, secret: null, stamp: '' }
+  }
+}
+
+function hashPassword(password, params) {
+  return crypto.scryptSync(password, Buffer.from(params.salt, 'hex'), params.keylen, {
+    N: params.N, r: params.r, p: params.p, maxmem: 128 * 1024 * 1024
+  })
+}
+
+function verifyPassword(password) {
+  const { password: params } = loadCredentials()
+  if (!params) return false
+  try {
+    const expected = Buffer.from(params.hash, 'hex')
+    const actual = hashPassword(password, params)
+    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
+  } catch {
+    return false
+  }
+}
+
+// ---- sessions --------------------------------------------------------------
+
+function sign(exp) {
+  const { secret } = loadCredentials()
+  if (!secret) return null
+  return crypto.createHmac('sha256', secret).update(`session:${exp}`).digest('base64url')
+}
+
+function makeCookie() {
+  const exp = Date.now() + SESSION_MS
+  const signature = sign(exp)
+  if (!signature) return null
+  return `${COOKIE}=${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_MS / 1000)}${SECURE ? '; Secure' : ''}`
+}
+
+function parseCookies(header) {
+  const out = {}
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=')
+    if (index < 0) continue
+    out[part.slice(0, index).trim()] = part.slice(index + 1).trim()
+  }
+  return out
+}
+
+function authenticated(req) {
+  const value = parseCookies(req.headers.cookie)[COOKIE]
+  if (!value) return false
+  const [exp, signature] = value.split('.')
+  const expected = sign(Number(exp))
+  if (!expected || !signature) return false
+  const a = Buffer.from(signature)
+  const b = Buffer.from(expected)
+  return a.length === b.length && crypto.timingSafeEqual(a, b) && Number(exp) > Date.now()
+}
+
+// ---- global login failure limiter ------------------------------------------
+
+const limiter = { failures: 0, firstFailure: 0, lockedUntil: 0 }
+const LIMIT = 5
+const LIMIT_WINDOW_MS = 60 * 1000
+
+function limiterBlocked() {
+  return limiter.lockedUntil > Date.now()
+}
+
+function limiterFail() {
+  const now = Date.now()
+  if (!limiter.firstFailure || now - limiter.firstFailure > LIMIT_WINDOW_MS) {
+    limiter.firstFailure = now
+    limiter.failures = 0
+  }
+  limiter.failures += 1
+  if (limiter.failures >= LIMIT) limiter.lockedUntil = now + LIMIT_WINDOW_MS
+}
+
+// ---- app -------------------------------------------------------------------
 
 const app = express()
 app.disable('x-powered-by')
 
 app.use((req, res, next) => {
+  const host = String(req.headers.host || '')
+  if (!ALLOWED_HOSTS.has(host)) return res.status(403).json({ error: 'host not allowed' })
   res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'no-referrer')
@@ -22,6 +133,21 @@ app.use((req, res, next) => {
 })
 
 app.use(express.json({ limit: '16kb' }))
+
+function requireJson(req, res, next) {
+  if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
+    return res.status(415).json({ error: 'JSON required' })
+  }
+  if (!ALLOWED_ORIGINS.has(String(req.headers.origin || ''))) {
+    return res.status(403).json({ error: 'origin not allowed' })
+  }
+  next()
+}
+
+function requireSession(req, res, next) {
+  if (!authenticated(req)) return res.status(401).json({ error: 'not signed in' })
+  next()
+}
 
 function proxy(req, res, agentPath) {
   const body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : null
@@ -47,12 +173,40 @@ function proxy(req, res, agentPath) {
     if (!res.headersSent) res.status(503).json({ error: 'agent unavailable', detail: err.message })
     else res.end()
   })
-  req.on('close', () => upstream.destroy())
+  res.on('close', () => {
+    if (!res.writableEnded) upstream.destroy()
+  })
   if (body) upstream.write(body)
   upstream.end()
 }
 
-app.all('/api/*', (req, res) => {
+app.get('/api/session', (req, res) => {
+  res.json({ authenticated: authenticated(req) })
+})
+
+app.post('/api/login', requireJson, (req, res) => {
+  if (limiterBlocked()) {
+    return res.status(429).json({ error: 'too many attempts', retryAfter: Math.ceil((limiter.lockedUntil - Date.now()) / 1000) })
+  }
+  const password = typeof req.body.password === 'string' ? req.body.password : ''
+  if (!loadCredentials().secret) return res.status(503).json({ error: 'password not set; run npm run set-password' })
+  if (!password || !verifyPassword(password)) {
+    limiterFail()
+    return res.status(401).json({ error: 'invalid password' })
+  }
+  limiter.failures = 0
+  limiter.lockedUntil = 0
+  const cookie = makeCookie()
+  res.setHeader('Set-Cookie', cookie)
+  res.json({ ok: true })
+})
+
+app.post('/api/logout', requireJson, requireSession, (req, res) => {
+  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${SECURE ? '; Secure' : ''}`)
+  res.json({ ok: true })
+})
+
+app.all('/api/*', requireSession, (req, res) => {
   proxy(req, res, req.originalUrl.slice(4))
 })
 

@@ -4,6 +4,7 @@ const http = require('http')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const auth = require('./auth')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -84,6 +85,11 @@ function loadState() {
 const state = loadState()
 let saveTimer = null
 
+// fill settings keys missing from older state files
+for (const [key, value] of Object.entries(emptyState().settings)) {
+  if (state.settings[key] === undefined) state.settings[key] = value
+}
+
 function persist() {
   const json = JSON.stringify(state, null, 2)
   const tmp = STATE_FILE + '.tmp'
@@ -161,6 +167,126 @@ function newId() {
   return crypto.randomBytes(8).toString('hex')
 }
 
+// ---- server-sent events ----------------------------------------------------
+
+const sseClients = new Set()
+
+function sseBroadcast(type, data) {
+  const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
+  for (const client of sseClients) {
+    client.queue.push(frame)
+    if (client.queue.length > 200) client.queue.shift()
+  }
+}
+
+// Queue frames and flush once per second: SSE stays <= 1 Hz for state churn.
+setInterval(() => {
+  for (const client of sseClients) {
+    if (!client.queue.length) continue
+    const payload = client.queue.join('')
+    client.queue.length = 0
+    try {
+      client.res.write(payload)
+    } catch {
+      sseClients.delete(client)
+    }
+  }
+}, 1000)
+
+function openSse(req, res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-store',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no'
+  })
+  res.write('event: hello\ndata: {"ok":true}\n\n')
+  const client = { res, queue: [] }
+  sseClients.add(client)
+  req.on('close', () => sseClients.delete(client))
+}
+
+function stateChanged() {
+  save()
+  sseBroadcast('state', { at: Date.now() })
+}
+
+// ---- accounts --------------------------------------------------------------
+
+function findAccount(id) {
+  return state.accounts.find((a) => a.id === id) || null
+}
+
+function publicAccount(account) {
+  return {
+    id: account.id,
+    label: account.label,
+    name: account.name || null,
+    hasCache: auth.hasCache(account.id),
+    needsLogin: !!account.needsLogin,
+    lastError: account.lastError || null,
+    createdAt: account.createdAt
+  }
+}
+
+function publicState() {
+  return {
+    settings: state.settings,
+    accounts: state.accounts.map(publicAccount),
+    servers: state.servers,
+    bots: state.bots.map((bot) => ({
+      id: bot.id,
+      name: bot.name,
+      accountId: bot.accountId,
+      serverId: bot.serverId,
+      desiredState: bot.desiredState,
+      joinCommand: bot.joinCommand || '',
+      createdAt: bot.createdAt
+    }))
+  }
+}
+
+function cleanLabel(value) {
+  return String(value == null ? '' : value).trim().slice(0, 80)
+}
+
+async function startLogin(account) {
+  if (loginPending.has(account.id)) return false
+  loginPending.add(account.id)
+  auth
+    .runExclusive(account.id, () =>
+      auth.signIn(account.id, (code) => {
+        sseBroadcast('auth-code', {
+          accountId: account.id,
+          code: String(code.user_code || ''),
+          uri: String(code.verification_uri || 'https://www.microsoft.com/link'),
+          expiresIn: Number(code.expires_in) || 900
+        })
+        log(`device code issued for account ${account.id}`)
+      })
+    )
+    .then((profile) => {
+      account.name = profile.name || account.name || null
+      account.needsLogin = false
+      account.lastError = null
+      saveNow()
+      log(`account ${account.id} signed in as ${account.name}`)
+    })
+    .catch((err) => {
+      account.needsLogin = true
+      account.lastError = redact(err && err.message ? err.message : String(err)).slice(0, 300)
+      saveNow()
+      log(`sign-in failed for account ${account.id}: ${account.lastError}`)
+    })
+    .finally(() => {
+      loginPending.delete(account.id)
+      stateChanged()
+    })
+  return true
+}
+
+const loginPending = new Set()
+
 // ---- HTTP API on the unix socket ------------------------------------------
 
 function health() {
@@ -178,9 +304,60 @@ function health() {
 async function route(req, res) {
   const url = new URL(req.url, 'http://localhost')
   const method = req.method
+  const parts = url.pathname.split('/').filter(Boolean)
 
   if (method === 'GET' && url.pathname === '/health') {
     return sendJson(res, 200, health())
+  }
+
+  if (method === 'GET' && url.pathname === '/events') {
+    return openSse(req, res)
+  }
+
+  if (method === 'GET' && url.pathname === '/state') {
+    return sendJson(res, 200, publicState())
+  }
+
+  if (parts[0] === 'accounts') {
+    if (method === 'POST' && parts.length === 1) {
+      const body = await readJson(req)
+      const label = cleanLabel(body.label) || 'Microsoft account'
+      const account = {
+        id: newId(),
+        label,
+        name: null,
+        needsLogin: true,
+        lastError: null,
+        createdAt: Date.now()
+      }
+      state.accounts.push(account)
+      auth.hasCache(account.id)
+      saveNow()
+      log(`account ${account.id} created (${label})`)
+      stateChanged()
+      return sendJson(res, 201, { account: publicAccount(account) })
+    }
+
+    const account = parts.length >= 2 ? findAccount(parts[1]) : null
+    if (parts.length === 2 && account && method === 'DELETE') {
+      if (state.bots.some((bot) => bot.accountId === account.id)) {
+        return sendJson(res, 409, { error: 'account has bots attached' })
+      }
+      auth.removeCache(account.id)
+      state.accounts = state.accounts.filter((a) => a.id !== account.id)
+      saveNow()
+      log(`account ${account.id} removed`)
+      stateChanged()
+      return sendJson(res, 200, { ok: true })
+    }
+
+    if (parts.length === 3 && parts[2] === 'login' && method === 'POST') {
+      if (!account) return sendJson(res, 404, { error: 'account not found' })
+      if (loginPending.has(account.id)) return sendJson(res, 409, { error: 'sign-in already in progress' })
+      await startLogin(account)
+      stateChanged()
+      return sendJson(res, 202, { ok: true })
+    }
   }
 
   sendJson(res, 404, { error: 'not found' })
