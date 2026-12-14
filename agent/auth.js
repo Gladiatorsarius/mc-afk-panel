@@ -4,7 +4,7 @@ const fs = require('fs')
 const path = require('path')
 const { Authflow, Titles } = require('prismarine-auth')
 
-const AUTH_ROOT = path.join(__dirname, '..', 'data', 'auth')
+const AUTH_ROOT = path.join(process.env.PANEL_DATA_DIR || path.join(__dirname, '..', 'data'), 'auth')
 
 // The single source of truth for auth options. Mineflayer's own defaults use the
 // same Title/device pair, but the cache file name includes the flow, so both the

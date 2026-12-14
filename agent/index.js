@@ -6,6 +6,7 @@ const path = require('path')
 const crypto = require('crypto')
 const auth = require('./auth')
 const versions = require('./versions')
+const { BotManager } = require('./bots')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -97,14 +98,22 @@ function persist() {
   fs.writeFileSync(tmp, json, { mode: 0o600 })
   if (fs.existsSync(STATE_FILE)) {
     try {
+      // Only rotate a state file that parses; never overwrite a good backup
+      // with a corrupt file that was just recovered from.
+      JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
       fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak')
       fs.chmodSync(STATE_FILE + '.bak', 0o600)
-    } catch (err) {
-      log(`state backup failed: ${err.message}`)
+    } catch {
+      try { fs.renameSync(STATE_FILE, STATE_FILE + '.corrupt') } catch {}
+      log('moved unreadable state.json aside; kept the existing backup')
     }
   }
   fs.renameSync(tmp, STATE_FILE)
   fs.chmodSync(STATE_FILE, 0o600)
+  if (!fs.existsSync(STATE_FILE + '.bak')) {
+    fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak')
+    fs.chmodSync(STATE_FILE + '.bak', 0o600)
+  }
 }
 
 function saveNow() {
@@ -212,6 +221,15 @@ function stateChanged() {
   sseBroadcast('state', { at: Date.now() })
 }
 
+const botManager = new BotManager({
+  state,
+  saveNow,
+  save,
+  changed: stateChanged,
+  log,
+  emit: sseBroadcast
+})
+
 // ---- accounts --------------------------------------------------------------
 
 function findAccount(id) {
@@ -242,7 +260,8 @@ function publicState() {
       serverId: bot.serverId,
       desiredState: bot.desiredState,
       joinCommand: bot.joinCommand || '',
-      createdAt: bot.createdAt
+      createdAt: bot.createdAt,
+      ...botManager.describe(bot)
     }))
   }
 }
@@ -272,6 +291,7 @@ async function startLogin(account) {
       account.lastError = null
       saveNow()
       log(`account ${account.id} signed in as ${account.name}`)
+      botManager.resumeAccount(account.id)
     })
     .catch((err) => {
       account.needsLogin = true
@@ -306,6 +326,14 @@ function cleanPort(value) {
   const port = Number(value)
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('invalid port')
   return port
+}
+
+function cleanCommand(value, required = false) {
+  const command = String(value == null ? '' : value).trim()
+  if ((required && !command) || command.length > 256 || /[\r\n]/.test(command)) {
+    throw new Error('invalid command')
+  }
+  return command
 }
 
 // ---- HTTP API on the unix socket ------------------------------------------
@@ -438,9 +466,16 @@ async function route(req, res) {
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
+      const addressChanged = host !== server.host || port !== server.port
       server.name = cleanLabel(body.name === undefined ? server.name : body.name) || `${host}:${port}`
       server.host = host
       server.port = port
+      if (addressChanged) {
+        server.version = null
+        server.protocol = null
+        server.clamped = false
+        server.lastPing = null
+      }
       try {
         await versions.refreshServer(server)
         log(`server ${server.id} re-resolved -> ${server.version} (protocol ${server.protocol})`)
@@ -470,6 +505,69 @@ async function route(req, res) {
     }
   }
 
+  if (parts[0] === 'bots') {
+    if (method === 'POST' && parts.length === 1) {
+      const body = await readJson(req)
+      const name = cleanLabel(body.name)
+      const account = findAccount(body.accountId)
+      const server = findServer(body.serverId)
+      let joinCommand
+      try {
+        joinCommand = cleanCommand(body.joinCommand)
+        if (!name) throw new Error('bot name is required')
+        if (!account || !server) throw new Error('account and server are required')
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      const duplicate = state.bots.some((other) => {
+        if (other.accountId !== account.id) return false
+        const otherServer = findServer(other.serverId)
+        return otherServer && otherServer.host.toLowerCase() === server.host.toLowerCase() && Number(otherServer.port) === server.port
+      })
+      if (duplicate) return sendJson(res, 409, { error: `duplicate account on ${server.host}:${server.port}` })
+      const bot = {
+        id: newId(),
+        name,
+        accountId: account.id,
+        serverId: server.id,
+        desiredState: 'stopped',
+        joinCommand,
+        createdAt: Date.now()
+      }
+      state.bots.push(bot)
+      saveNow()
+      log(`bot ${bot.id} created (${name})`)
+      stateChanged()
+      return sendJson(res, 201, { bot: publicState().bots.find((item) => item.id === bot.id) })
+    }
+
+    const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
+    if (!bot) return sendJson(res, 404, { error: 'bot not found' })
+
+    if (parts.length === 2 && method === 'DELETE') {
+      botManager.remove(bot)
+      state.bots = state.bots.filter((item) => item.id !== bot.id)
+      saveNow()
+      log(`bot ${bot.id} removed`)
+      stateChanged()
+      return sendJson(res, 200, { ok: true })
+    }
+
+    if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
+      return sendJson(res, 200, { lines: [...botManager.runtime(bot).lines] })
+    }
+
+    if (parts.length === 3 && parts[2] === 'start' && method === 'POST') {
+      botManager.start(bot)
+      return sendJson(res, 202, { ok: true })
+    }
+
+    if (parts.length === 3 && parts[2] === 'stop' && method === 'POST') {
+      botManager.stop(bot)
+      return sendJson(res, 200, { ok: true })
+    }
+  }
+
   sendJson(res, 404, { error: 'not found' })
 }
 
@@ -491,6 +589,7 @@ function tick() {
 
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
 fs.chmodSync(DATA_DIR, 0o700)
+saveNow()
 
 try {
   fs.unlinkSync(SOCKET_PATH)
@@ -506,7 +605,8 @@ server.listen(SOCKET_PATH, () => {
 })
 
 const watchdogTimer = setInterval(tick, 15000)
-const schedulerTimer = setInterval(() => {}, 1000)
+const schedulerTimer = setInterval(() => botManager.tick(), 1000)
+botManager.restore()
 
 let shuttingDown = false
 function shutdown(signal) {
@@ -516,6 +616,7 @@ function shutdown(signal) {
   notify('STOPPING=1')
   clearInterval(watchdogTimer)
   clearInterval(schedulerTimer)
+  botManager.shutdown()
   saveNow()
   server.close()
   try {

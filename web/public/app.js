@@ -4,8 +4,11 @@ const $ = (id) => document.getElementById(id)
 
 let accounts = []
 let servers = []
+let bots = []
 let refreshTimer = null
 let sse = null
+const openLogs = new Set()
+const logLines = new Map()
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -119,6 +122,21 @@ function startEvents() {
     $('auth-code-hint').textContent = 'Waiting for approval. This card closes when the account is ready.'
     $('auth-code-card').hidden = false
   })
+  sse.addEventListener('log', (event) => {
+    if (!openLogs.size) return
+    let data = {}
+    try { data = JSON.parse(event.data) } catch {}
+    if (!openLogs.has(data.botId)) return
+    const lines = logLines.get(data.botId) || []
+    lines.push(data.line)
+    if (lines.length > 100) lines.shift()
+    logLines.set(data.botId, lines)
+    const output = $('logs-' + data.botId)
+    if (output) {
+      output.textContent = lines.join('\n')
+      output.scrollTop = output.scrollHeight
+    }
+  })
   sse.addEventListener('error', () => {
     if (sse && sse.readyState === EventSource.CLOSED) {
       sse = null
@@ -207,9 +225,11 @@ async function refresh() {
     const [health, state] = await Promise.all([api('/api/health'), api('/api/state')])
     accounts = state.accounts
     servers = state.servers
+    bots = state.bots
     renderHealth(health)
     renderAccounts(accounts)
     renderServers(servers)
+    renderBots(bots)
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
@@ -241,12 +261,12 @@ function renderAccounts(list) {
   }
   for (const account of list) {
     const status = el('span', { class: 'badge' })
-    if (account.name) {
-      status.textContent = 'ready'
-      status.classList.add('ok')
-    } else if (account.needsLogin) {
+    if (account.needsLogin) {
       status.textContent = 'needs sign-in'
       status.classList.add('warn')
+    } else if (account.name) {
+      status.textContent = 'ready'
+      status.classList.add('ok')
     } else {
       status.textContent = 'unknown'
     }
@@ -296,6 +316,131 @@ $('account-form').addEventListener('submit', async (event) => {
     await refresh()
   } catch (err) {
     showError($('account-error'), err.message)
+  }
+})
+
+// ---- bots ------------------------------------------------------------------
+
+function fillBotSelect(select, items, placeholder, label) {
+  const selected = select.value
+  select.replaceChildren(el('option', { value: '', text: placeholder }))
+  for (const item of items) select.append(el('option', { value: item.id, text: label(item) }))
+  if (items.some((item) => item.id === selected)) select.value = selected
+}
+
+function renderBots(list) {
+  fillBotSelect($('bot-account'), accounts, accounts.length ? 'Choose account' : 'Add an account first',
+    (account) => account.label + (account.name ? ' (' + account.name + ')' : ''))
+  fillBotSelect($('bot-server'), servers, servers.length ? 'Choose server' : 'Add a server first',
+    (server) => server.name + ' — ' + server.host + ':' + server.port)
+
+  const container = $('bots-list')
+  container.replaceChildren()
+  if (!list.length) {
+    container.append(el('p', { class: 'muted', text: 'No bots yet.' }))
+    return
+  }
+  for (const bot of list) {
+    const account = accounts.find((item) => item.id === bot.accountId)
+    const server = servers.find((item) => item.id === bot.serverId)
+    const status = el('span', { class: 'badge', text: bot.status || 'offline' })
+    if (bot.status === 'online') status.classList.add('ok')
+    if (bot.status === 'needsLogin' || bot.status === 'fatal') status.classList.add('warn')
+    let detail = (account ? account.label : 'missing account') + ' → ' +
+      (server ? server.name + ' (' + server.host + ':' + server.port + ')' : 'missing server')
+    if (bot.status === 'online') detail += ' · online ' + formatDuration(bot.onlineSeconds || 0)
+    if (bot.retryAt) detail += ' · retry in ' + Math.max(0, Math.ceil((bot.retryAt - Date.now()) / 1000)) + 's'
+    const info = el('div', { class: 'grow' }, [el('strong', { text: bot.name }), el('div', { class: 'muted small', text: detail })])
+    if (bot.joinCommand) info.append(el('div', { class: 'muted small', text: 'On join: ' + bot.joinCommand }))
+    if (bot.lastError) info.append(el('div', { class: 'error small', text: bot.lastError }))
+
+    const toggle = el('button', {
+      type: 'button',
+      text: bot.desiredState === 'running' ? 'Stop' : 'Start'
+    })
+    toggle.addEventListener('click', () => botAction(bot, bot.desiredState === 'running' ? 'stop' : 'start'))
+    const remove = el('button', { type: 'button', class: 'danger', text: 'Remove' })
+    remove.addEventListener('click', () => removeBot(bot))
+
+    const details = el('details', { class: 'logs' }, [el('summary', { text: 'Logs' })])
+    const output = el('pre', { id: 'logs-' + bot.id, text: (logLines.get(bot.id) || []).join('\n') })
+    details.append(output)
+    details.open = openLogs.has(bot.id)
+    details.addEventListener('toggle', async () => {
+      if (details.open) {
+        openLogs.add(bot.id)
+        await loadLogs(bot.id)
+      } else {
+        openLogs.delete(bot.id)
+      }
+    })
+
+    const row = el('div', { class: 'row item bot-item' }, [info, status])
+    if (bot.status === 'needsLogin' && account) {
+      const signIn = el('button', { type: 'button', text: 'Sign in' })
+      signIn.addEventListener('click', () => loginAccount(account.id))
+      row.append(signIn)
+    }
+    row.append(toggle, remove, details)
+    container.append(row)
+  }
+}
+
+async function loadLogs(id) {
+  try {
+    const data = await api('/api/bots/' + encodeURIComponent(id) + '/logs')
+    logLines.set(id, data.lines || [])
+    const output = $('logs-' + id)
+    if (output) {
+      output.textContent = (data.lines || []).join('\n')
+      output.scrollTop = output.scrollHeight
+    }
+  } catch (err) {
+    showError($('bot-error'), err.message)
+  }
+}
+
+async function botAction(bot, action) {
+  showError($('bot-error'), '')
+  try {
+    await api('/api/bots/' + encodeURIComponent(bot.id) + '/' + action, { method: 'POST', body: '{}' })
+    await refresh()
+  } catch (err) {
+    showError($('bot-error'), err.message)
+  }
+}
+
+async function removeBot(bot) {
+  if (!confirm(`Remove bot “${bot.name}”?`)) return
+  showError($('bot-error'), '')
+  try {
+    await api('/api/bots/' + encodeURIComponent(bot.id), { method: 'DELETE' })
+    openLogs.delete(bot.id)
+    logLines.delete(bot.id)
+    await refresh()
+  } catch (err) {
+    showError($('bot-error'), err.message)
+  }
+}
+
+$('bot-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('bot-error'), '')
+  try {
+    await api('/api/bots', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: $('bot-name').value,
+        accountId: $('bot-account').value,
+        serverId: $('bot-server').value,
+        joinCommand: $('bot-command').value
+      })
+    })
+    $('bot-name').value = ''
+    $('bot-command').value = ''
+    await refresh()
+  } catch (err) {
+    showError($('bot-error'), err.message)
   }
 })
 

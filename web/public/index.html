@@ -68,6 +68,19 @@
         </form>
         <p class="error" id="account-error" role="alert"></p>
       </section>
+
+      <section class="card">
+        <h2>Bots</h2>
+        <div class="list" id="bots-list"></div>
+        <form id="bot-form" class="row bot-form">
+          <input id="bot-name" name="name" aria-label="Bot name" placeholder="Bot name" required maxlength="80">
+          <select id="bot-account" name="accountId" aria-label="Microsoft account" required></select>
+          <select id="bot-server" name="serverId" aria-label="Minecraft server" required></select>
+          <input id="bot-command" name="joinCommand" aria-label="On-join command" placeholder="On-join command (optional)" maxlength="256">
+          <button type="submit">Add bot</button>
+        </form>
+        <p class="error" id="bot-error" role="alert"></p>
+      </section>
     </div>
   </main>
 

@@ -207,6 +207,9 @@ app.post('/api/logout', requireJson, requireSession, (req, res) => {
 })
 
 app.all('/api/*', requireSession, (req, res) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return requireJson(req, res, () => proxy(req, res, req.originalUrl.slice(4)))
+  }
   proxy(req, res, req.originalUrl.slice(4))
 })
 
