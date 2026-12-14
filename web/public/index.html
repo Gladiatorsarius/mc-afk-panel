@@ -72,6 +72,17 @@
       <section class="card">
         <h2>Bots</h2>
         <div class="list" id="bots-list"></div>
+        <div class="row bulk-actions">
+          <button id="start-all" type="button">Start all</button>
+          <button id="stop-all" type="button" class="danger">Stop all</button>
+        </div>
+        <form id="command-form" class="row">
+          <select id="command-target" aria-label="Command target">
+            <option value="">All online bots</option>
+          </select>
+          <input id="command-text" aria-label="Chat command" placeholder="Chat command" required maxlength="256">
+          <button type="submit">Send</button>
+        </form>
         <form id="bot-form" class="row bot-form">
           <input id="bot-name" name="name" aria-label="Bot name" placeholder="Bot name" required maxlength="80">
           <select id="bot-account" name="accountId" aria-label="Microsoft account" required></select>

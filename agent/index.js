@@ -541,6 +541,36 @@ async function route(req, res) {
       return sendJson(res, 201, { bot: publicState().bots.find((item) => item.id === bot.id) })
     }
 
+    if (method === 'POST' && parts.length === 2 && (parts[1] === 'start' || parts[1] === 'stop')) {
+      const body = await readJson(req)
+      let selected = state.bots
+      if (body.botIds !== undefined) {
+        if (!Array.isArray(body.botIds) || body.botIds.some((id) => typeof id !== 'string')) {
+          return sendJson(res, 400, { error: 'invalid botIds' })
+        }
+        selected = state.bots.filter((bot) => body.botIds.includes(bot.id))
+        if (selected.length !== new Set(body.botIds).size) return sendJson(res, 404, { error: 'bot not found' })
+      }
+      if (parts[1] === 'start') selected.forEach((bot, index) => botManager.start(bot, index))
+      else selected.forEach((bot) => botManager.stop(bot))
+      return sendJson(res, 200, { ok: true, count: selected.length })
+    }
+
+    if (method === 'POST' && parts.length === 2 && parts[1] === 'command') {
+      const body = await readJson(req)
+      let command
+      try {
+        command = cleanCommand(body.command, true)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      if (body.botId && !state.bots.some((bot) => bot.id === body.botId)) {
+        return sendJson(res, 404, { error: 'bot not found' })
+      }
+      const sent = botManager.command(body.botId ? [body.botId] : null, command)
+      return sendJson(res, 200, { ok: true, sent })
+    }
+
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
 

@@ -11,7 +11,7 @@
     "agent": "node agent/index.js",
     "web": "node web/index.js",
     "set-password": "node scripts/set-password.js",
-    "test": "node test/versions.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js"
+    "test": "node test/versions.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",

@@ -329,6 +329,12 @@ function fillBotSelect(select, items, placeholder, label) {
 }
 
 function renderBots(list) {
+  const commandTarget = $('command-target')
+  const selectedTarget = commandTarget.value
+  commandTarget.replaceChildren(el('option', { value: '', text: 'All online bots' }))
+  for (const bot of list) commandTarget.append(el('option', { value: bot.id, text: bot.name }))
+  if (list.some((bot) => bot.id === selectedTarget)) commandTarget.value = selectedTarget
+
   fillBotSelect($('bot-account'), accounts, accounts.length ? 'Choose account' : 'Add an account first',
     (account) => account.label + (account.name ? ' (' + account.name + ')' : ''))
   fillBotSelect($('bot-server'), servers, servers.length ? 'Choose server' : 'Add a server first',
@@ -399,6 +405,33 @@ async function loadLogs(id) {
     showError($('bot-error'), err.message)
   }
 }
+
+async function bulkAction(action) {
+  showError($('bot-error'), '')
+  try {
+    await api('/api/bots/' + action, { method: 'POST', body: '{}' })
+    await refresh()
+  } catch (err) {
+    showError($('bot-error'), err.message)
+  }
+}
+
+$('start-all').addEventListener('click', () => bulkAction('start'))
+$('stop-all').addEventListener('click', () => bulkAction('stop'))
+
+$('command-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('bot-error'), '')
+  try {
+    await api('/api/bots/command', {
+      method: 'POST',
+      body: JSON.stringify({ botId: $('command-target').value || undefined, command: $('command-text').value })
+    })
+    $('command-text').value = ''
+  } catch (err) {
+    showError($('bot-error'), err.message)
+  }
+})
 
 async function botAction(bot, action) {
   showError($('bot-error'), '')
