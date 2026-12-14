@@ -9,6 +9,7 @@ See [PLAN.md](PLAN.md) for the locked architecture and phase plan, and `reports/
 - Ubuntu with Node 22 (the units use `/home/paul/.local/node22/bin/node`).
 - A Microsoft account with Minecraft Java for each bot account.
 - A systemd user session with linger enabled for start-at-boot behavior.
+- Optional host steps that need root: a swapfile and persistent journald. They are listed in [PLAN.md](PLAN.md) §11; the panel runs without them.
 
 ## Install and run
 
@@ -42,6 +43,23 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 
 The Settings section is optional and everything is off by default: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs. Changing settings does not require a web restart.
 
+### Rules the panel enforces
+
+- One account can run on several different servers. The same account on the **same host:port** is refused, because the two bots would kick each other.
+- Starts for the same account are serialized: token refresh and certificate fetch happen one at a time, so a second bot on that account may wait up to a minute. This is deliberate; parallel refreshes corrupt the token cache.
+- Deleting an account or server that still has bots attached is blocked. Remove the bots first.
+- On-join commands re-run after every reconnect, not just the first join.
+- The panel remembers which bots should be running. Restarting the agent or rebooting the VPS brings them back, staggered 2 s apart.
+
+### Retry behaviour
+
+| Situation | What happens |
+|---|---|
+| Network drop, DNS failure, timeout, kick after a successful join | retry 30 s → 60 s → 120 s → 300 s (±20 %), reset after 120 s online |
+| Kicked while still joining, or the server says wait/slow down/queue | retry 60 s → 120 s → 300 s, hard floor, never sooner |
+| Banned, whitelist, duplicate login, unsupported version | stops that bot, shows the reason, no retry |
+| Microsoft token cannot be refreshed | stops the account's bots, marks it sign-in required, no retry and no device-code loop |
+
 ## Operations
 
 ```sh
@@ -55,6 +73,50 @@ npm test                               # use the Node 22 binary on PATH
 Agent state is in `data/state.json` with an atomic backup. `data/`, token caches, the Unix socket, credentials, and sessions are gitignored and permission-restricted. The web binds `127.0.0.1:3005`; the agent listens only on `data/agent.sock` (0600).
 
 The agent sends systemd READY/WATCHDOG messages using the short-lived `systemd-notify` client because Node cannot write Unix datagram sockets directly. This is supervision only, never a per-bot process.
+
+### Password, backup and reset
+
+```sh
+PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends every session
+```
+
+- Rotating the password writes a new `session-secret`, so all existing browser sessions drop immediately. Existing bots keep running.
+- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
+- **Reset:** stop both units, move `data/` aside (or delete it), run `npm run set-password`, start both units. The panel comes back empty; old bots are not restored.
+- **Uninstall:** `systemctl --user disable --now panel-agent panel-web`, delete the two unit files, `systemctl --user daemon-reload`, remove the directory.
+
+### What is stored where
+
+| Path | Contents |
+|---|---|
+| `data/state.json` + `.bak` | accounts, servers, bots, settings, desired state |
+| `data/auth/<hash>/` | Microsoft token cache per account; deleting it forces a new sign-in |
+| `data/password.json` | panel password hash (scrypt) |
+| `data/session-secret` | cookie signing key |
+| `data/agent.sock` | agent unix socket, 0600 |
+
+### Environment overrides
+
+`PANEL_DATA_DIR` (data directory), `PANEL_PORT` (default 3005), `PANEL_SOCKET` (default `data/agent.sock`), `PANEL_SECURE=1` (mark the cookie `Secure` when a TLS proxy is in front), `PANEL_PASSWORD` (non-interactive password setup only).
+
+## Troubleshooting
+
+| Symptom | Check | Fix |
+|---|---|---|
+| Login says wrong password, then 429 | one global limiter, all attempts count | wait 60 s; if you forgot it, rotate with `npm run set-password` |
+| `EADDRINUSE` on start | `ss -ltnp \| grep 3005` | stop the other process or set `PANEL_PORT` |
+| Agent unit restarting in a loop | `systemctl --user status panel-agent`, `journalctl --user -u panel-agent -n 50` | usually the Node path in the unit; a bad `state.json` is reported and recovered from `.bak` |
+| Panel says the agent is offline | `systemctl --user status panel-agent` | the web retries on its own once the agent is back; separate from the bots |
+| Device code rejected or expired | codes live ~15 minutes | press **Sign in** again |
+| Account shows "sign in required" after being fine | refresh token died | press **Sign in**. This state is intentional: no codes are shown during automatic retries |
+| Bot stops with "unsupported/outdated/incompatible" | press the server's **Test** button | the server protocol is outside Mineflayer's range; the server needs ViaVersion for older clients |
+| Bot joins then is kicked at once | log shows a wait/throttle message | leave it: the 60 s floor is working |
+| Bot stopped with banned / whitelist / duplicate | the card shows the kick reason | whitelist: add the account name on the server. Duplicate: another bot already runs that account on that host:port |
+| `/afk` had no effect | the log shows the command was sent | the server may have no AFK plugin, or a lobby is intercepting; set a different on-join command or raise the join delay in Settings |
+| Second bot on the same account starts late | one-at-a-time auth per account | expected |
+| Bots lag or the panel is slow at 6+ bots | `systemd-cgtop`, `journalctl` for restarts | the agent is capped at 1 GiB; PLAN.md targets 4–8 bots per 2 GB |
+| Port 3005 reachable from another machine | `ss -ltnp \| grep 3005` must show `127.0.0.1` only | stop it; never expose the panel publicly |
+| `npm test` fails to find a module | Node version | run it with `/home/paul/.local/node22/bin` first on `PATH` |
 
 ## Security notes
 
