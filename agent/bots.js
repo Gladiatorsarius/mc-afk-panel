@@ -3,6 +3,7 @@
 const mineflayer = require('mineflayer')
 const auth = require('./auth')
 const versions = require('./versions')
+const webhooks = require('./webhooks')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -43,7 +44,9 @@ function classifyFailure({ message = '', kickReason = '', spawned = false }) {
 function nextDelay(cls, attempt, rng = Math.random) {
   const values = cls === 'join' ? JOIN_DELAYS : TRANSIENT_DELAYS
   const base = values[Math.min(Math.max(0, attempt), values.length - 1)]
-  return Math.round(base * 1000 * (1 - JITTER + rng() * JITTER * 2))
+  const jittered = Math.round(base * 1000 * (1 - JITTER + rng() * JITTER * 2))
+  // Join throttles have a hard floor; transient retries use symmetric jitter.
+  return cls === 'join' ? Math.max(base * 1000, jittered) : jittered
 }
 
 function sameAddress(a, b) {
@@ -102,6 +105,13 @@ class BotManager {
     if (rt.lines.length > 100) rt.lines.shift()
     this.log(`[bot ${bot.name}] ${line}`)
     this.emit('log', { botId: bot.id, line: text })
+  }
+
+  notify(bot, event, detail) {
+    const url = this.state.settings.webhookUrl
+    if (!url) return
+    webhooks.send(url, { event, botId: bot.id, botName: bot.name, detail: detail || null, at: Date.now() })
+      .catch((err) => this.logBot(bot, `webhook ${event} failed: ${err.message}`))
   }
 
   account(bot) {
@@ -333,6 +343,7 @@ class BotManager {
         }, ONLINE_RESET_MS)
         client.physicsEnabled = !!this.state.settings.antiIdle
         this.logBot(bot, `spawned as ${client.username || account.label}`)
+        this.notify(bot, 'online', client.username || account.label)
         this.changed()
 
         const delay = this.joinDelay()
@@ -349,6 +360,7 @@ class BotManager {
           if (rt.status === 'online' && !this.shuttingDown && bot.desiredState === 'running' && !rt.needsLogin) {
             const detail = rt.kickReason || reasonText(reason) || 'connection ended'
             this.logBot(bot, `disconnected: ${detail.slice(0, 300)}`)
+            this.notify(bot, 'offline', detail.slice(0, 300))
             this.failed(bot, rt, new Error(detail), classifyFailure({ kickReason: detail, spawned: true }))
           } else if (rt.status === 'online') {
             rt.status = 'offline'
@@ -398,6 +410,7 @@ class BotManager {
     }
     this.saveNow()
     this.logBot(bot, `stopped: ${message}`)
+    this.notify(bot, 'needsLogin', message)
     this.changed()
   }
 
@@ -416,6 +429,7 @@ class BotManager {
       bot.desiredState = 'stopped'
       this.saveNow()
       this.logBot(bot, `fatal: ${message}`)
+      this.notify(bot, 'fatal', message)
       this.changed()
       return
     }

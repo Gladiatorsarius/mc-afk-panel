@@ -7,6 +7,7 @@ const crypto = require('crypto')
 const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
+const webhooks = require('./webhooks')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -501,6 +502,53 @@ async function route(req, res) {
         log(`server ${server.id} test failed: ${server.lastError}`)
         stateChanged()
         return sendJson(res, 502, { error: server.lastError })
+      }
+    }
+  }
+
+  if (parts[0] === 'settings') {
+    if (method === 'PUT' && parts.length === 1) {
+      const body = await readJson(req)
+      let joinDelayMs, extraCommands, webhookUrl
+      try {
+        joinDelayMs = body.joinDelayMs
+        if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
+          throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
+        }
+        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
+          throw new Error('antiIdle and detailedLogs must be booleans')
+        }
+        if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
+          throw new Error('extraCommands must be an array with at most 20 commands')
+        }
+        extraCommands = body.extraCommands.map((command) => cleanCommand(command)).filter(Boolean)
+        webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
+        if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
+        if (webhookUrl) webhooks.validateUrl(webhookUrl)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      state.settings.joinDelayMs = joinDelayMs
+      state.settings.extraCommands = extraCommands
+      state.settings.antiIdle = body.antiIdle
+      state.settings.detailedLogs = body.detailedLogs
+      state.settings.webhookUrl = webhookUrl
+      botManager.applySettings()
+      saveNow()
+      log('settings updated')
+      stateChanged()
+      return sendJson(res, 200, { settings: state.settings })
+    }
+
+    if (method === 'POST' && parts.length === 2 && parts[1] === 'test-webhook') {
+      if (!state.settings.webhookUrl) return sendJson(res, 400, { error: 'webhook URL is not configured' })
+      try {
+        await webhooks.send(state.settings.webhookUrl, { event: 'test', at: Date.now() })
+        log('webhook test delivered')
+        return sendJson(res, 200, { ok: true })
+      } catch (err) {
+        log(`webhook test failed: ${redact(err.message)}`)
+        return sendJson(res, 502, { error: err.message })
       }
     }
   }

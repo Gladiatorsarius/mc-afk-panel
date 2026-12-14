@@ -37,6 +37,7 @@ async function main() {
     assert.equal(server.protocol, versions.latestProtocol + 7)
     assert.equal(server.clamped, true)
     assert.equal(result.version, versions.latestSupportedVersion)
+    assert.equal(result.protocol, versions.latestProtocol + 7)
     assert.ok(server.lastPing > 0)
   } finally {
     await fake.close()

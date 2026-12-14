@@ -15,7 +15,7 @@ assert.equal(classifyFailure({ message: 'invalid token' }).cls, 'auth')
 for (const [cls, expected] of [['transient', [30000, 60000, 120000, 300000]], ['join', [60000, 120000, 300000, 300000]]]) {
   expected.forEach((delay, attempt) => assert.equal(nextDelay(cls, attempt, () => 0.5), delay))
   assert.equal(nextDelay(cls, 99, () => 0.5), 300000)
-  assert.equal(nextDelay(cls, 0, () => 0), Math.round(expected[0] * 0.8))
+  assert.equal(nextDelay(cls, 0, () => 0), cls === 'join' ? expected[0] : Math.round(expected[0] * 0.8))
   assert.equal(nextDelay(cls, 0, () => 1), Math.round(expected[0] * 1.2))
 }
 

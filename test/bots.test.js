@@ -126,8 +126,8 @@ async function main() {
     joinManager.tick()
     await waitFor(() => joinManager.runtime(joinState.bots[0]).status === 'scheduled', 'join kick did not schedule a retry')
     const joinRetry = joinManager.runtime(joinState.bots[0]).retryAt - Date.now()
-    assert.ok(joinRetry >= 47000 && joinRetry <= 73000, `join retry outside 60s ±20%: ${joinRetry}`)
-    console.log(`join-kick retry: ${joinRetry}ms (60s ±20% jitter)`)
+    assert.ok(joinRetry >= 59000 && joinRetry <= 73000, `join retry below its floor or above 72s: ${joinRetry}`)
+    console.log(`join-kick retry: ${joinRetry}ms (60s floor, up to +20% jitter)`)
     joinManager.stop(joinState.bots[0])
 
     const deadState = fixture()

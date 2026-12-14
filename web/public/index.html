@@ -40,6 +40,35 @@
         </dl>
       </section>
 
+      <section class="card">
+        <h2>Settings</h2>
+        <form id="settings-form">
+          <div class="check"><input id="join-delay-enabled" type="checkbox"><label for="join-delay-enabled">Override the 1.5 s on-join delay</label></div>
+          <div id="join-delay-field" class="setting-field" hidden>
+            <label for="join-delay-ms">On-join delay (milliseconds)</label>
+            <input id="join-delay-ms" type="number" min="0" max="60000" step="1" value="1500">
+          </div>
+          <div class="check"><input id="extra-commands-enabled" type="checkbox"><label for="extra-commands-enabled">Run extra on-join commands</label></div>
+          <div id="extra-commands-field" class="setting-field" hidden>
+            <label for="extra-commands">One command per line (maximum 20)</label>
+            <textarea id="extra-commands" rows="3" maxlength="5200"></textarea>
+          </div>
+          <div class="check"><input id="anti-idle" type="checkbox"><label for="anti-idle">Anti-idle (enable physics and periodic look changes)</label></div>
+          <div class="check"><input id="detailed-logs" type="checkbox"><label for="detailed-logs">Detailed chat and command logs</label></div>
+          <div class="check"><input id="webhook-enabled" type="checkbox"><label for="webhook-enabled">Webhook notifications</label></div>
+          <div id="webhook-field" class="setting-field" hidden>
+            <label for="webhook-url">HTTP(S) webhook URL</label>
+            <div class="row webhook-row">
+              <input id="webhook-url" type="url" maxlength="2048" placeholder="http://127.0.0.1:9000/hook">
+              <button id="test-webhook" type="button" class="ghost">Send test</button>
+            </div>
+          </div>
+          <button type="submit">Save settings</button>
+          <p class="error" id="settings-error" role="alert"></p>
+          <p class="muted" id="settings-saved" role="status"></p>
+        </form>
+      </section>
+
       <section class="card" id="auth-code-card" hidden>
         <h2>Microsoft sign-in</h2>
         <p id="auth-code-label">Enter this code at <a id="auth-code-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">microsoft.com/link</a>:</p>

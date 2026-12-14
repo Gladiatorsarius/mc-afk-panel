@@ -66,7 +66,7 @@ async function refreshServer(server) {
   server.clamped = resolved.clamped
   server.lastPing = Date.now()
   server.lastError = null
-  return { ...status, ...resolved }
+  return { ...status, ...resolved, protocol: status.protocol }
 }
 
 // Re-resolve after a version error or when the stored ping is older than

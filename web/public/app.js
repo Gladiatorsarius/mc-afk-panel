@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id)
 let accounts = []
 let servers = []
 let bots = []
+let settingsDirty = false
 let refreshTimer = null
 let sse = null
 const openLogs = new Set()
@@ -145,6 +146,73 @@ function startEvents() {
   })
 }
 
+// ---- settings --------------------------------------------------------------
+
+function toggleSettingFields() {
+  $('join-delay-field').hidden = !$('join-delay-enabled').checked
+  $('join-delay-ms').disabled = !$('join-delay-enabled').checked
+  $('extra-commands-field').hidden = !$('extra-commands-enabled').checked
+  $('extra-commands').disabled = !$('extra-commands-enabled').checked
+  $('webhook-field').hidden = !$('webhook-enabled').checked
+  $('webhook-url').disabled = !$('webhook-enabled').checked
+  $('test-webhook').disabled = !$('webhook-enabled').checked
+}
+
+function renderSettings(settings) {
+  $('join-delay-enabled').checked = settings.joinDelayMs !== null
+  if (settings.joinDelayMs !== null) $('join-delay-ms').value = settings.joinDelayMs
+  $('extra-commands-enabled').checked = settings.extraCommands.length > 0
+  $('extra-commands').value = settings.extraCommands.join('\n')
+  $('anti-idle').checked = settings.antiIdle
+  $('detailed-logs').checked = settings.detailedLogs
+  $('webhook-enabled').checked = !!settings.webhookUrl
+  $('webhook-url').value = settings.webhookUrl
+  toggleSettingFields()
+}
+
+for (const id of ['join-delay-enabled', 'extra-commands-enabled', 'webhook-enabled']) {
+  $(id).addEventListener('change', toggleSettingFields)
+}
+$('settings-form').addEventListener('input', () => { settingsDirty = true })
+
+$('settings-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('settings-error'), '')
+  $('settings-saved').textContent = ''
+  try {
+    const data = await api('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify({
+        joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
+        extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
+        antiIdle: $('anti-idle').checked,
+        detailedLogs: $('detailed-logs').checked,
+        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
+      })
+    })
+    settingsDirty = false
+    renderSettings(data.settings)
+    $('settings-saved').textContent = 'Settings saved.'
+  } catch (err) {
+    showError($('settings-error'), err.message)
+  }
+})
+
+$('test-webhook').addEventListener('click', async () => {
+  showError($('settings-error'), '')
+  $('settings-saved').textContent = ''
+  if (settingsDirty) {
+    showError($('settings-error'), 'Save settings before testing the webhook.')
+    return
+  }
+  try {
+    await api('/api/settings/test-webhook', { method: 'POST', body: '{}' })
+    $('settings-saved').textContent = 'Webhook delivered.'
+  } catch (err) {
+    showError($('settings-error'), err.message)
+  }
+})
+
 // ---- servers ---------------------------------------------------------------
 
 function formatAge(timestamp) {
@@ -226,6 +294,7 @@ async function refresh() {
     accounts = state.accounts
     servers = state.servers
     bots = state.bots
+    if (!settingsDirty) renderSettings(state.settings)
     renderHealth(health)
     renderAccounts(accounts)
     renderServers(servers)
