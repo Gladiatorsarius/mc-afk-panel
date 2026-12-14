@@ -4,6 +4,7 @@ const http = require('http')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const net = require('net')
 const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
@@ -22,7 +23,6 @@ const startedAt = Date.now()
 function redact(value) {
   return String(value)
     .replace(/(accessToken|authorization|token|user_code)("?\s*[:=]\s*"?)[A-Za-z0-9._~+/=-]{8,}/gi, '$1$2[redacted]')
-    .replace(/[A-Z0-9]{4}-[A-Z0-9]{4}/g, (m) => (/^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(m) ? '[code]' : m))
 }
 
 function log(message) {
@@ -317,7 +317,10 @@ function findServer(id) {
 
 function cleanHost(value) {
   const host = String(value == null ? '' : value).trim()
-  if (!host || host.length > 255 || !/^[A-Za-z0-9._:-]+$/.test(host)) {
+  if (!host || host.length > 255) throw new Error('invalid host')
+  if (host.includes(':')) {
+    if (net.isIP(host) !== 6) throw new Error('invalid host; enter host and port separately')
+  } else if (!/^[A-Za-z0-9._-]+$/.test(host)) {
     throw new Error('invalid host')
   }
   return host
@@ -390,6 +393,7 @@ async function route(req, res) {
 
     const account = parts.length >= 2 ? findAccount(parts[1]) : null
     if (parts.length === 2 && account && method === 'DELETE') {
+      if (loginPending.has(account.id)) return sendJson(res, 409, { error: 'sign-in is in progress' })
       if (state.bots.some((bot) => bot.accountId === account.id)) {
         return sendJson(res, 409, { error: 'account has bots attached' })
       }

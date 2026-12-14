@@ -58,7 +58,7 @@ function readHidden(query) {
 }
 
 async function main() {
-  let password = process.env.PANEL_PASSWORD || process.argv[2]
+  let password = process.env.PANEL_PASSWORD
   if (!password) {
     password = await readHidden('New panel password: ')
     if (process.stdin.isTTY) {
