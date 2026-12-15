@@ -6,6 +6,7 @@ const mineflayer = require('mineflayer')
 const auth = require('../agent/auth')
 const versions = require('../agent/versions')
 const { BotManager } = require('../agent/bots')
+const { defaultBotSettings } = require('../agent/bot-settings')
 
 class FakeClient extends EventEmitter {
   constructor(options) {
@@ -34,10 +35,10 @@ class FakeClient extends EventEmitter {
 
 function fixture(joinCommand = '/login secret') {
   return {
-    settings: { joinDelayMs: null, extraCommands: [], antiIdle: false, detailedLogs: false, staggerMs: 2000 },
+    settings: { staggerMs: 2000 },
     accounts: [{ id: 'account', label: 'Account', needsLogin: false }],
     servers: [{ id: 'server', host: '127.0.0.1', port: 25565, version: '1.20.4', protocol: 765, lastPing: Date.now() }],
-    bots: [{ id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', joinCommand }]
+    bots: [{ id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', joinCommand, settings: defaultBotSettings() }]
   }
 }
 

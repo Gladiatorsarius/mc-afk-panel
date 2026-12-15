@@ -7,6 +7,7 @@ const mineflayer = require('mineflayer')
 const versions = require('../agent/versions')
 const webhooks = require('../agent/webhooks')
 const { BotManager } = require('../agent/bots')
+const { defaultBotSettings, migrateBotSettings } = require('../agent/bot-settings')
 
 class FakeClient extends EventEmitter {
   constructor(options) {
@@ -36,16 +37,62 @@ async function waitFor(check, message) {
   }
 }
 
+function testMigration() {
+  const state = {
+    version: 1,
+    settings: {
+      joinDelayMs: 2500,
+      extraCommands: ['/legacy'],
+      antiIdle: true,
+      webhookUrl: 'http://example.invalid/legacy',
+      detailedLogs: true,
+      staggerMs: 3456
+    },
+    bots: [{ id: 'one' }, { id: 'two' }]
+  }
+  migrateBotSettings(state)
+  assert.equal(state.version, 2)
+  assert.deepEqual(state.settings, { staggerMs: 3456 })
+  for (const bot of state.bots) {
+    assert.equal(bot.settings.joinDelayMs, 2500)
+    assert.deepEqual(bot.settings.extraCommands, ['/legacy'])
+    assert.equal(bot.settings.antiIdle, true)
+    assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
+    assert.equal(bot.settings.detailedLogs, true)
+  }
+  assert.notStrictEqual(state.bots[0].settings.extraCommands, state.bots[1].settings.extraCommands)
+  const migrated = JSON.stringify(state)
+  migrateBotSettings(state)
+  assert.equal(JSON.stringify(state), migrated, 'migration must be idempotent')
+  assert.deepEqual(defaultBotSettings(), {
+    joinDelayMs: null,
+    extraCommands: [],
+    antiIdle: false,
+    webhookUrl: '',
+    detailedLogs: false
+  })
+}
+
 async function main() {
+  testMigration()
   const originalCreateBot = mineflayer.createBot
   const originalEnsure = versions.ensureServerVersion
   const originalSend = webhooks.send
   versions.ensureServerVersion = async (server) => ({ version: server.version, cached: true })
   const state = {
-    settings: { joinDelayMs: null, extraCommands: [], antiIdle: false, detailedLogs: false, webhookUrl: '', staggerMs: 2000 },
-    accounts: [{ id: 'account', label: 'Account', needsLogin: false }],
-    servers: [{ id: 'server', host: '127.0.0.1', port: 25565, version: '1.20.4', lastPing: Date.now() }],
-    bots: [{ id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', joinCommand: '/join' }]
+    settings: { staggerMs: 2000 },
+    accounts: [
+      { id: 'account', label: 'Account', needsLogin: false },
+      { id: 'other-account', label: 'Other account', needsLogin: false }
+    ],
+    servers: [
+      { id: 'server', host: '127.0.0.1', port: 25565, version: '1.20.4', lastPing: Date.now() },
+      { id: 'other-server', host: '127.0.0.1', port: 25566, version: '1.20.4', lastPing: Date.now() }
+    ],
+    bots: [
+      { id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', joinCommand: '/join', settings: defaultBotSettings() },
+      { id: 'other', name: 'Other', accountId: 'other-account', serverId: 'other-server', desiredState: 'stopped', joinCommand: '/other', settings: defaultBotSettings() }
+    ]
   }
   const logs = []
   const manager = new BotManager({ state, saveNow() {}, save() {}, changed() {}, log(line) { logs.push(line) }, emit() {} })
@@ -61,32 +108,41 @@ async function main() {
 
   try {
     const bot = state.bots[0]
+    const other = state.bots[1]
     manager.start(bot)
+    manager.start(other)
     manager.tick()
-    await waitFor(() => manager.runtime(bot).status === 'online', 'default-settings bot did not spawn')
-    await waitFor(() => clients[0].chats.length === 1, 'default on-join command missing')
+    await waitFor(() => manager.runtime(bot).status === 'online' && manager.runtime(other).status === 'online', 'default-settings bots did not spawn')
+    await waitFor(() => clients[0].chats.length === 1 && clients[1].chats.length === 1, 'default on-join commands missing')
     const defaultDelay = clients[0].chats[0].at - manager.runtime(bot).onlineAt
     assert.ok(defaultDelay >= 1400)
+    assert.equal(clients[0].chats[0].command, '/join')
+    assert.equal(clients[1].chats[0].command, '/other')
     assert.equal(clients[0].physicsEnabled, false)
+    assert.equal(clients[1].physicsEnabled, false)
     assert.equal(webhookCalls.length, 0)
     clients[0].emit('chat', 'Steve', 'hello')
     assert.equal(logs.some((line) => line.includes('<Steve> hello')), false)
 
-    state.settings.antiIdle = true
-    manager.applySettings()
+    bot.settings.antiIdle = true
+    manager.applySettings(bot)
     assert.equal(clients[0].physicsEnabled, true)
+    assert.equal(clients[1].physicsEnabled, false, 'another bot changed physics')
     manager.runtime(bot).lastLook = 0
+    manager.runtime(other).lastLook = 0
     manager.tick()
     assert.equal(clients[0].looks, 1)
-    state.settings.antiIdle = false
-    manager.applySettings()
+    assert.equal(clients[1].looks, 0, 'another bot ran anti-idle')
+    bot.settings.antiIdle = false
+    manager.applySettings(bot)
     assert.equal(clients[0].physicsEnabled, false)
     manager.runtime(bot).lastLook = 0
     manager.tick()
     assert.equal(clients[0].looks, 1)
 
     manager.stop(bot)
-    Object.assign(state.settings, {
+    manager.stop(other)
+    Object.assign(bot.settings, {
       joinDelayMs: 50,
       extraCommands: ['/extra-one', '/extra-two'],
       detailedLogs: true,
@@ -94,13 +150,14 @@ async function main() {
     })
     manager.start(bot)
     manager.tick()
-    await waitFor(() => clients.length === 2 && manager.runtime(bot).status === 'online', 'enabled-settings bot did not respawn')
-    await waitFor(() => clients[1].chats.length === 3, 'extra on-join commands missing')
-    const changedDelay = clients[1].chats[0].at - manager.runtime(bot).onlineAt
+    await waitFor(() => clients.length === 3 && manager.runtime(bot).status === 'online', 'enabled-settings bot did not respawn')
+    await waitFor(() => clients[2].chats.length === 3, 'extra on-join commands missing')
+    const changedDelay = clients[2].chats[0].at - manager.runtime(bot).onlineAt
     assert.ok(changedDelay >= 40 && changedDelay < 1000, `override delay was ${changedDelay}ms`)
-    assert.deepEqual(clients[1].chats.map((entry) => entry.command), ['/join', '/extra-one', '/extra-two'])
-    assert.equal(webhookCalls.filter((call) => call.payload.event === 'online').length, 1)
-    clients[1].emit('chat', 'Steve', 'details')
+    assert.deepEqual(clients[2].chats.map((entry) => entry.command), ['/join', '/extra-one', '/extra-two'])
+    assert.equal(webhookCalls.filter((call) => call.payload.event === 'online' && call.payload.botId === bot.id).length, 1)
+    assert.equal(webhookCalls.some((call) => call.payload.botId === other.id), false)
+    clients[2].emit('chat', 'Steve', 'details')
     assert.ok(logs.some((line) => line.includes('<Steve> details')))
 
     webhooks.send = async () => { throw new Error('expected webhook failure') }
@@ -131,7 +188,7 @@ async function main() {
     await assert.rejects(originalSend('http://127.0.0.1:1', { event: 'test' }))
     assert.throws(() => webhooks.validateUrl('file:///tmp/nope'), /http or https/)
 
-    console.log(`settings tests passed; delays default=${defaultDelay}ms override=${changedDelay}ms; anti-idle looks=${clients[0].looks}; webhook deliveries=${deliveries}`)
+    console.log(`settings tests passed; delays default=${defaultDelay}ms override=${changedDelay}ms; anti-idle isolated; migration idempotent; webhook deliveries=${deliveries}`)
   } finally {
     manager.shutdown()
     mineflayer.createBot = originalCreateBot

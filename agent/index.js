@@ -9,6 +9,7 @@ const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
 const webhooks = require('./webhooks')
+const { defaultBotSettings, migrateBotSettings } = require('./bot-settings')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -42,15 +43,8 @@ function notify(text) {
 
 function emptyState() {
   return {
-    version: 1,
-    settings: {
-      joinDelayMs: null,
-      extraCommands: [],
-      antiIdle: false,
-      webhookUrl: '',
-      detailedLogs: false,
-      staggerMs: 2000
-    },
+    version: 2,
+    settings: { staggerMs: 2000 },
     accounts: [],
     servers: [],
     bots: []
@@ -86,12 +80,8 @@ function loadState() {
 }
 
 const state = loadState()
+migrateBotSettings(state)
 let saveTimer = null
-
-// fill settings keys missing from older state files
-for (const [key, value] of Object.entries(emptyState().settings)) {
-  if (state.settings[key] === undefined) state.settings[key] = value
-}
 
 function persist() {
   const json = JSON.stringify(state, null, 2)
@@ -251,7 +241,6 @@ function publicAccount(account) {
 
 function publicState() {
   return {
-    settings: state.settings,
     accounts: state.accounts.map(publicAccount),
     servers: state.servers,
     bots: state.bots.map((bot) => ({
@@ -261,6 +250,7 @@ function publicState() {
       serverId: bot.serverId,
       desiredState: bot.desiredState,
       joinCommand: bot.joinCommand || '',
+      settings: bot.settings,
       createdAt: bot.createdAt,
       ...botManager.describe(bot)
     }))
@@ -510,53 +500,6 @@ async function route(req, res) {
     }
   }
 
-  if (parts[0] === 'settings') {
-    if (method === 'PUT' && parts.length === 1) {
-      const body = await readJson(req)
-      let joinDelayMs, extraCommands, webhookUrl
-      try {
-        joinDelayMs = body.joinDelayMs
-        if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
-          throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
-        }
-        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
-          throw new Error('antiIdle and detailedLogs must be booleans')
-        }
-        if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
-          throw new Error('extraCommands must be an array with at most 20 commands')
-        }
-        extraCommands = body.extraCommands.map((command) => cleanCommand(command)).filter(Boolean)
-        webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
-        if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
-        if (webhookUrl) webhooks.validateUrl(webhookUrl)
-      } catch (err) {
-        return sendJson(res, 400, { error: err.message })
-      }
-      state.settings.joinDelayMs = joinDelayMs
-      state.settings.extraCommands = extraCommands
-      state.settings.antiIdle = body.antiIdle
-      state.settings.detailedLogs = body.detailedLogs
-      state.settings.webhookUrl = webhookUrl
-      botManager.applySettings()
-      saveNow()
-      log('settings updated')
-      stateChanged()
-      return sendJson(res, 200, { settings: state.settings })
-    }
-
-    if (method === 'POST' && parts.length === 2 && parts[1] === 'test-webhook') {
-      if (!state.settings.webhookUrl) return sendJson(res, 400, { error: 'webhook URL is not configured' })
-      try {
-        await webhooks.send(state.settings.webhookUrl, { event: 'test', at: Date.now() })
-        log('webhook test delivered')
-        return sendJson(res, 200, { ok: true })
-      } catch (err) {
-        log(`webhook test failed: ${redact(err.message)}`)
-        return sendJson(res, 502, { error: err.message })
-      }
-    }
-  }
-
   if (parts[0] === 'bots') {
     if (method === 'POST' && parts.length === 1) {
       const body = await readJson(req)
@@ -584,6 +527,7 @@ async function route(req, res) {
         serverId: server.id,
         desiredState: 'stopped',
         joinCommand,
+        settings: defaultBotSettings(),
         createdAt: Date.now()
       }
       state.bots.push(bot)
@@ -625,6 +569,55 @@ async function route(req, res) {
 
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
+
+    if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
+      const body = await readJson(req)
+      let joinCommand, joinDelayMs, extraCommands, webhookUrl
+      try {
+        joinCommand = cleanCommand(body.joinCommand)
+        joinDelayMs = body.joinDelayMs
+        if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
+          throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
+        }
+        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
+          throw new Error('antiIdle and detailedLogs must be booleans')
+        }
+        if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
+          throw new Error('extraCommands must be an array with at most 20 commands')
+        }
+        extraCommands = body.extraCommands.map((command) => cleanCommand(command)).filter(Boolean)
+        webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
+        if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
+        if (webhookUrl) webhooks.validateUrl(webhookUrl)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      bot.joinCommand = joinCommand
+      bot.settings = {
+        joinDelayMs,
+        extraCommands,
+        antiIdle: body.antiIdle,
+        detailedLogs: body.detailedLogs,
+        webhookUrl
+      }
+      botManager.applySettings(bot)
+      saveNow()
+      log(`bot ${bot.id} settings updated`)
+      stateChanged()
+      return sendJson(res, 200, { settings: bot.settings, joinCommand: bot.joinCommand })
+    }
+
+    if (parts.length === 3 && parts[2] === 'test-webhook' && method === 'POST') {
+      if (!bot.settings.webhookUrl) return sendJson(res, 400, { error: 'webhook URL is not configured' })
+      try {
+        await webhooks.send(bot.settings.webhookUrl, { event: 'test', botId: bot.id, botName: bot.name, at: Date.now() })
+        log(`bot ${bot.id} webhook test delivered`)
+        return sendJson(res, 200, { ok: true })
+      } catch (err) {
+        log(`bot ${bot.id} webhook test failed: ${redact(err.message)}`)
+        return sendJson(res, 502, { error: err.message })
+      }
+    }
 
     if (parts.length === 2 && method === 'DELETE') {
       botManager.remove(bot)

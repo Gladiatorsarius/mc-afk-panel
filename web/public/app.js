@@ -5,10 +5,13 @@ const $ = (id) => document.getElementById(id)
 let accounts = []
 let servers = []
 let bots = []
+let activePanel = 'overview'
+let selectedBotId = null
+let activeBotTab = 'overview'
+let botDetailOpen = false
 let settingsDirty = false
 let refreshTimer = null
 let sse = null
-const openLogs = new Set()
 const logLines = new Map()
 
 // ---- helpers ---------------------------------------------------------------
@@ -58,6 +61,83 @@ function formatDuration(seconds) {
 function showError(node, message) {
   if (node) node.textContent = message || ''
 }
+
+function selectedBot() {
+  return bots.find((bot) => bot.id === selectedBotId) || null
+}
+
+function updateBadge(node, status) {
+  node.textContent = status || 'offline'
+  node.className = 'badge'
+  if (status === 'online') node.classList.add('ok')
+  if (status === 'needsLogin' || status === 'fatal' || status === 'scheduled' || status === 'connecting') node.classList.add('warn')
+}
+
+// ---- navigation ------------------------------------------------------------
+
+function showPanel(name) {
+  activePanel = name
+  for (const button of document.querySelectorAll('[data-panel]')) {
+    const active = button.dataset.panel === name
+    button.classList.toggle('active', active)
+    if (active) button.setAttribute('aria-current', 'page')
+    else button.removeAttribute('aria-current')
+  }
+  for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
+  if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
+}
+
+for (const button of document.querySelectorAll('[data-panel]')) {
+  button.addEventListener('click', () => {
+    if (button.dataset.panel === 'bots') {
+      botDetailOpen = false
+      renderBotNavigation(bots)
+    }
+    showPanel(button.dataset.panel)
+    renderBotDetail()
+  })
+}
+
+function renderBotTabs() {
+  for (const button of document.querySelectorAll('[data-bot-tab]')) {
+    const active = button.dataset.botTab === activeBotTab
+    button.classList.toggle('active', active)
+    button.setAttribute('aria-selected', String(active))
+  }
+  for (const name of ['overview', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+}
+
+function selectBotTab(name) {
+  activeBotTab = name
+  renderBotTabs()
+  if (name === 'console' && selectedBotId) loadLogs(selectedBotId)
+}
+
+for (const button of document.querySelectorAll('[data-bot-tab]')) {
+  button.addEventListener('click', () => selectBotTab(button.dataset.botTab))
+}
+
+function selectBot(id) {
+  if (id !== selectedBotId && settingsDirty && !confirm('Discard unsaved settings for the current bot?')) return
+  if (id !== selectedBotId) {
+    settingsDirty = false
+    activeBotTab = 'overview'
+    showError($('settings-error'), '')
+    $('settings-saved').textContent = ''
+  }
+  selectedBotId = id
+  botDetailOpen = true
+  showPanel('bots')
+  renderBotNavigation(bots)
+  renderBotDetail()
+  renderBotTabs()
+}
+
+$('back-to-bots').addEventListener('click', () => {
+  botDetailOpen = false
+  renderBotNavigation(bots)
+  renderBotDetail()
+})
 
 // ---- login -----------------------------------------------------------------
 
@@ -124,19 +204,16 @@ function startEvents() {
     $('auth-code-card').hidden = false
   })
   sse.addEventListener('log', (event) => {
-    if (!openLogs.size) return
+    if (!botDetailOpen || activePanel !== 'bots' || activeBotTab !== 'console') return
     let data = {}
     try { data = JSON.parse(event.data) } catch {}
-    if (!openLogs.has(data.botId)) return
+    if (data.botId !== selectedBotId) return
     const lines = logLines.get(data.botId) || []
     lines.push(data.line)
     if (lines.length > 100) lines.shift()
     logLines.set(data.botId, lines)
-    const output = $('logs-' + data.botId)
-    if (output) {
-      output.textContent = lines.join('\n')
-      output.scrollTop = output.scrollHeight
-    }
+    $('bot-console-output').textContent = lines.join('\n')
+    $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
   })
   sse.addEventListener('error', () => {
     if (sse && sse.readyState === EventSource.CLOSED) {
@@ -146,7 +223,7 @@ function startEvents() {
   })
 }
 
-// ---- settings --------------------------------------------------------------
+// ---- bot settings ----------------------------------------------------------
 
 function toggleSettingFields() {
   $('join-delay-field').hidden = !$('join-delay-enabled').checked
@@ -158,9 +235,12 @@ function toggleSettingFields() {
   $('test-webhook').disabled = !$('webhook-enabled').checked
 }
 
-function renderSettings(settings) {
+function renderSettings(bot) {
+  const settings = bot.settings
+  $('settings-bot-name').textContent = bot.name
+  $('bot-join-command').value = bot.joinCommand || ''
   $('join-delay-enabled').checked = settings.joinDelayMs !== null
-  if (settings.joinDelayMs !== null) $('join-delay-ms').value = settings.joinDelayMs
+  $('join-delay-ms').value = settings.joinDelayMs === null ? 1500 : settings.joinDelayMs
   $('extra-commands-enabled').checked = settings.extraCommands.length > 0
   $('extra-commands').value = settings.extraCommands.join('\n')
   $('anti-idle').checked = settings.antiIdle
@@ -173,16 +253,22 @@ function renderSettings(settings) {
 for (const id of ['join-delay-enabled', 'extra-commands-enabled', 'webhook-enabled']) {
   $(id).addEventListener('change', toggleSettingFields)
 }
-$('settings-form').addEventListener('input', () => { settingsDirty = true })
+$('settings-form').addEventListener('input', () => {
+  settingsDirty = true
+  $('settings-saved').textContent = ''
+})
 
 $('settings-form').addEventListener('submit', async (event) => {
   event.preventDefault()
+  const bot = selectedBot()
+  if (!bot) return
   showError($('settings-error'), '')
   $('settings-saved').textContent = ''
   try {
-    const data = await api('/api/settings', {
+    await api('/api/bots/' + encodeURIComponent(bot.id) + '/settings', {
       method: 'PUT',
       body: JSON.stringify({
+        joinCommand: $('bot-join-command').value,
         joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
         extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
         antiIdle: $('anti-idle').checked,
@@ -191,14 +277,16 @@ $('settings-form').addEventListener('submit', async (event) => {
       })
     })
     settingsDirty = false
-    renderSettings(data.settings)
-    $('settings-saved').textContent = 'Settings saved.'
+    $('settings-saved').textContent = `Settings saved for ${bot.name}.`
+    await refresh()
   } catch (err) {
     showError($('settings-error'), err.message)
   }
 })
 
 $('test-webhook').addEventListener('click', async () => {
+  const bot = selectedBot()
+  if (!bot) return
   showError($('settings-error'), '')
   $('settings-saved').textContent = ''
   if (settingsDirty) {
@@ -206,8 +294,8 @@ $('test-webhook').addEventListener('click', async () => {
     return
   }
   try {
-    await api('/api/settings/test-webhook', { method: 'POST', body: '{}' })
-    $('settings-saved').textContent = 'Webhook delivered.'
+    await api('/api/bots/' + encodeURIComponent(bot.id) + '/test-webhook', { method: 'POST', body: '{}' })
+    $('settings-saved').textContent = `Webhook delivered for ${bot.name}.`
   } catch (err) {
     showError($('settings-error'), err.message)
   }
@@ -286,7 +374,7 @@ $('server-form').addEventListener('submit', async (event) => {
   }
 })
 
-// ---- accounts --------------------------------------------------------------
+// ---- accounts and shared refresh ------------------------------------------
 
 async function refresh() {
   try {
@@ -294,11 +382,16 @@ async function refresh() {
     accounts = state.accounts
     servers = state.servers
     bots = state.bots
-    if (!settingsDirty) renderSettings(state.settings)
+    if (selectedBotId && !bots.some((bot) => bot.id === selectedBotId)) {
+      selectedBotId = null
+      botDetailOpen = false
+      settingsDirty = false
+    }
     renderHealth(health)
     renderAccounts(accounts)
     renderServers(servers)
     renderBots(bots)
+    renderBotDetail()
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
@@ -326,7 +419,6 @@ function renderAccounts(list) {
   container.replaceChildren()
   if (!list.length) {
     container.append(el('p', { class: 'muted', text: 'No accounts yet.' }))
-    return
   }
   for (const account of list) {
     const status = el('span', { class: 'badge' })
@@ -343,9 +435,7 @@ function renderAccounts(list) {
       el('strong', { text: account.label }),
       el('div', { class: 'muted small', text: account.name ? 'Microsoft: ' + account.name : 'Microsoft account not signed in' })
     ])
-    if (account.lastError) {
-      info.append(el('div', { class: 'error small', text: account.lastError }))
-    }
+    if (account.lastError) info.append(el('div', { class: 'error small', text: account.lastError }))
     const signIn = el('button', { type: 'button', text: account.name ? 'Re-sign in' : 'Sign in' })
     signIn.addEventListener('click', () => loginAccount(account.id))
     const remove = el('button', { type: 'button', class: 'danger', text: 'Remove' })
@@ -360,8 +450,10 @@ async function loginAccount(id) {
   showError($('account-error'), '')
   try {
     await api('/api/accounts/' + encodeURIComponent(id) + '/login', { method: 'POST', body: '{}' })
+    showPanel('accounts')
   } catch (err) {
     showError($('account-error'), err.message)
+    showPanel('accounts')
   }
 }
 
@@ -397,7 +489,34 @@ function fillBotSelect(select, items, placeholder, label) {
   if (items.some((item) => item.id === selected)) select.value = selected
 }
 
+function renderBotNavigation(list) {
+  $('nav-bot-count').textContent = list.length
+  $('nav-account-count').textContent = accounts.length
+  $('nav-server-count').textContent = servers.length
+  const online = list.filter((bot) => bot.status === 'online').length
+  $('sidebar-summary').textContent = list.length ? `${online} of ${list.length} bots online` : 'No bots yet'
+  const container = $('bot-nav-list')
+  container.replaceChildren()
+  if (!list.length) {
+    container.append(el('p', { class: 'bot-nav-empty', text: 'No bots yet.' }))
+    return
+  }
+  for (const bot of list) {
+    const button = el('button', {
+      type: 'button',
+      class: 'bot-nav-item' + (botDetailOpen && bot.id === selectedBotId ? ' selected' : ''),
+      'aria-label': 'Open ' + bot.name
+    }, [
+      el('span', { class: 'status-dot ' + (bot.status || 'offline'), 'aria-hidden': 'true' }),
+      el('span', { text: bot.name })
+    ])
+    button.addEventListener('click', () => selectBot(bot.id))
+    container.append(button)
+  }
+}
+
 function renderBots(list) {
+  renderBotNavigation(list)
   const commandTarget = $('command-target')
   const selectedTarget = commandTarget.value
   commandTarget.replaceChildren(el('option', { value: '', text: 'All online bots' }))
@@ -418,57 +537,79 @@ function renderBots(list) {
   for (const bot of list) {
     const account = accounts.find((item) => item.id === bot.accountId)
     const server = servers.find((item) => item.id === bot.serverId)
-    const status = el('span', { class: 'badge', text: bot.status || 'offline' })
-    if (bot.status === 'online') status.classList.add('ok')
-    if (bot.status === 'needsLogin' || bot.status === 'fatal') status.classList.add('warn')
+    const status = el('span', { class: 'badge' })
+    updateBadge(status, bot.status)
     let detail = (account ? account.label : 'missing account') + ' → ' +
       (server ? server.name + ' (' + server.host + ':' + server.port + ')' : 'missing server')
     if (bot.status === 'online') detail += ' · online ' + formatDuration(bot.onlineSeconds || 0)
     if (bot.retryAt) detail += ' · retry in ' + Math.max(0, Math.ceil((bot.retryAt - Date.now()) / 1000)) + 's'
-    const info = el('div', { class: 'grow' }, [el('strong', { text: bot.name }), el('div', { class: 'muted small', text: detail })])
-    if (bot.joinCommand) info.append(el('div', { class: 'muted small', text: 'On join: ' + bot.joinCommand }))
+    const info = el('button', { type: 'button', class: 'bot-open', 'aria-label': 'Open ' + bot.name }, [
+      el('strong', { text: bot.name }),
+      el('div', { class: 'muted small', text: detail })
+    ])
+    info.addEventListener('click', () => selectBot(bot.id))
+    const row = el('div', { class: 'row item' }, [info, status])
     if (bot.lastError) info.append(el('div', { class: 'error small', text: bot.lastError }))
-
-    const toggle = el('button', {
-      type: 'button',
-      text: bot.desiredState === 'running' ? 'Stop' : 'Start'
-    })
-    toggle.addEventListener('click', () => botAction(bot, bot.desiredState === 'running' ? 'stop' : 'start'))
-    const remove = el('button', { type: 'button', class: 'danger', text: 'Remove' })
-    remove.addEventListener('click', () => removeBot(bot))
-
-    const details = el('details', { class: 'logs' }, [el('summary', { text: 'Logs' })])
-    const output = el('pre', { id: 'logs-' + bot.id, text: (logLines.get(bot.id) || []).join('\n') })
-    details.append(output)
-    details.open = openLogs.has(bot.id)
-    details.addEventListener('toggle', async () => {
-      if (details.open) {
-        openLogs.add(bot.id)
-        await loadLogs(bot.id)
-      } else {
-        openLogs.delete(bot.id)
-      }
-    })
-
-    const row = el('div', { class: 'row item bot-item' }, [info, status])
     if (bot.status === 'needsLogin' && account) {
-      const signIn = el('button', { type: 'button', text: 'Sign in' })
+      const signIn = el('button', { type: 'button', class: 'ghost', text: 'Sign in' })
       signIn.addEventListener('click', () => loginAccount(account.id))
       row.append(signIn)
     }
-    row.append(toggle, remove, details)
+    const toggle = el('button', { type: 'button', text: bot.desiredState === 'running' ? 'Stop' : 'Start' })
+    toggle.addEventListener('click', () => botAction(bot, bot.desiredState === 'running' ? 'stop' : 'start'))
+    row.append(toggle)
     container.append(row)
   }
 }
+
+function renderBotDetail() {
+  $('bots-fleet-view').hidden = botDetailOpen
+  $('bot-detail-view').hidden = !botDetailOpen
+  const bot = selectedBot()
+  if (!botDetailOpen || !bot) return
+
+  const account = accounts.find((item) => item.id === bot.accountId)
+  const server = servers.find((item) => item.id === bot.serverId)
+  const accountName = account ? account.label : 'missing account'
+  const serverName = server ? `${server.name} (${server.host}:${server.port})` : 'missing server'
+  $('detail-bot-name').textContent = bot.name
+  $('detail-bot-meta').textContent = `${accountName} → ${serverName}`
+  updateBadge($('detail-bot-status'), bot.status)
+  $('detail-account').textContent = accountName
+  $('detail-server').textContent = serverName
+  $('detail-status').textContent = bot.status || 'offline'
+  $('detail-uptime').textContent = bot.status === 'online' ? formatDuration(bot.onlineSeconds || 0) : '—'
+  $('detail-join').textContent = bot.joinCommand || 'No primary command'
+  $('detail-last-error').textContent = bot.lastError || ''
+  $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
+  $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
+  $('bot-console-output').textContent = (logLines.get(bot.id) || []).join('\n')
+  if (!settingsDirty) renderSettings(bot)
+  renderBotTabs()
+}
+
+$('detail-toggle').addEventListener('click', () => {
+  const bot = selectedBot()
+  if (bot) botAction(bot, bot.desiredState === 'running' ? 'stop' : 'start')
+})
+
+$('detail-remove').addEventListener('click', () => {
+  const bot = selectedBot()
+  if (bot) removeBot(bot)
+})
+
+$('detail-sign-in').addEventListener('click', () => {
+  const bot = selectedBot()
+  if (bot) loginAccount(bot.accountId)
+})
 
 async function loadLogs(id) {
   try {
     const data = await api('/api/bots/' + encodeURIComponent(id) + '/logs')
     logLines.set(id, data.lines || [])
-    const output = $('logs-' + id)
-    if (output) {
-      output.textContent = (data.lines || []).join('\n')
-      output.scrollTop = output.scrollHeight
+    if (selectedBotId === id) {
+      $('bot-console-output').textContent = (data.lines || []).join('\n')
+      $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
     }
   } catch (err) {
     showError($('bot-error'), err.message)
@@ -502,6 +643,22 @@ $('command-form').addEventListener('submit', async (event) => {
   }
 })
 
+$('detail-command-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const bot = selectedBot()
+  if (!bot) return
+  showError($('bot-error'), '')
+  try {
+    await api('/api/bots/command', {
+      method: 'POST',
+      body: JSON.stringify({ botId: bot.id, command: $('detail-command-text').value })
+    })
+    $('detail-command-text').value = ''
+  } catch (err) {
+    showError($('bot-error'), err.message)
+  }
+})
+
 async function botAction(bot, action) {
   showError($('bot-error'), '')
   try {
@@ -517,8 +674,12 @@ async function removeBot(bot) {
   showError($('bot-error'), '')
   try {
     await api('/api/bots/' + encodeURIComponent(bot.id), { method: 'DELETE' })
-    openLogs.delete(bot.id)
     logLines.delete(bot.id)
+    if (selectedBotId === bot.id) {
+      selectedBotId = null
+      botDetailOpen = false
+      settingsDirty = false
+    }
     await refresh()
   } catch (err) {
     showError($('bot-error'), err.message)
@@ -548,5 +709,6 @@ $('bot-form').addEventListener('submit', async (event) => {
 
 // ---- boot ------------------------------------------------------------------
 
+showPanel(activePanel)
 checkSession()
 setInterval(() => { if (!$('app-view').hidden) refresh() }, 5000)

@@ -8,6 +8,7 @@
 </head>
 <body>
   <header class="top">
+    <div class="brand-mark" aria-hidden="true">M</div>
     <h1>mc-panel</h1>
     <div class="agent" id="agent">
       <span class="dot" id="agent-dot"></span>
@@ -27,100 +28,192 @@
       </form>
     </section>
 
-    <div id="app-view" hidden>
-      <section class="card">
-        <h2>Status</h2>
-        <dl class="facts">
-          <dt>Agent</dt><dd id="f-agent">—</dd>
-          <dt>PID</dt><dd id="f-pid">—</dd>
-          <dt>Uptime</dt><dd id="f-uptime">—</dd>
-          <dt>Accounts</dt><dd id="f-accounts">—</dd>
-          <dt>Servers</dt><dd id="f-servers">—</dd>
-          <dt>Bots</dt><dd id="f-bots">—</dd>
-        </dl>
-      </section>
+    <div id="app-view" class="app-shell" hidden>
+      <aside class="sidebar">
+        <div class="side-label">Panels</div>
+        <nav class="main-nav" aria-label="Panels">
+          <button type="button" class="nav-item active" data-panel="overview"><span aria-hidden="true">▦</span>Overview</button>
+          <button type="button" class="nav-item" data-panel="bots"><span aria-hidden="true">♟</span>Bots<span class="nav-count" id="nav-bot-count">0</span></button>
+        </nav>
+        <div class="bot-nav-list" id="bot-nav-list" aria-label="Your bots"></div>
+        <nav class="main-nav" aria-label="Configuration">
+          <button type="button" class="nav-item" data-panel="accounts"><span aria-hidden="true">♙</span>Accounts<span class="nav-count" id="nav-account-count">0</span></button>
+          <button type="button" class="nav-item" data-panel="servers"><span aria-hidden="true">⌁</span>Servers<span class="nav-count" id="nav-server-count">0</span></button>
+        </nav>
+        <div class="sidebar-footer" id="sidebar-summary">No bots yet</div>
+      </aside>
 
-      <section class="card">
-        <h2>Settings</h2>
-        <form id="settings-form">
-          <div class="check"><input id="join-delay-enabled" type="checkbox"><label for="join-delay-enabled">Override the 1.5 s on-join delay</label></div>
-          <div id="join-delay-field" class="setting-field" hidden>
-            <label for="join-delay-ms">On-join delay (milliseconds)</label>
-            <input id="join-delay-ms" type="number" min="0" max="60000" step="1" value="1500">
+      <div class="workspace">
+        <section id="panel-overview" class="panel">
+          <div class="panel-heading">
+            <div><p class="eyebrow">Panel</p><h2>Overview</h2><p>Agent health and fleet activity.</p></div>
           </div>
-          <div class="check"><input id="extra-commands-enabled" type="checkbox"><label for="extra-commands-enabled">Run extra on-join commands</label></div>
-          <div id="extra-commands-field" class="setting-field" hidden>
-            <label for="extra-commands">One command per line (maximum 20)</label>
-            <textarea id="extra-commands" rows="3" maxlength="5200"></textarea>
-          </div>
-          <div class="check"><input id="anti-idle" type="checkbox"><label for="anti-idle">Anti-idle (enable physics and periodic look changes)</label></div>
-          <div class="check"><input id="detailed-logs" type="checkbox"><label for="detailed-logs">Detailed chat and command logs</label></div>
-          <div class="check"><input id="webhook-enabled" type="checkbox"><label for="webhook-enabled">Webhook notifications</label></div>
-          <div id="webhook-field" class="setting-field" hidden>
-            <label for="webhook-url">HTTP(S) webhook URL</label>
-            <div class="row webhook-row">
-              <input id="webhook-url" type="url" maxlength="2048" placeholder="http://127.0.0.1:9000/hook">
-              <button id="test-webhook" type="button" class="ghost">Send test</button>
+          <section class="card">
+            <h3>Status</h3>
+            <dl class="facts">
+              <dt>Agent</dt><dd id="f-agent">—</dd>
+              <dt>PID</dt><dd id="f-pid">—</dd>
+              <dt>Uptime</dt><dd id="f-uptime">—</dd>
+              <dt>Accounts</dt><dd id="f-accounts">—</dd>
+              <dt>Servers</dt><dd id="f-servers">—</dd>
+              <dt>Bots</dt><dd id="f-bots">—</dd>
+            </dl>
+          </section>
+        </section>
+
+        <section id="panel-bots" class="panel" hidden>
+          <p class="error" id="bot-error" role="alert"></p>
+          <div id="bots-fleet-view">
+            <div class="panel-heading">
+              <div><p class="eyebrow">Fleet</p><h2>Bots</h2><p>Select a bot to manage its console and settings.</p></div>
             </div>
+            <section class="card">
+              <h3>Fleet controls</h3>
+              <div class="row bulk-actions">
+                <button id="start-all" type="button">Start all</button>
+                <button id="stop-all" type="button" class="danger">Stop all</button>
+              </div>
+              <form id="command-form" class="row">
+                <select id="command-target" aria-label="Command target">
+                  <option value="">All online bots</option>
+                </select>
+                <input id="command-text" aria-label="Chat command" placeholder="Chat command" required maxlength="256">
+                <button type="submit">Send</button>
+              </form>
+            </section>
+            <section class="card">
+              <h3>Your bots</h3>
+              <div class="list" id="bots-list"></div>
+            </section>
+            <section class="card">
+              <h3>Add bot</h3>
+              <form id="bot-form" class="row bot-form">
+                <input id="bot-name" name="name" aria-label="Bot name" placeholder="Bot name" required maxlength="80">
+                <select id="bot-account" name="accountId" aria-label="Microsoft account" required></select>
+                <select id="bot-server" name="serverId" aria-label="Minecraft server" required></select>
+                <input id="bot-command" name="joinCommand" aria-label="On-join command" placeholder="On-join command (optional)" maxlength="256">
+                <button type="submit">Add bot</button>
+              </form>
+            </section>
           </div>
-          <button type="submit">Save settings</button>
-          <p class="error" id="settings-error" role="alert"></p>
-          <p class="muted" id="settings-saved" role="status"></p>
-        </form>
-      </section>
 
-      <section class="card" id="auth-code-card" hidden>
-        <h2>Microsoft sign-in</h2>
-        <p id="auth-code-label">Enter this code at <a id="auth-code-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">microsoft.com/link</a>:</p>
-        <p class="code" id="auth-code"></p>
-        <p class="muted" id="auth-code-hint">Waiting for approval. This card closes when the account is ready.</p>
-      </section>
+          <div id="bot-detail-view" hidden>
+            <button id="back-to-bots" type="button" class="ghost back-button">← All bots</button>
+            <div class="detail-heading">
+              <div>
+                <p class="eyebrow">Selected bot</p>
+                <div class="title-line"><h2 id="detail-bot-name">Bot</h2><span class="badge" id="detail-bot-status">offline</span></div>
+                <p id="detail-bot-meta"></p>
+              </div>
+            </div>
+            <div class="tabs" role="tablist" aria-label="Bot workspace">
+              <button type="button" class="tab active" data-bot-tab="overview" role="tab" aria-selected="true" aria-controls="bot-tab-overview">Overview</button>
+              <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
+              <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
+            </div>
 
-      <section class="card">
-        <h2>Servers</h2>
-        <div class="list" id="servers-list"></div>
-        <form id="server-form" class="row">
-          <input id="server-name" name="name" placeholder="Name (optional)" maxlength="80">
-          <input id="server-host" name="host" placeholder="Host or IP" required maxlength="255">
-          <input id="server-port" name="port" type="number" min="1" max="65535" value="25565" required class="port">
-          <button type="submit">Add server</button>
-        </form>
-        <p class="error" id="server-error" role="alert"></p>
-      </section>
+            <section id="bot-tab-overview" class="card tab-panel" role="tabpanel">
+              <h3>Bot overview</h3>
+              <dl class="facts">
+                <dt>Account</dt><dd id="detail-account">—</dd>
+                <dt>Server</dt><dd id="detail-server">—</dd>
+                <dt>Status</dt><dd id="detail-status">—</dd>
+                <dt>Online for</dt><dd id="detail-uptime">—</dd>
+                <dt>On join</dt><dd id="detail-join">—</dd>
+              </dl>
+              <p class="error" id="detail-last-error"></p>
+              <div class="row detail-actions">
+                <button id="detail-sign-in" type="button" class="ghost" hidden>Sign in</button>
+                <button id="detail-toggle" type="button">Start bot</button>
+                <button id="detail-remove" type="button" class="danger">Remove bot</button>
+              </div>
+            </section>
 
-      <section class="card">
-        <h2>Accounts</h2>
-        <div class="list" id="accounts-list"></div>
-        <form id="account-form" class="row">
-          <input id="account-label" name="label" placeholder="Label (optional)" maxlength="80">
-          <button type="submit">Add account</button>
-        </form>
-        <p class="error" id="account-error" role="alert"></p>
-      </section>
+            <section id="bot-tab-console" class="card tab-panel" role="tabpanel" hidden>
+              <h3>Console</h3>
+              <form id="detail-command-form" class="row console-command">
+                <input id="detail-command-text" aria-label="Command for selected bot" placeholder="Send a chat command to this bot" required maxlength="256">
+                <button type="submit">Send</button>
+              </form>
+              <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
+            </section>
 
-      <section class="card">
-        <h2>Bots</h2>
-        <div class="list" id="bots-list"></div>
-        <div class="row bulk-actions">
-          <button id="start-all" type="button">Start all</button>
-          <button id="stop-all" type="button" class="danger">Stop all</button>
-        </div>
-        <form id="command-form" class="row">
-          <select id="command-target" aria-label="Command target">
-            <option value="">All online bots</option>
-          </select>
-          <input id="command-text" aria-label="Chat command" placeholder="Chat command" required maxlength="256">
-          <button type="submit">Send</button>
-        </form>
-        <form id="bot-form" class="row bot-form">
-          <input id="bot-name" name="name" aria-label="Bot name" placeholder="Bot name" required maxlength="80">
-          <select id="bot-account" name="accountId" aria-label="Microsoft account" required></select>
-          <select id="bot-server" name="serverId" aria-label="Minecraft server" required></select>
-          <input id="bot-command" name="joinCommand" aria-label="On-join command" placeholder="On-join command (optional)" maxlength="256">
-          <button type="submit">Add bot</button>
-        </form>
-        <p class="error" id="bot-error" role="alert"></p>
-      </section>
+            <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>
+              <form id="settings-form" class="card">
+                <div class="section-heading">
+                  <div><h3>Settings for <span id="settings-bot-name">this bot</span></h3><p class="muted">Changes only affect the selected bot.</p></div>
+                </div>
+                <label for="bot-join-command">On-join command</label>
+                <input id="bot-join-command" type="text" maxlength="256" placeholder="/afk">
+                <div class="check"><input id="join-delay-enabled" type="checkbox"><label for="join-delay-enabled">Override the 1.5 s on-join delay</label></div>
+                <div id="join-delay-field" class="setting-field" hidden>
+                  <label for="join-delay-ms">On-join delay (milliseconds)</label>
+                  <input id="join-delay-ms" type="number" min="0" max="60000" step="1" value="1500">
+                </div>
+                <div class="check"><input id="extra-commands-enabled" type="checkbox"><label for="extra-commands-enabled">Run extra on-join commands</label></div>
+                <div id="extra-commands-field" class="setting-field" hidden>
+                  <label for="extra-commands">One command per line (maximum 20)</label>
+                  <textarea id="extra-commands" rows="3" maxlength="5200"></textarea>
+                </div>
+                <div class="check"><input id="anti-idle" type="checkbox"><label for="anti-idle">Anti-idle (enable physics and periodic look changes)</label></div>
+                <div class="check"><input id="detailed-logs" type="checkbox"><label for="detailed-logs">Detailed chat and command logs</label></div>
+                <div class="check"><input id="webhook-enabled" type="checkbox"><label for="webhook-enabled">Webhook notifications for this bot</label></div>
+                <div id="webhook-field" class="setting-field" hidden>
+                  <label for="webhook-url">HTTP(S) webhook URL</label>
+                  <div class="row webhook-row">
+                    <input id="webhook-url" type="url" maxlength="2048" placeholder="http://127.0.0.1:9000/hook">
+                    <button id="test-webhook" type="button" class="ghost">Send test</button>
+                  </div>
+                </div>
+                <div class="settings-footer">
+                  <p class="muted">Anti-idle applies immediately. Join settings are used on the next join or reconnect.</p>
+                  <button type="submit">Save bot settings</button>
+                </div>
+                <p class="error" id="settings-error" role="alert"></p>
+                <p class="muted" id="settings-saved" role="status"></p>
+              </form>
+            </section>
+          </div>
+        </section>
+
+        <section id="panel-accounts" class="panel" hidden>
+          <div class="panel-heading">
+            <div><p class="eyebrow">Configuration</p><h2>Accounts</h2><p>Microsoft accounts available to your bots.</p></div>
+          </div>
+          <section class="card" id="auth-code-card" hidden>
+            <h3>Microsoft sign-in</h3>
+            <p id="auth-code-label">Enter this code at <a id="auth-code-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">microsoft.com/link</a>:</p>
+            <p class="code" id="auth-code"></p>
+            <p class="muted" id="auth-code-hint">Waiting for approval. This card closes when the account is ready.</p>
+          </section>
+          <section class="card">
+            <h3>Your accounts</h3>
+            <div class="list" id="accounts-list"></div>
+            <form id="account-form" class="row">
+              <input id="account-label" name="label" aria-label="Account label" placeholder="Label (optional)" maxlength="80">
+              <button type="submit">Add account</button>
+            </form>
+            <p class="error" id="account-error" role="alert"></p>
+          </section>
+        </section>
+
+        <section id="panel-servers" class="panel" hidden>
+          <div class="panel-heading">
+            <div><p class="eyebrow">Configuration</p><h2>Servers</h2><p>Minecraft Java servers available to your bots.</p></div>
+          </div>
+          <section class="card">
+            <h3>Your servers</h3>
+            <div class="list" id="servers-list"></div>
+            <form id="server-form" class="row server-form">
+              <input id="server-name" name="name" aria-label="Server name" placeholder="Name (optional)" maxlength="80">
+              <input id="server-host" name="host" aria-label="Server host or IP" placeholder="Host or IP" required maxlength="255">
+              <input id="server-port" name="port" aria-label="Server port" type="number" min="1" max="65535" value="25565" required class="port">
+              <button type="submit">Add server</button>
+            </form>
+            <p class="error" id="server-error" role="alert"></p>
+          </section>
+        </section>
+      </div>
     </div>
   </main>
 

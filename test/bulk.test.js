@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events')
 const mineflayer = require('mineflayer')
 const versions = require('../agent/versions')
 const { BotManager } = require('../agent/bots')
+const { defaultBotSettings } = require('../agent/bot-settings')
 
 class FakeClient extends EventEmitter {
   constructor(options) {
@@ -38,16 +39,16 @@ async function main() {
   const originalEnsure = versions.ensureServerVersion
   versions.ensureServerVersion = async (server) => ({ version: server.version, cached: true })
   const state = {
-    settings: { joinDelayMs: 0, extraCommands: [], antiIdle: false, detailedLogs: false, staggerMs: 2000 },
+    settings: { staggerMs: 2000 },
     accounts: [{ id: 'account', label: 'Shared account', needsLogin: false }],
     servers: [
       { id: 'one', host: '127.0.0.1', port: 25565, version: '1.20.4', lastPing: Date.now() },
       { id: 'two', host: '127.0.0.1', port: 25566, version: '1.20.4', lastPing: Date.now() }
     ],
     bots: [
-      { id: 'a', name: 'A', accountId: 'account', serverId: 'one', desiredState: 'stopped', joinCommand: '' },
-      { id: 'b', name: 'B', accountId: 'account', serverId: 'two', desiredState: 'stopped', joinCommand: '' },
-      { id: 'c', name: 'C', accountId: 'account', serverId: 'two', desiredState: 'stopped', joinCommand: '' }
+      { id: 'a', name: 'A', accountId: 'account', serverId: 'one', desiredState: 'stopped', joinCommand: '', settings: { ...defaultBotSettings(), joinDelayMs: 0 } },
+      { id: 'b', name: 'B', accountId: 'account', serverId: 'two', desiredState: 'stopped', joinCommand: '', settings: { ...defaultBotSettings(), joinDelayMs: 0 } },
+      { id: 'c', name: 'C', accountId: 'account', serverId: 'two', desiredState: 'stopped', joinCommand: '', settings: { ...defaultBotSettings(), joinDelayMs: 0 } }
     ]
   }
   const manager = new BotManager({ state, saveNow() {}, save() {}, changed() {}, log() {}, emit() {} })
