@@ -194,6 +194,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .badge.ok { color: var(--ok); border-color: #2b5c39; }
 .badge.warn { color: var(--warn); border-color: #5f4d24; }
 .code { font: 700 30px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.12em; margin: 10px 0; }
+.auth-code-row { display: flex; gap: 10px; align-items: stretch; margin: 10px 0; }
+.auth-code-row .code { flex: 1; min-width: 0; margin: 0; text-align: center; }
+.auth-code-row button { white-space: nowrap; }
 a { color: var(--accent); }
 
 .bot-open {

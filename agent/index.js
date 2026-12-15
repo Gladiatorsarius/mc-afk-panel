@@ -234,6 +234,8 @@ function publicAccount(account) {
     name: account.name || null,
     hasCache: auth.hasCache(account.id),
     needsLogin: !!account.needsLogin,
+    authPending: loginPending.has(account.id),
+    authCode: authCodes.get(account.id) || null,
     lastError: account.lastError || null,
     createdAt: account.createdAt
   }
@@ -264,20 +266,24 @@ function cleanLabel(value) {
 async function startLogin(account) {
   if (loginPending.has(account.id)) return false
   loginPending.add(account.id)
+  account.lastError = null
+  authCodes.delete(account.id)
   auth
     .runExclusive(account.id, () =>
       auth.signIn(account.id, (code) => {
-        sseBroadcast('auth-code', {
-          accountId: account.id,
+        const authCode = {
           code: String(code.user_code || ''),
-          uri: String(code.verification_uri || 'https://www.microsoft.com/link'),
-          expiresIn: Number(code.expires_in) || 900
-        })
+          uri: String(code.verification_uri || 'https://www.microsoft.com/link')
+        }
+        authCodes.set(account.id, authCode)
+        sseBroadcast('auth-code', { accountId: account.id, ...authCode })
+        stateChanged()
         log(`device code issued for account ${account.id}`)
       })
     )
     .then((profile) => {
       account.name = profile.name || account.name || null
+      account.label = account.name || account.label
       account.needsLogin = false
       account.lastError = null
       saveNow()
@@ -292,12 +298,14 @@ async function startLogin(account) {
     })
     .finally(() => {
       loginPending.delete(account.id)
+      authCodes.delete(account.id)
       stateChanged()
     })
   return true
 }
 
 const loginPending = new Set()
+const authCodes = new Map()
 
 // ---- servers ---------------------------------------------------------------
 
@@ -397,7 +405,7 @@ async function route(req, res) {
 
     if (parts.length === 3 && parts[2] === 'login' && method === 'POST') {
       if (!account) return sendJson(res, 404, { error: 'account not found' })
-      if (loginPending.has(account.id)) return sendJson(res, 409, { error: 'sign-in already in progress' })
+      if (loginPending.has(account.id)) return sendJson(res, 202, { ok: true, pending: true })
       await startLogin(account)
       stateChanged()
       return sendJson(res, 202, { ok: true })

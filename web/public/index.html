@@ -182,8 +182,11 @@
           </div>
           <section class="card" id="auth-code-card" hidden>
             <h3>Microsoft sign-in</h3>
-            <p id="auth-code-label">Enter this code at <a id="auth-code-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">microsoft.com/link</a>:</p>
-            <p class="code" id="auth-code"></p>
+            <p><span id="auth-code-label">Enter this code for the account at </span><a id="auth-code-link" href="https://www.microsoft.com/link" target="_blank" rel="noreferrer">microsoft.com/link</a>:</p>
+            <div class="auth-code-row">
+              <input class="code" id="auth-code" aria-label="Microsoft device code" placeholder="Requesting code…" readonly autocomplete="off" spellcheck="false">
+              <button id="copy-auth-code" type="button" disabled>Copy code</button>
+            </div>
             <p class="muted" id="auth-code-hint">Waiting for approval. This card closes when the account is ready.</p>
           </section>
           <section class="card">

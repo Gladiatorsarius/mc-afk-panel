@@ -185,6 +185,26 @@ $('logout').addEventListener('click', async () => {
 
 // ---- live events -----------------------------------------------------------
 
+function showAuthPending(account) {
+  $('auth-code-label').textContent = `Requesting a Microsoft device code for ${account ? account.label : 'the account'}…`
+  $('auth-code').value = ''
+  $('copy-auth-code').disabled = true
+  $('copy-auth-code').textContent = 'Copy code'
+  $('auth-code-hint').textContent = 'This can take a few seconds. Keep this panel open.'
+  $('auth-code-card').hidden = false
+}
+
+function showAuthCode(account, data) {
+  if (!data || !data.code) return
+  $('auth-code-label').textContent = `Enter this code for ${account ? account.label : 'the account'} at `
+  $('auth-code-link').href = data.uri || 'https://www.microsoft.com/link'
+  $('auth-code').value = data.code
+  $('copy-auth-code').disabled = false
+  $('copy-auth-code').textContent = 'Copy code'
+  $('auth-code-hint').textContent = 'Waiting for approval. This card closes when the account is ready.'
+  $('auth-code-card').hidden = false
+}
+
 function startEvents() {
   if (sse) return
   sse = new EventSource('/api/events')
@@ -195,13 +215,7 @@ function startEvents() {
   sse.addEventListener('auth-code', (event) => {
     let data = {}
     try { data = JSON.parse(event.data) } catch {}
-    if (!data.code) return
-    const account = accounts.find((a) => a.id === data.accountId)
-    $('auth-code-label').textContent = `Enter this code for ${account ? account.label : 'the account'} at `
-    $('auth-code-link').href = data.uri || 'https://www.microsoft.com/link'
-    $('auth-code').textContent = data.code
-    $('auth-code-hint').textContent = 'Waiting for approval. This card closes when the account is ready.'
-    $('auth-code-card').hidden = false
+    showAuthCode(accounts.find((a) => a.id === data.accountId), data)
   })
   sse.addEventListener('log', (event) => {
     if (!botDetailOpen || activePanel !== 'bots' || activeBotTab !== 'console') return
@@ -222,6 +236,22 @@ function startEvents() {
     }
   })
 }
+
+$('copy-auth-code').addEventListener('click', async () => {
+  const field = $('auth-code')
+  const button = $('copy-auth-code')
+  if (!field.value) return
+  let copied = false
+  try {
+    await navigator.clipboard.writeText(field.value)
+    copied = true
+  } catch {
+    field.focus()
+    field.select()
+    try { copied = document.execCommand('copy') } catch {}
+  }
+  button.textContent = copied ? 'Copied!' : 'Press Ctrl+C'
+})
 
 // ---- bot settings ----------------------------------------------------------
 
@@ -442,18 +472,24 @@ function renderAccounts(list) {
     remove.addEventListener('click', () => removeAccount(account))
     container.append(el('div', { class: 'row item' }, [info, status, signIn, remove]))
   }
-  const waiting = list.some((a) => a.needsLogin && !a.lastError)
-  if (!waiting) $('auth-code-card').hidden = true
+  const pending = list.find((account) => account.authCode)
+  const requesting = list.find((account) => account.authPending)
+  if (pending) showAuthCode(pending, pending.authCode)
+  else if (requesting) showAuthPending(requesting)
+  else if (!list.some((a) => a.needsLogin && !a.lastError)) $('auth-code-card').hidden = true
 }
 
 async function loginAccount(id) {
   showError($('account-error'), '')
+  showPanel('accounts')
+  showAuthPending(accounts.find((account) => account.id === id))
+  $('auth-code-card').scrollIntoView({ behavior: 'smooth', block: 'center' })
   try {
     await api('/api/accounts/' + encodeURIComponent(id) + '/login', { method: 'POST', body: '{}' })
-    showPanel('accounts')
+    await refresh()
   } catch (err) {
+    $('auth-code-card').hidden = true
     showError($('account-error'), err.message)
-    showPanel('accounts')
   }
 }
 
