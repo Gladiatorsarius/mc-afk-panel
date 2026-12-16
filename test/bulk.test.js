@@ -46,9 +46,9 @@ async function main() {
       { id: 'two', host: '127.0.0.1', port: 25566, version: '1.20.4', lastPing: Date.now() }
     ],
     bots: [
-      { id: 'a', name: 'A', accountId: 'account', serverId: 'one', desiredState: 'stopped', joinCommand: '', settings: { ...defaultBotSettings(), joinDelayMs: 0 } },
-      { id: 'b', name: 'B', accountId: 'account', serverId: 'two', desiredState: 'stopped', joinCommand: '', settings: { ...defaultBotSettings(), joinDelayMs: 0 } },
-      { id: 'c', name: 'C', accountId: 'account', serverId: 'two', desiredState: 'stopped', joinCommand: '', settings: { ...defaultBotSettings(), joinDelayMs: 0 } }
+      { id: 'a', name: 'A', accountId: 'account', serverId: 'one', desiredState: 'stopped', settings: defaultBotSettings() },
+      { id: 'b', name: 'B', accountId: 'account', serverId: 'two', desiredState: 'stopped', settings: defaultBotSettings() },
+      { id: 'c', name: 'C', accountId: 'account', serverId: 'two', desiredState: 'stopped', settings: defaultBotSettings() }
     ]
   }
   const manager = new BotManager({ state, saveNow() {}, save() {}, changed() {}, log() {}, emit() {} })

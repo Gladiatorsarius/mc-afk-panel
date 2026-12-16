@@ -11,7 +11,6 @@ const JITTER = 0.2
 const CONNECT_TIMEOUT_MS = 75000
 const ONLINE_RESET_MS = 120000
 const DEFAULT_JOIN_DELAY_MS = 1500
-const ANTI_IDLE_LOOK_MS = 30000
 
 class NeedsLoginError extends Error {
   constructor() {
@@ -63,6 +62,11 @@ class BotManager {
     this.emit = emit
     this.runtimes = new Map()
     this.shuttingDown = false
+    this.automations = null
+  }
+
+  setAutomations(automations) {
+    this.automations = automations
   }
 
   runtime(bot) {
@@ -76,10 +80,8 @@ class BotManager {
         lines: [],
         needsLogin: false,
         onlineAt: 0,
-        lastLook: 0,
         spawnedThisAttempt: false,
         kickReason: '',
-        joinTimer: null,
         resetTimer: null
       })
     }
@@ -167,9 +169,9 @@ class BotManager {
 
   stop(bot) {
     const rt = this.runtime(bot)
+    if (this.automations) this.automations.cancelBot(bot.id)
     bot.desiredState = 'stopped'
     this.saveNow()
-    clearTimeout(rt.joinTimer)
     clearTimeout(rt.resetTimer)
     rt.retryAt = 0
     rt.status = 'offline'
@@ -185,6 +187,7 @@ class BotManager {
 
   remove(bot) {
     this.stop(bot)
+    if (this.automations) this.automations.removeBot(bot)
     this.runtimes.delete(bot.id)
   }
 
@@ -260,14 +263,12 @@ class BotManager {
       let settled = false
       let client = null
       let connectTimer = null
-      let joinTimer = null
 
       const finish = (err) => {
         if (settled) return
         settled = true
         clearTimeout(connectTimer)
         if (err) {
-          clearTimeout(joinTimer)
           if (rt.bot === client) rt.bot = null
           try { client.end() } catch {}
           reject(err)
@@ -306,6 +307,7 @@ class BotManager {
         return finish(err)
       }
       rt.bot = client
+      if (this.automations) this.automations.attach(bot, client)
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
@@ -335,25 +337,18 @@ class BotManager {
         rt.status = 'online'
         rt.onlineAt = Date.now()
         rt.lastError = null
-        rt.lastLook = Date.now()
         clearTimeout(rt.resetTimer)
         rt.resetTimer = setTimeout(() => {
           if (rt.status === 'online') rt.attempt = 0
         }, ONLINE_RESET_MS)
-        client.physicsEnabled = !!bot.settings.antiIdle
         this.logBot(bot, `spawned as ${client.username || account.label}`)
         this.notify(bot, 'online', client.username || account.label)
         this.changed()
-
-        const delay = this.joinDelay(bot)
-        joinTimer = setTimeout(() => this.runJoin(bot, rt, client), delay)
-        rt.joinTimer = joinTimer
         finish(null)
       })
 
       client.on('end', (reason) => {
         clearTimeout(connectTimer)
-        clearTimeout(joinTimer)
         if (rt.bot === client) rt.bot = null
         if (settled) {
           if (rt.status === 'online' && !this.shuttingDown && bot.desiredState === 'running' && !rt.needsLogin) {
@@ -377,25 +372,20 @@ class BotManager {
     })
   }
 
-  joinDelay(bot) {
-    const configured = bot.settings.joinDelayMs
-    if (Number.isInteger(configured) && configured >= 0 && configured <= 60000) return configured
+  joinDelay() {
     return DEFAULT_JOIN_DELAY_MS
   }
 
-  runJoin(bot, rt, client) {
-    if (rt.status !== 'online' || rt.bot !== client) return
-    const commands = [bot.joinCommand, ...bot.settings.extraCommands]
-      .map((command) => String(command || '').trim())
-      .filter(Boolean)
-    for (const command of commands) {
-      try {
-        client.chat(command)
-        if (bot.settings.detailedLogs) this.logBot(bot, `sent on-join command: ${command}`)
-      } catch (err) {
-        this.logBot(bot, `on-join command failed: ${err.message}`)
-      }
+  reconnect(bot) {
+    const rt = this.runtime(bot)
+    bot.desiredState = 'running'
+    if (rt.bot) {
+      try { rt.bot.quit('automation reconnect') } catch { try { rt.bot.end() } catch {} }
+      this.logBot(bot, 'reconnect requested by automation')
+      return
     }
+    rt.status = 'offline'
+    this.start(bot)
   }
 
   needsLogin(bot, rt, account, message) {
@@ -463,29 +453,21 @@ class BotManager {
     return sent
   }
 
-  applySettings(bot) {
-    const rt = this.runtime(bot)
-    if (rt.status === 'online' && rt.bot) rt.bot.physicsEnabled = !!bot.settings.antiIdle
-  }
-
   tick() {
     const now = Date.now()
     for (const bot of this.state.bots) {
       const rt = this.runtime(bot)
       if (bot.desiredState !== 'running') continue
       if (rt.status === 'scheduled' && now >= rt.retryAt) this.connect(bot)
-      if (rt.status === 'online' && rt.bot && bot.settings.antiIdle && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
-        rt.lastLook = now
-        try { rt.bot.look(Math.random() * Math.PI * 2, 0, false) } catch {}
-      }
+      if (rt.status === 'online' && rt.bot && this.automations) this.automations.tick(bot, rt.bot)
     }
   }
 
   shutdown() {
     this.shuttingDown = true
+    if (this.automations) this.automations.shutdown()
     for (const bot of this.state.bots) {
       const rt = this.runtime(bot)
-      clearTimeout(rt.joinTimer)
       clearTimeout(rt.resetTimer)
       rt.retryAt = 0
       const client = rt.bot

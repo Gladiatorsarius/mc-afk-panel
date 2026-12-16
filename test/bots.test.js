@@ -33,12 +33,12 @@ class FakeClient extends EventEmitter {
   }
 }
 
-function fixture(joinCommand = '/login secret') {
+function fixture() {
   return {
     settings: { staggerMs: 2000 },
     accounts: [{ id: 'account', label: 'Account', needsLogin: false }],
     servers: [{ id: 'server', host: '127.0.0.1', port: 25565, version: '1.20.4', protocol: 765, lastPing: Date.now() }],
-    bots: [{ id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', joinCommand, settings: defaultBotSettings() }]
+    bots: [{ id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', settings: defaultBotSettings() }]
   }
 }
 
@@ -92,11 +92,8 @@ async function main() {
     assert.equal(clients[0].options.viewDistance, 2)
     assert.equal(clients[0].options.physicsEnabled, false)
     assert.ok(logs.some((line) => line.includes('with version 1.20.4')), 'connect log has no explicit version')
-    await waitFor(() => clients[0].chats.length === 1, 'on-join command was not sent')
-    assert.equal(clients[0].chats[0].command, '/login secret')
-    const joinDelay = clients[0].chats[0].at - manager.runtime(bot).onlineAt
-    assert.ok(joinDelay >= 1400, 'join command fired before the fixed delay')
-    console.log(`default on-join delay: ${joinDelay}ms`)
+    await new Promise((resolve) => setTimeout(resolve, 1600))
+    assert.equal(clients[0].chats.length, 0, 'legacy on-join command ran')
 
     clients[0].emit('kicked', 'server restarting')
     clients[0].end()
@@ -105,7 +102,8 @@ async function main() {
     manager.runtime(bot).retryAt = 0
     manager.tick()
     await waitFor(() => clients.length === 2 && manager.runtime(bot).status === 'online', 'bot did not reconnect')
-    await waitFor(() => clients[1].chats.length === 1, 'on-join command did not repeat after reconnect')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(clients[1].chats.length, 0, 'legacy on-join command repeated after reconnect')
     manager.stop(bot)
     manager.tick()
     assert.equal(bot.desiredState, 'stopped')

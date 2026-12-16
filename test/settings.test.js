@@ -48,26 +48,29 @@ function testMigration() {
       detailedLogs: true,
       staggerMs: 3456
     },
-    bots: [{ id: 'one' }, { id: 'two' }]
+    bots: [
+      { id: 'one', joinCommand: '/legacy-join', settings: { futureBot: { keep: true } } },
+      { id: 'two' }
+    ]
   }
   migrateBotSettings(state)
   assert.equal(state.version, 2)
   assert.deepEqual(state.settings, { staggerMs: 3456 })
   for (const bot of state.bots) {
-    assert.equal(bot.settings.joinDelayMs, 2500)
-    assert.deepEqual(bot.settings.extraCommands, ['/legacy'])
-    assert.equal(bot.settings.antiIdle, true)
-    assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
-    assert.equal(bot.settings.detailedLogs, true)
+    assert.deepEqual(bot.settings, {
+      ...(bot.id === 'one' ? { futureBot: { keep: true } } : {}),
+      webhookUrl: 'http://example.invalid/legacy',
+      detailedLogs: true
+    })
+    assert.equal('joinCommand' in bot, false)
+    assert.equal('joinDelayMs' in bot.settings, false)
+    assert.equal('extraCommands' in bot.settings, false)
+    assert.equal('antiIdle' in bot.settings, false)
   }
-  assert.notStrictEqual(state.bots[0].settings.extraCommands, state.bots[1].settings.extraCommands)
   const migrated = JSON.stringify(state)
   migrateBotSettings(state)
   assert.equal(JSON.stringify(state), migrated, 'migration must be idempotent')
   assert.deepEqual(defaultBotSettings(), {
-    joinDelayMs: null,
-    extraCommands: [],
-    antiIdle: false,
     webhookUrl: '',
     detailedLogs: false
   })
@@ -103,8 +106,8 @@ async function main() {
       { id: 'other-server', host: '127.0.0.1', port: 25566, version: '1.20.4', lastPing: Date.now() }
     ],
     bots: [
-      { id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', joinCommand: '/join', settings: defaultBotSettings() },
-      { id: 'other', name: 'Other', accountId: 'other-account', serverId: 'other-server', desiredState: 'stopped', joinCommand: '/other', settings: defaultBotSettings() }
+      { id: 'bot', name: 'Bot', accountId: 'account', serverId: 'server', desiredState: 'stopped', settings: defaultBotSettings() },
+      { id: 'other', name: 'Other', accountId: 'other-account', serverId: 'other-server', desiredState: 'stopped', settings: defaultBotSettings() }
     ]
   }
   const logs = []
@@ -126,48 +129,25 @@ async function main() {
     manager.start(other)
     manager.tick()
     await waitFor(() => manager.runtime(bot).status === 'online' && manager.runtime(other).status === 'online', 'default-settings bots did not spawn')
-    await waitFor(() => clients[0].chats.length === 1 && clients[1].chats.length === 1, 'default on-join commands missing')
-    const defaultDelay = clients[0].chats[0].at - manager.runtime(bot).onlineAt
-    assert.ok(defaultDelay >= 1400)
-    assert.equal(clients[0].chats[0].command, '/join')
-    assert.equal(clients[1].chats[0].command, '/other')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    assert.equal(clients[0].chats.length, 0, 'legacy on-join commands ran without automation')
+    assert.equal(clients[1].chats.length, 0, 'legacy on-join commands ran without automation')
     assert.equal(clients[0].physicsEnabled, false)
     assert.equal(clients[1].physicsEnabled, false)
     assert.equal(webhookCalls.length, 0)
     clients[0].emit('chat', 'Steve', 'hello')
     assert.equal(logs.some((line) => line.includes('<Steve> hello')), false)
 
-    bot.settings.antiIdle = true
-    manager.applySettings(bot)
-    assert.equal(clients[0].physicsEnabled, true)
-    assert.equal(clients[1].physicsEnabled, false, 'another bot changed physics')
-    manager.runtime(bot).lastLook = 0
-    manager.runtime(other).lastLook = 0
-    manager.tick()
-    assert.equal(clients[0].looks, 1)
-    assert.equal(clients[1].looks, 0, 'another bot ran anti-idle')
-    bot.settings.antiIdle = false
-    manager.applySettings(bot)
-    assert.equal(clients[0].physicsEnabled, false)
-    manager.runtime(bot).lastLook = 0
-    manager.tick()
-    assert.equal(clients[0].looks, 1)
-
     manager.stop(bot)
     manager.stop(other)
     Object.assign(bot.settings, {
-      joinDelayMs: 50,
-      extraCommands: ['/extra-one', '/extra-two'],
       detailedLogs: true,
       webhookUrl: 'http://example.invalid/hook'
     })
     manager.start(bot)
     manager.tick()
     await waitFor(() => clients.length === 3 && manager.runtime(bot).status === 'online', 'enabled-settings bot did not respawn')
-    await waitFor(() => clients[2].chats.length === 3, 'extra on-join commands missing')
-    const changedDelay = clients[2].chats[0].at - manager.runtime(bot).onlineAt
-    assert.ok(changedDelay >= 40 && changedDelay < 1000, `override delay was ${changedDelay}ms`)
-    assert.deepEqual(clients[2].chats.map((entry) => entry.command), ['/join', '/extra-one', '/extra-two'])
+    assert.equal(clients[2].physicsEnabled, false)
     assert.equal(webhookCalls.filter((call) => call.payload.event === 'online' && call.payload.botId === bot.id).length, 1)
     assert.equal(webhookCalls.some((call) => call.payload.botId === other.id), false)
     clients[2].emit('chat', 'Steve', 'details')
@@ -201,7 +181,7 @@ async function main() {
     await assert.rejects(originalSend('http://127.0.0.1:1', { event: 'test' }))
     assert.throws(() => webhooks.validateUrl('file:///tmp/nope'), /http or https/)
 
-    console.log(`settings tests passed; delays default=${defaultDelay}ms override=${changedDelay}ms; anti-idle isolated; migration idempotent; webhook deliveries=${deliveries}`)
+    console.log(`settings tests passed; legacy join settings removed; detailed chat and webhook isolated; webhook deliveries=${deliveries}`)
   } finally {
     manager.shutdown()
     mineflayer.createBot = originalCreateBot

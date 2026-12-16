@@ -1,12 +1,10 @@
 'use strict'
 
 const STATE_VERSION = 2
+const LEGACY_SETTINGS = ['joinDelayMs', 'extraCommands', 'antiIdle', 'webhookUrl', 'detailedLogs']
 
 function defaultBotSettings() {
   return {
-    joinDelayMs: null,
-    extraCommands: [],
-    antiIdle: false,
     webhookUrl: '',
     detailedLogs: false
   }
@@ -24,18 +22,15 @@ function migrateBotSettings(state) {
     const current = bot.settings && typeof bot.settings === 'object' ? bot.settings : {}
     bot.settings = {
       ...current,
-      joinDelayMs: current.joinDelayMs !== undefined ? current.joinDelayMs :
-        (legacy.joinDelayMs !== undefined ? legacy.joinDelayMs : defaults.joinDelayMs),
-      extraCommands: Array.isArray(current.extraCommands) ? [...current.extraCommands] :
-        (Array.isArray(legacy.extraCommands) ? [...legacy.extraCommands] : []),
-      antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
-        (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
+        (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : defaults.webhookUrl),
       detailedLogs: current.detailedLogs !== undefined ? current.detailedLogs : legacy.detailedLogs === true
     }
+    for (const key of ['joinDelayMs', 'extraCommands', 'antiIdle']) delete bot.settings[key]
+    delete bot.joinCommand
   }
   const settings = { ...legacy }
-  for (const key of ['joinDelayMs', 'extraCommands', 'antiIdle', 'webhookUrl', 'detailedLogs']) delete settings[key]
+  for (const key of LEGACY_SETTINGS) delete settings[key]
   settings.staggerMs = legacy.staggerMs === undefined ? 2000 : legacy.staggerMs
   state.settings = settings
   state.version = STATE_VERSION

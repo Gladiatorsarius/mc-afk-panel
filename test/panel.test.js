@@ -151,14 +151,10 @@ function accountState(data, id) {
   return data.accounts.find((account) => account.id === id)
 }
 
-function settingsBody(joinCommand, extra = {}) {
+function settingsBody(detailedLogs = true, extra = {}) {
   return {
-    joinCommand,
-    joinDelayMs: 50,
-    extraCommands: ['/extra'],
-    antiIdle: true,
-    detailedLogs: true,
-    webhookUrl: '',
+    detailedLogs,
+    webhookUrl: detailedLogs ? 'http://127.0.0.1:9000/hook' : '',
     ...extra
   }
 }
@@ -207,12 +203,12 @@ async function testNewerStateWritesBlocked() {
       path: '/bots/future-bot/settings',
       method: 'PUT',
       headers: { 'x-panel-session-id': 'verified-test-session' },
-      body: settingsBody('/changed')
+      body: settingsBody(true)
     })
     assert.equal(res.status, 409, res.text)
     assert.match(res.data.error, /newer settings format/)
     const stateRes = await request({ socketPath, path: '/state', headers: { 'x-panel-session-id': 'verified-test-session' } })
-    assert.equal(stateRes.data.bots[0].joinCommand, '/future')
+    assert.equal('joinCommand' in stateRes.data.bots[0], false)
     assert.deepEqual(stateRes.data.bots[0].settings.futureBot, { keep: true })
   } finally {
     await stop(panel)
@@ -353,38 +349,38 @@ async function testPanel() {
 
     const beforeFailure = fs.readFileSync(stateFile, 'utf8')
     fs.writeFileSync(path.join(control, 'fail-write'), '')
-    let res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/write-failed') })
+    let res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody(true) })
     assert.equal(res.status, 500, res.text)
     assert.match(res.data.error, /previous settings kept/)
     let current = await state(port, cookieA)
-    assert.equal(botState(current).joinCommand, '/join')
-    assert.deepEqual(botState(current).settings.futureFlag, { keep: true })
+    assert.deepEqual(botState(current).settings, { futureFlag: { keep: true }, webhookUrl: '', detailedLogs: false })
+    assert.equal('joinCommand' in botState(current), false)
     assert.equal(fs.readFileSync(stateFile, 'utf8'), beforeFailure)
     fs.rmSync(path.join(control, 'fail-write'))
 
     fs.writeFileSync(path.join(control, 'fail-rename'), '')
-    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/rename-failed') })
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody(true) })
     assert.equal(res.status, 500, res.text)
     current = await state(port, cookieA)
-    assert.equal(botState(current).joinCommand, '/join')
-    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].joinCommand, '/join')
+    assert.deepEqual(botState(current).settings, { futureFlag: { keep: true }, webhookUrl: '', detailedLogs: false })
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].settings, { futureFlag: { keep: true }, webhookUrl: '', detailedLogs: false })
     fs.rmSync(path.join(control, 'fail-rename'))
 
-    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/saved') })
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody(true) })
     assert.equal(res.status, 200, res.text)
     current = await state(port, cookieA)
-    assert.equal(botState(current).joinCommand, '/saved')
-    assert.deepEqual(botState(current).settings.futureFlag, { keep: true })
+    assert.deepEqual(botState(current).settings, { futureFlag: { keep: true }, webhookUrl: 'http://127.0.0.1:9000/hook', detailedLogs: true })
     const savedDisk = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
     assert.deepEqual(savedDisk.settings.futureGlobal, { keep: true })
-    assert.equal(savedDisk.bots[0].joinCommand, '/saved')
+    assert.deepEqual(savedDisk.bots[0].settings, { futureFlag: { keep: true }, webhookUrl: 'http://127.0.0.1:9000/hook', detailedLogs: true })
+    assert.equal('joinCommand' in savedDisk.bots[0], false)
 
     fs.writeFileSync(path.join(control, 'fail-chmod'), '')
-    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/post-commit') })
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody(false) })
     assert.equal(res.status, 200, res.text)
     current = await state(port, cookieA)
-    assert.equal(botState(current).joinCommand, '/post-commit', 'post-commit housekeeping rolled memory back')
-    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].joinCommand, '/post-commit', 'post-commit housekeeping did not commit disk')
+    assert.deepEqual(botState(current).settings, { futureFlag: { keep: true }, webhookUrl: '', detailedLogs: false }, 'post-commit housekeeping rolled memory back')
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].settings, { futureFlag: { keep: true }, webhookUrl: '', detailedLogs: false }, 'post-commit housekeeping did not commit disk')
     fs.rmSync(path.join(control, 'fail-chmod'))
 
     const start = await request({ port, path: '/api/bots/bot/start', method: 'POST', cookie: cookieA, body: {} })

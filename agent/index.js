@@ -8,6 +8,8 @@ const net = require('net')
 const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
+const { AutomationManager } = require('./automations')
+const { migrateState } = require('./automation-catalog')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -47,7 +49,8 @@ function emptyState() {
     settings: { staggerMs: 2000 },
     accounts: [],
     servers: [],
-    bots: []
+    bots: [],
+    automations: []
   }
 }
 
@@ -81,6 +84,7 @@ function loadState() {
 
 const state = loadState()
 migrateBotSettings(state)
+if (!isNewerState(state)) migrateState(state)
 let saveTimer = null
 let readOnlyLogged = false
 
@@ -157,7 +161,7 @@ function sendJson(res, status, body) {
   res.end(payload)
 }
 
-function readJson(req, limit = 16384) {
+function readJson(req, limit = 65536) {
   return new Promise((resolve, reject) => {
     let size = 0
     const chunks = []
@@ -243,6 +247,21 @@ const botManager = new BotManager({
   log,
   emit: sseBroadcast
 })
+const automationManager = new AutomationManager({
+  state,
+  saveNow,
+  save,
+  changed: stateChanged,
+  log,
+  emit: sseBroadcast,
+  logBot: (bot, line) => botManager.logBot(bot, line),
+  newId,
+  joinDelay: () => botManager.joinDelay(),
+  command: (bot, text) => botManager.command([bot.id], text),
+  reconnect: (bot) => botManager.reconnect(bot),
+  stop: (bot) => botManager.stop(bot)
+})
+botManager.setAutomations(automationManager)
 
 // ---- accounts --------------------------------------------------------------
 
@@ -280,14 +299,16 @@ function publicState(sessionId) {
   return {
     accounts: state.accounts.map((account) => publicAccount(account, sessionId)),
     servers: state.servers,
+    automations: state.automations,
     bots: state.bots.map((bot) => ({
       id: bot.id,
       name: bot.name,
       accountId: bot.accountId,
       serverId: bot.serverId,
       desiredState: bot.desiredState,
-      joinCommand: bot.joinCommand || '',
       settings: bot.settings,
+      variables: bot.variables,
+      automationAttachments: bot.automationAttachments,
       createdAt: bot.createdAt,
       ...botManager.describe(bot)
     }))
@@ -420,6 +441,37 @@ async function route(req, res) {
 
   if (method === 'GET' && url.pathname === '/state') {
     return sendJson(res, 200, publicState(requestSessionId(req)))
+  }
+
+  if (method === 'GET' && url.pathname === '/automation-catalog') {
+    return sendJson(res, 200, automationManager.catalog())
+  }
+
+  if (parts[0] === 'automations') {
+    try {
+      if (method === 'GET' && parts.length === 1) return sendJson(res, 200, { automations: state.automations })
+      if (method === 'POST' && parts.length === 1) {
+        const body = await readJson(req)
+        const automation = automationManager.createAutomation(body)
+        log(`automation ${automation.id} created (${automation.name})`)
+        return sendJson(res, 201, { automation })
+      }
+      const automation = parts.length >= 2 ? state.automations.find((item) => item.id === parts[1]) : null
+      if (!automation) return sendJson(res, 404, { error: 'automation not found' })
+      if (parts.length === 2 && (method === 'PATCH' || method === 'PUT')) {
+        const body = await readJson(req)
+        automationManager.updateAutomation(automation, body)
+        log(`automation ${automation.id} updated (revision ${automation.revision})`)
+        return sendJson(res, 200, { automation })
+      }
+      if (parts.length === 2 && method === 'DELETE') {
+        automationManager.deleteAutomation(automation)
+        log(`automation ${automation.id} deleted`)
+        return sendJson(res, 200, { ok: true })
+      }
+    } catch (err) {
+      return sendJson(res, err.code === 'ATTACHED' ? 409 : 400, { error: err.message })
+    }
   }
 
   if (parts[0] === 'accounts') {
@@ -569,9 +621,7 @@ async function route(req, res) {
       const name = cleanLabel(body.name)
       const account = findAccount(body.accountId)
       const server = findServer(body.serverId)
-      let joinCommand
       try {
-        joinCommand = cleanCommand(body.joinCommand)
         if (!name) throw new Error('bot name is required')
         if (!account || !server) throw new Error('account and server are required')
       } catch (err) {
@@ -589,11 +639,11 @@ async function route(req, res) {
         accountId: account.id,
         serverId: server.id,
         desiredState: 'stopped',
-        joinCommand,
         settings: defaultBotSettings(),
         createdAt: Date.now()
       }
       state.bots.push(bot)
+      if (!isNewerState(state)) migrateState(state)
       saveNow()
       log(`bot ${bot.id} created (${name})`)
       stateChanged()
@@ -636,48 +686,33 @@ async function route(req, res) {
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
-      let joinCommand, joinDelayMs, extraCommands, webhookUrl
+      let webhookUrl
       try {
-        joinCommand = cleanCommand(body.joinCommand)
-        joinDelayMs = body.joinDelayMs
-        if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
-          throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
+        if (typeof body.detailedLogs !== 'boolean') {
+          throw new Error('detailedLogs must be boolean')
         }
-        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
-          throw new Error('antiIdle and detailedLogs must be booleans')
-        }
-        if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
-          throw new Error('extraCommands must be an array with at most 20 commands')
-        }
-        extraCommands = body.extraCommands.map((command) => cleanCommand(command)).filter(Boolean)
         webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
         if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
         if (webhookUrl) webhooks.validateUrl(webhookUrl)
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
-      const previous = { joinCommand: bot.joinCommand, settings: bot.settings }
-      bot.joinCommand = joinCommand
+      const previous = bot.settings
       bot.settings = {
         ...bot.settings,
-        joinDelayMs,
-        extraCommands,
-        antiIdle: body.antiIdle,
         detailedLogs: body.detailedLogs,
         webhookUrl
       }
       const saved = saveNow()
       if (!saved.committed) {
-        bot.joinCommand = previous.joinCommand
-        bot.settings = previous.settings
+        bot.settings = previous
         const status = saved.blocked ? 409 : 500
         const error = saved.blocked ? 'state uses a newer settings format; writes are disabled' : 'settings could not be saved; previous settings kept'
         return sendJson(res, status, { error })
       }
-      botManager.applySettings(bot)
       log(`bot ${bot.id} settings updated`)
       stateChanged()
-      return sendJson(res, 200, { settings: bot.settings, joinCommand: bot.joinCommand })
+      return sendJson(res, 200, { settings: bot.settings })
     }
 
     if (parts.length === 3 && parts[2] === 'test-webhook' && method === 'POST') {
@@ -690,6 +725,50 @@ async function route(req, res) {
         log(`bot ${bot.id} webhook test failed: ${redact(err.message)}`)
         return sendJson(res, 502, { error: err.message })
       }
+    }
+
+    try {
+      if (parts.length === 3 && parts[2] === 'variables' && method === 'PUT') {
+        const body = await readJson(req)
+        const variables = automationManager.setVariables(bot, body.variables)
+        return sendJson(res, 200, { variables })
+      }
+      if (parts.length === 3 && parts[2] === 'automation-runs' && method === 'GET') {
+        return sendJson(res, 200, { runs: automationManager.listRuns(bot) })
+      }
+      if (parts.length === 5 && parts[2] === 'automation-runs' && parts[4] === 'cancel' && method === 'POST') {
+        automationManager.cancelRun(bot, parts[3])
+        return sendJson(res, 202, { ok: true })
+      }
+      if (parts.length === 3 && parts[2] === 'automation-dry-run' && method === 'POST') {
+        const body = await readJson(req)
+        const run = await automationManager.dryRun(bot, body.automation, body.triggerData)
+        return sendJson(res, 200, { run })
+      }
+      if (parts.length >= 4 && parts[2] === 'automations') {
+        const automation = state.automations.find((item) => item.id === parts[3])
+        if (!automation) return sendJson(res, 404, { error: 'automation not found' })
+        if (parts.length === 4 && method === 'PUT') {
+          const body = await readJson(req)
+          const attachment = automationManager.attachAutomation(bot, automation, body.enabled)
+          return sendJson(res, 200, { attachment })
+        }
+        if (parts.length === 4 && method === 'PATCH') {
+          const body = await readJson(req)
+          const attachment = automationManager.attachAutomation(bot, automation, body.enabled)
+          return sendJson(res, 200, { attachment })
+        }
+        if (parts.length === 4 && method === 'DELETE') {
+          automationManager.detachAutomation(bot, automation)
+          return sendJson(res, 200, { ok: true })
+        }
+        if (parts.length === 5 && parts[4] === 'run' && method === 'POST') {
+          const run = automationManager.manualRun(bot, automation)
+          return sendJson(res, 202, { run })
+        }
+      }
+    } catch (err) {
+      return sendJson(res, /not attached|not found|Run trigger/.test(err.message) ? 409 : 400, { error: err.message })
     }
 
     if (parts.length === 2 && method === 'DELETE') {
