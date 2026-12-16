@@ -63,7 +63,12 @@ class BotManager {
     this.emit = emit
     this.runtimes = new Map()
     this.shuttingDown = false
+    this.automations = null
     this.settings = () => state.settings
+  }
+
+  setAutomations(automations) {
+    this.automations = automations
   }
 
   runtime(bot) {
@@ -168,6 +173,7 @@ class BotManager {
 
   stop(bot) {
     const rt = this.runtime(bot)
+    if (this.automations) this.automations.cancelBot(bot.id)
     bot.desiredState = 'stopped'
     this.saveNow()
     clearTimeout(rt.joinTimer)
@@ -186,6 +192,7 @@ class BotManager {
 
   remove(bot) {
     this.stop(bot)
+    if (this.automations) this.automations.removeBot(bot)
     this.runtimes.delete(bot.id)
   }
 
@@ -307,6 +314,7 @@ class BotManager {
         return finish(err)
       }
       rt.bot = client
+      if (this.automations) this.automations.attach(bot, client)
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
@@ -385,7 +393,7 @@ class BotManager {
   }
 
   runJoin(bot, rt, client) {
-    if (rt.status !== 'online' || rt.bot !== client) return
+    if (rt.status !== 'online' || rt.bot !== client || this.automations) return
     const commands = [bot.joinCommand, ...(this.state.settings.extraCommands || [])]
       .map((command) => String(command || '').trim())
       .filter(Boolean)
@@ -443,6 +451,18 @@ class BotManager {
     this.changed()
   }
 
+  reconnect(bot) {
+    const rt = this.runtime(bot)
+    bot.desiredState = 'running'
+    if (rt.bot) {
+      try { rt.bot.quit('automation reconnect') } catch { try { rt.bot.end() } catch {} }
+      this.logBot(bot, 'reconnect requested by automation')
+      return
+    }
+    rt.status = 'offline'
+    this.start(bot)
+  }
+
   command(botIds, text) {
     const command = String(text == null ? '' : text).trim()
     if (!command || command.length > 256 || /[\r\n]/.test(command)) {
@@ -481,11 +501,13 @@ class BotManager {
         rt.lastLook = now
         try { rt.bot.look(Math.random() * Math.PI * 2, 0, false) } catch {}
       }
+      if (rt.status === 'online' && rt.bot && this.automations) this.automations.tick(bot, rt.bot)
     }
   }
 
   shutdown() {
     this.shuttingDown = true
+    if (this.automations) this.automations.shutdown()
     for (const bot of this.state.bots) {
       const rt = this.runtime(bot)
       clearTimeout(rt.joinTimer)

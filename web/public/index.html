@@ -48,11 +48,6 @@
             <label for="join-delay-ms">On-join delay (milliseconds)</label>
             <input id="join-delay-ms" type="number" min="0" max="60000" step="1" value="1500">
           </div>
-          <div class="check"><input id="extra-commands-enabled" type="checkbox"><label for="extra-commands-enabled">Run extra on-join commands</label></div>
-          <div id="extra-commands-field" class="setting-field" hidden>
-            <label for="extra-commands">One command per line (maximum 20)</label>
-            <textarea id="extra-commands" rows="3" maxlength="5200"></textarea>
-          </div>
           <div class="check"><input id="anti-idle" type="checkbox"><label for="anti-idle">Anti-idle (enable physics and periodic look changes)</label></div>
           <div class="check"><input id="detailed-logs" type="checkbox"><label for="detailed-logs">Detailed chat and command logs</label></div>
           <div class="check"><input id="webhook-enabled" type="checkbox"><label for="webhook-enabled">Webhook notifications</label></div>
@@ -116,14 +111,81 @@
           <input id="bot-name" name="name" aria-label="Bot name" placeholder="Bot name" required maxlength="80">
           <select id="bot-account" name="accountId" aria-label="Microsoft account" required></select>
           <select id="bot-server" name="serverId" aria-label="Minecraft server" required></select>
-          <input id="bot-command" name="joinCommand" aria-label="On-join command" placeholder="On-join command (optional)" maxlength="256">
           <button type="submit">Add bot</button>
         </form>
         <p class="error" id="bot-error" role="alert"></p>
+      </section>
+
+      <section class="card" id="automations-section">
+        <h2>Automations</h2>
+        <p class="muted small">Named node graphs are shared by every attached bot. Runs, saved variables, and toggle-loop state remain per bot.</p>
+        <p class="error" id="automation-error" role="alert"></p>
+        <p class="muted" id="automation-status" role="status"></p>
+        <div class="automation-layout">
+          <aside>
+            <div class="row automation-heading">
+              <h3>Shared library</h3>
+              <button id="new-automation" type="button" class="ghost">New</button>
+            </div>
+            <div id="automation-list" class="list"></div>
+          </aside>
+          <div id="automation-editor" class="automation-editor">
+            <label for="automation-name">Automation name</label>
+            <input id="automation-name" maxlength="80" required>
+            <label for="automation-trigger">Trigger</label>
+            <select id="automation-trigger"></select>
+            <div id="trigger-fields" class="config-fields"></div>
+            <div class="row automation-heading">
+              <h3>Nodes</h3>
+              <span id="automation-dirty" class="muted small"></span>
+            </div>
+            <div id="node-tree"></div>
+            <div id="root-add-node"></div>
+            <div class="row editor-actions">
+              <button id="save-automation" type="button">Save automation</button>
+              <button id="delete-automation" type="button" class="danger">Delete</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="automation-bot-panel">
+          <h3>Bot attachments and runs</h3>
+          <label for="automation-bot">Bot</label>
+          <select id="automation-bot"></select>
+          <div id="attachment-list" class="list"></div>
+        </div>
+
+        <div class="automation-tools">
+          <div>
+            <h3>Saved bot variables</h3>
+            <p class="muted small">Reference saved values as {name}; run-local values as {run.name}.</p>
+            <div id="variable-list" class="list"></div>
+            <div class="row editor-actions">
+              <button id="add-variable" type="button" class="ghost">Add variable</button>
+              <button id="save-variables" type="button">Save variables</button>
+            </div>
+          </div>
+          <div>
+            <h3>Dry run — simulate only</h3>
+            <label for="dry-sample">Sample trigger data (JSON)</label>
+            <textarea id="dry-sample" rows="6">{"sender":"Steve","channel":"public","text":"hello"}</textarea>
+            <button id="dry-run" type="button">Simulate editor graph</button>
+            <pre id="dry-output" class="run-output" aria-live="polite"></pre>
+          </div>
+        </div>
+
+        <div class="automation-run-log">
+          <div class="row automation-heading">
+            <h3>Run log</h3>
+            <button id="refresh-runs" type="button" class="ghost">Refresh</button>
+          </div>
+          <div id="run-list" class="list"></div>
+        </div>
       </section>
     </div>
   </main>
 
   <script src="/app.js"></script>
+  <script src="/automations.js"></script>
 </body>
 </html>

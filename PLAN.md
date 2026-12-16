@@ -40,7 +40,8 @@ Agent-owned `data/state.json` (0600), atomic save plus `state.json.bak`.
 |---|---|---|
 | Account | id, label, Microsoft name, `hasCache`, `needsLogin`, lastError | 1 account → many bots |
 | Server | id, name, host, port, protocol, resolved version, lastPing | 1 server → many bots |
-| Bot | id, name, accountId, serverId, `desiredState`, on-join command, optional fields | exactly 1 account + 1 server |
+| Bot | id, name, accountId, serverId, `desiredState`, saved variables, automation attachments | exactly 1 account + 1 server |
+| Automation | id, name, trigger, nested nodes, revision, timestamps | shared definition; per-bot attachments choose enabled state |
 | Settings | feature flags, reconnect policy, stagger | global |
 
 - Duplicate **account + host:port** is refused before connecting (compare host:port, not server id).
@@ -83,9 +84,9 @@ Jitter ±20%; backoff resets after 120 s online.
 ## 6. Bot session settings
 
 - `physicsEnabled: false` and `viewDistance: 2` by default. Anti-idle sets `bot.physicsEnabled = true` only while that flag is on.
-- **Fixed join delay of ~1.5 s after `spawn` before the on-join command** — part of the core, not a flag. The optional `joinDelayMs` flag only changes the value. Without this the command usually fires while the server is still moving the bot out of a lobby, and re-fires wrongly on every reconnect.
-- On-join command re-runs on every `spawn`, including after a reconnect.
-- Chat commands only; no movement unless anti-idle is enabled.
+- **Fixed join delay of ~1.5 s after the first `spawn` in a connection before Bot Joined routines** — part of the core, not a flag. The optional `joinDelayMs` flag only changes the value. Post-death spawns are classified separately.
+- Legacy per-bot and global on-join commands migrate once, in their original order, into named Join routine automations attached and enabled for each corresponding bot. The legacy execution path is then disabled.
+- No movement unless anti-idle or an explicit bounded automation action is enabled.
 
 ## 7. Memory and performance
 
@@ -104,7 +105,7 @@ Host: 4 vCPU, 7.7 GB total, ~5.5 GB free with the Minecraft server stopped, ~1.3
 - **Session:** HMAC-signed HttpOnly cookie, `SameSite=Lax`, 7 days; rotating the secret on password change invalidates every session.
 - **CSRF / rebinding:** state-changing requests require JSON plus an `Origin` check; `Host` allowlist for `localhost`, `127.0.0.1`, `[::1]`.
 - **XSS:** `textContent` only, strict CSP, no inline scripts, no CDN.
-- **Input:** validated host/port/version, 16 KB JSON limit, command length/newline limits; no shell anywhere.
+- **Input:** validated host/port/version and automation graphs, 64 KB JSON limit at both web and agent, command length/newline limits; no shell anywhere.
 - **Files:** `UMask=0077` in both units; `data/` 0700; socket `chmod 0600` after `listening` (Node creates it with umask defaults); token files 0600; state and backup 0600. No `agent.token`: the socket permission is the control.
 - **Logs:** redact tokens and auth headers.
 - **Accepted risk:** tokens at rest are protected by Unix permissions only. Same-user or root compromise means account takeover.
@@ -137,9 +138,13 @@ Host: 4 vCPU, 7.7 GB total, ~5.5 GB free with the Minecraft server stopped, ~1.3
   agent/index.js        socket server, watchdog, state, accounts, bots
   agent/auth.js         authOptions factory, Authflow sign-in, per-account queue
   agent/versions.js     ping, protocol lookup, clamp
-  agent/bots.js         one-bot state machine, reconnect, on-join
+  agent/bots.js         one-bot state machine, reconnect, lifecycle integration
+  agent/automations.js  shared library, attachments, runs, variables, API execution
+  agent/automation-engine.js strict templates, conditions, bounded interpreter
+  agent/automation-catalog.js node catalog, validation, legacy migration
+  agent/mineflayer-automation.js event adapter, live operands, Core/plugin actions
   web/index.js          Express, session, proxy, headers
-  web/public/           index.html, app.js, style.css
+  web/public/           index.html, app.js, automations.js, style.css
   scripts/set-password.js
   deploy/panel-agent.service
   deploy/panel-web.service
@@ -194,7 +199,7 @@ Cleanup only after acceptance: `pgrep -af 'Minecraft-CaYa-Bot-Panel|CaYa'` empty
 
 ## 13. Not included
 
-Live view, per-bot worker processes, gameplay automation, multiple panel users, Bedrock, public or TLS access, phone access, Docker, database, rendered maps, multi-VPS HA, server-specific logic.
+Live view, per-bot worker processes, multiple panel users, Bedrock, public or TLS access, phone access, Docker, database, rendered maps, multi-VPS HA, server-specific logic.
 
 ## 14. Residual risks
 
@@ -203,3 +208,13 @@ Live view, per-bot worker processes, gameplay automation, multiple panel users, 
 - Tokens at rest are protected by file permissions only.
 - Mineflayer protocol support lags the newest server version; the escape hatch is a Java engine, not a rewiring of the panel.
 - Servers with lobby, selector or captcha steps are out of scope.
+
+## 15. Shared node automation
+
+- Named definitions live in `state.automations`; bots store `automationAttachments` and primitive saved `variables`. Definitions are validated and bounded; graphs use structured nested nodes rather than arbitrary backward edges.
+- Every run snapshots its definition revision. Disable/detach/delete lifecycle operations never rewrite an active snapshot. Disable, detach, stop, disconnect, and explicit cancellation stop active runs and toggle loops.
+- One interpreter executes live and dry runs. Strict template/operand resolution covers saved, run-local, trigger, and live bot values. Repeat/while/toggle loops have mandatory bounds; toggle keys are bot + automation + node.
+- Chat capture and command replies write run-local values. Dynamic commands require resolved-command authorization, with an additional independent original-sender allowlist for DM origins. Reply listeners are removed on every terminal path.
+- Dry runs read live state but use simulated saved-variable overlays and clocks. They perform no external side effects and leave no active run or toggle state.
+- The vanilla JS editor uses the agent's catalog for fields, Core/Panel/Plugin coverage labels, and independent server-rule warnings. Optional plugins remain separate installations; no new runtime dependency or build step is required.
+- Active runs, toggle state, and bounded run history are memory-only. Saved variables, attachments, and definitions persist atomically with the rest of agent state. Verification and unverified live-server limits are recorded in `reports/node-builder.md`.

@@ -38,17 +38,29 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 
 1. Add a Microsoft account, choose **Sign in**, and approve the displayed device code at microsoft.com/link.
 2. Add a Java server. The panel status-pings it and stores a concrete supported protocol version.
-3. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
+3. Add a bot, select its account and server, and start it.
 4. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
+5. Create named graphs in **Automations**, attach them to bots, and use **Run** for automations with a Run trigger.
 
-The Settings section is optional and everything is off by default: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs. Changing settings does not require a web restart.
+The Settings section is optional and everything is off by default: 1.5 s join delay, physics off, no webhooks, and lean logs. Changing settings does not require a web restart.
+
+### Automation node builder
+
+- Library definitions are shared. Each bot has its own enabled attachments, saved variables, active runs, toggle state, and bounded in-memory run log. Editing a definition affects new runs; active runs retain their original graph snapshot.
+- Existing per-bot and global on-join commands migrate into enabled named **Join routine** automations, preserving command order and the configured join delay. The migration is idempotent and the legacy execution path is disabled afterward.
+- The editor supports all catalog triggers, nested if/else, bounded repeat/while/toggle loops, typed condition operands, Core/Panel actions, and clearly labelled optional pathfinder/collectblock plugin nodes. Server-rule warnings are separate from technical coverage labels.
+- Saved variables use `{name}`; run-local values use `{run.name}`; trigger metadata uses paths such as `{trigger.sender}`. Missing values fail visibly instead of sending unresolved text. Saved values and attachments survive restarts; active runs, toggle state, and run history do not.
+- **Dry run** evaluates the current editor graph against sample trigger data and current live bot state without sending messages, changing the world, writing saved variables, registering reply listeners, or leaving a run active.
+- Commands containing substituted values require an exact resolved-command or prefix allowlist. A command originating from a DM also requires the original sender in the action's independent approved-sender list. Trigger sender selection is not command authorization.
+- Disable, detach, stop, disconnect, and explicit cancellation stop active runs and toggle loops. Physical actions are serialized per bot; movement restores the previous physics setting and clears control states.
+- Basic dig/place/attack/consume/fish actions are included for servers that permit them. Optional `mineflayer-pathfinder` and `mineflayer-collectblock` integrations load only when those separately installed plugins are used. No optional plugin is installed by this project.
 
 ### Rules the panel enforces
 
 - One account can run on several different servers. The same account on the **same host:port** is refused, because the two bots would kick each other.
 - Starts for the same account are serialized: token refresh and certificate fetch happen one at a time, so a second bot on that account may wait up to a minute. This is deliberate; parallel refreshes corrupt the token cache.
 - Deleting an account or server that still has bots attached is blocked. Remove the bots first.
-- On-join commands re-run after every reconnect, not just the first join.
+- Migrated Join routines re-run after every reconnect, not just the first join.
 - The panel remembers which bots should be running. Restarting the agent or rebooting the VPS brings them back, staggered 2 s apart.
 
 ### Retry behaviour
@@ -89,7 +101,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 
 | Path | Contents |
 |---|---|
-| `data/state.json` + `.bak` | accounts, servers, bots, settings, desired state |
+| `data/state.json` + `.bak` | accounts, servers, bots, settings, desired state, shared automations, attachments, saved variables |
 | `data/auth/<hash>/` | Microsoft token cache per account; deleting it forces a new sign-in |
 | `data/password.json` | panel password hash (scrypt) |
 | `data/session-secret` | cookie signing key |

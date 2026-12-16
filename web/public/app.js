@@ -138,6 +138,12 @@ function startEvents() {
       output.scrollTop = output.scrollHeight
     }
   })
+  sse.addEventListener('automation-run', (event) => {
+    if (typeof automationRunChanged !== 'function') return
+    let data = {}
+    try { data = JSON.parse(event.data) } catch {}
+    automationRunChanged(data)
+  })
   sse.addEventListener('error', () => {
     if (sse && sse.readyState === EventSource.CLOSED) {
       sse = null
@@ -151,8 +157,6 @@ function startEvents() {
 function toggleSettingFields() {
   $('join-delay-field').hidden = !$('join-delay-enabled').checked
   $('join-delay-ms').disabled = !$('join-delay-enabled').checked
-  $('extra-commands-field').hidden = !$('extra-commands-enabled').checked
-  $('extra-commands').disabled = !$('extra-commands-enabled').checked
   $('webhook-field').hidden = !$('webhook-enabled').checked
   $('webhook-url').disabled = !$('webhook-enabled').checked
   $('test-webhook').disabled = !$('webhook-enabled').checked
@@ -161,8 +165,6 @@ function toggleSettingFields() {
 function renderSettings(settings) {
   $('join-delay-enabled').checked = settings.joinDelayMs !== null
   if (settings.joinDelayMs !== null) $('join-delay-ms').value = settings.joinDelayMs
-  $('extra-commands-enabled').checked = settings.extraCommands.length > 0
-  $('extra-commands').value = settings.extraCommands.join('\n')
   $('anti-idle').checked = settings.antiIdle
   $('detailed-logs').checked = settings.detailedLogs
   $('webhook-enabled').checked = !!settings.webhookUrl
@@ -170,7 +172,7 @@ function renderSettings(settings) {
   toggleSettingFields()
 }
 
-for (const id of ['join-delay-enabled', 'extra-commands-enabled', 'webhook-enabled']) {
+for (const id of ['join-delay-enabled', 'webhook-enabled']) {
   $(id).addEventListener('change', toggleSettingFields)
 }
 $('settings-form').addEventListener('input', () => { settingsDirty = true })
@@ -184,7 +186,7 @@ $('settings-form').addEventListener('submit', async (event) => {
       method: 'PUT',
       body: JSON.stringify({
         joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
-        extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
+        extraCommands: [],
         antiIdle: $('anti-idle').checked,
         detailedLogs: $('detailed-logs').checked,
         webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
@@ -299,6 +301,7 @@ async function refresh() {
     renderAccounts(accounts)
     renderServers(servers)
     renderBots(bots)
+    if (typeof renderAutomationState === 'function') renderAutomationState(state)
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
@@ -534,12 +537,10 @@ $('bot-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         name: $('bot-name').value,
         accountId: $('bot-account').value,
-        serverId: $('bot-server').value,
-        joinCommand: $('bot-command').value
+        serverId: $('bot-server').value
       })
     })
     $('bot-name').value = ''
-    $('bot-command').value = ''
     await refresh()
   } catch (err) {
     showError($('bot-error'), err.message)
