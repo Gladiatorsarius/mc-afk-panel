@@ -63,17 +63,18 @@ function verifyPassword(password) {
 
 // ---- sessions --------------------------------------------------------------
 
-function sign(exp) {
+function sign(sessionId, exp) {
   const { secret } = loadCredentials()
   if (!secret) return null
-  return crypto.createHmac('sha256', secret).update(`session:${exp}`).digest('base64url')
+  return crypto.createHmac('sha256', secret).update(`session:${sessionId}:${exp}`).digest('base64url')
 }
 
 function makeCookie() {
+  const sessionId = crypto.randomBytes(18).toString('base64url')
   const exp = Date.now() + SESSION_MS
-  const signature = sign(exp)
+  const signature = sign(sessionId, exp)
   if (!signature) return null
-  return `${COOKIE}=${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_MS / 1000)}${SECURE ? '; Secure' : ''}`
+  return `${COOKIE}=${sessionId}.${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_MS / 1000)}${SECURE ? '; Secure' : ''}`
 }
 
 function parseCookies(header) {
@@ -86,15 +87,22 @@ function parseCookies(header) {
   return out
 }
 
-function authenticated(req) {
+function verifiedSessionId(req) {
   const value = parseCookies(req.headers.cookie)[COOKIE]
-  if (!value) return false
-  const [exp, signature] = value.split('.')
-  const expected = sign(Number(exp))
-  if (!expected || !signature) return false
+  if (!value) return null
+  const [sessionId, expText, signature, extra] = value.split('.')
+  const exp = Number(expText)
+  if (extra !== undefined || !/^[A-Za-z0-9_-]{16,64}$/.test(sessionId || '') || !Number.isFinite(exp)) return null
+  const expected = sign(sessionId, exp)
+  if (!expected || !signature) return null
   const a = Buffer.from(signature)
   const b = Buffer.from(expected)
-  return a.length === b.length && crypto.timingSafeEqual(a, b) && Number(exp) > Date.now()
+  const valid = a.length === b.length && crypto.timingSafeEqual(a, b) && exp > Date.now()
+  return valid ? sessionId : null
+}
+
+function authenticated(req) {
+  return verifiedSessionId(req) !== null
 }
 
 // ---- global login failure limiter ------------------------------------------
@@ -145,13 +153,18 @@ function requireJson(req, res, next) {
 }
 
 function requireSession(req, res, next) {
-  if (!authenticated(req)) return res.status(401).json({ error: 'not signed in' })
+  const sessionId = verifiedSessionId(req)
+  if (!sessionId) return res.status(401).json({ error: 'not signed in' })
+  req.sessionId = sessionId
   next()
 }
 
 function proxy(req, res, agentPath) {
   const body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : null
-  const headers = { accept: req.headers.accept || 'application/json' }
+  const headers = {
+    accept: req.headers.accept || 'application/json',
+    'x-panel-session-id': req.sessionId
+  }
   if (body) {
     headers['content-type'] = 'application/json'
     headers['content-length'] = Buffer.byteLength(body)

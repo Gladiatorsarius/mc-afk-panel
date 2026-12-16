@@ -7,7 +7,7 @@ const mineflayer = require('mineflayer')
 const versions = require('../agent/versions')
 const webhooks = require('../agent/webhooks')
 const { BotManager } = require('../agent/bots')
-const { defaultBotSettings, migrateBotSettings } = require('../agent/bot-settings')
+const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('../agent/bot-settings')
 
 class FakeClient extends EventEmitter {
   constructor(options) {
@@ -71,6 +71,19 @@ function testMigration() {
     webhookUrl: '',
     detailedLogs: false
   })
+
+  const future = {
+    version: STATE_VERSION + 1,
+    settings: { staggerMs: 9999, futureGlobal: { keep: true } },
+    accounts: [],
+    servers: [],
+    bots: [{ id: 'future', settings: { joinDelayMs: 42, futureBot: ['keep'] } }]
+  }
+  const futureSnapshot = JSON.stringify(future)
+  assert.equal(isNewerState(future), true)
+  migrateBotSettings(future)
+  assert.equal(JSON.stringify(future), futureSnapshot, 'newer settings formats must not be rewritten')
+  assert.equal(isNewerState({ version: STATE_VERSION }), false)
 }
 
 async function main() {

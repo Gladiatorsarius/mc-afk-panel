@@ -1,0 +1,419 @@
+'use strict'
+
+const assert = require('node:assert')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const http = require('node:http')
+const os = require('node:os')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { startFakeStatusServer } = require('./fake-status-server')
+
+const ROOT = path.join(__dirname, '..')
+const NODE = process.execPath
+const PASSWORD = 'test-password-123'
+const PRELOAD = path.join(__dirname, 'panel-preload.js')
+const WEB_PRELOAD = path.join(__dirname, 'web-preload.js')
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitFor(check, message, timeout = 5000) {
+  const deadline = Date.now() + timeout
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(message)
+    await delay(20)
+  }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port
+      server.close((err) => err ? reject(err) : resolve(port))
+    })
+  })
+}
+
+function request({ port, socketPath, path: requestPath, method = 'GET', cookie, body, headers = {} }) {
+  const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+  const requestHeaders = { ...headers }
+  if (cookie) requestHeaders.cookie = cookie
+  if (port && method !== 'GET' && !requestHeaders.origin) requestHeaders.origin = `http://127.0.0.1:${port}`
+  if (payload) {
+    requestHeaders['content-type'] = 'application/json'
+    requestHeaders['content-length'] = payload.length
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, socketPath, path: requestPath, method, headers: requestHeaders }, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let data = null
+        try { data = text ? JSON.parse(text) : null } catch {}
+        resolve({ status: res.statusCode, headers: res.headers, data, text })
+      })
+    })
+    req.on('error', reject)
+    if (payload) req.write(payload)
+    req.end()
+  })
+}
+
+function openEvents(port, cookie) {
+  const events = []
+  let buffer = ''
+  const req = http.request({
+    host: '127.0.0.1',
+    port,
+    path: '/api/events',
+    headers: { cookie, accept: 'text/event-stream' }
+  }, (res) => {
+    res.setEncoding('utf8')
+    res.on('data', (chunk) => {
+      buffer += chunk
+      for (;;) {
+        const end = buffer.indexOf('\n\n')
+        if (end < 0) break
+        const block = buffer.slice(0, end)
+        buffer = buffer.slice(end + 2)
+        let type = ''
+        let data = ''
+        for (const line of block.split('\n')) {
+          if (line.startsWith('event: ')) type = line.slice(7)
+          if (line.startsWith('data: ')) data += line.slice(6)
+        }
+        try { events.push({ type, data: JSON.parse(data) }) } catch {}
+      }
+    })
+  })
+  req.on('error', () => {})
+  req.end()
+  return { events, close: () => req.destroy() }
+}
+
+function spawnPanel(script, env) {
+  const child = spawn(NODE, script, {
+    cwd: ROOT,
+    env: { ...process.env, ...env },
+    stdio: ['ignore', 'pipe', 'pipe']
+  })
+  let output = ''
+  child.stdout.on('data', (chunk) => { output += chunk })
+  child.stderr.on('data', (chunk) => { output += chunk })
+  return { child, output: () => output }
+}
+
+async function stop(panel) {
+  if (panel.child.exitCode !== null) return
+  panel.child.kill('SIGTERM')
+  await Promise.race([
+    new Promise((resolve) => panel.child.once('exit', resolve)),
+    delay(3000).then(() => { panel.child.kill('SIGKILL') })
+  ])
+}
+
+function writeCredentials(dataDir) {
+  const salt = crypto.randomBytes(32)
+  const params = { N: 32768, r: 8, p: 1, keylen: 32 }
+  const hash = crypto.scryptSync(PASSWORD, salt, params.keylen, {
+    N: params.N, r: params.r, p: params.p, maxmem: 128 * 1024 * 1024
+  })
+  fs.writeFileSync(path.join(dataDir, 'password.json'), JSON.stringify({
+    algorithm: 'scrypt', ...params, salt: salt.toString('hex'), hash: hash.toString('hex')
+  }), { mode: 0o600 })
+  fs.writeFileSync(path.join(dataDir, 'session-secret'), crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600 })
+}
+
+async function login(port, cookie) {
+  const res = await request({ port, path: '/api/login', method: 'POST', body: { password: PASSWORD } })
+  assert.equal(res.status, 200)
+  const value = String(res.headers['set-cookie'] && res.headers['set-cookie'][0] || '').split(';')[0]
+  assert.ok(value.startsWith('panel_session='))
+  return value
+}
+
+async function state(port, cookie) {
+  const res = await request({ port, path: '/api/state', cookie })
+  assert.equal(res.status, 200, res.text)
+  return res.data
+}
+
+function botState(data, id = 'bot') {
+  return data.bots.find((bot) => bot.id === id)
+}
+
+function accountState(data, id) {
+  return data.accounts.find((account) => account.id === id)
+}
+
+function settingsBody(joinCommand, extra = {}) {
+  return {
+    joinCommand,
+    joinDelayMs: 50,
+    extraCommands: ['/extra'],
+    antiIdle: true,
+    detailedLogs: true,
+    webhookUrl: '',
+    ...extra
+  }
+}
+
+async function testNewerStateWritesBlocked() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-newer-'))
+  const socketPath = path.join(dataDir, 'agent.sock')
+  const stateFile = path.join(dataDir, 'state.json')
+  const control = path.join(dataDir, 'control')
+  fs.mkdirSync(control)
+  const future = {
+    version: 3,
+    settings: { staggerMs: 4321, futureGlobal: { keep: true } },
+    accounts: [],
+    servers: [],
+    bots: [{
+      id: 'future-bot',
+      name: 'Future',
+      accountId: 'missing',
+      serverId: 'missing',
+      desiredState: 'stopped',
+      joinCommand: '/future',
+      settings: { joinDelayMs: 12, extraCommands: [], antiIdle: false, webhookUrl: '', detailedLogs: false, futureBot: { keep: true } },
+      createdAt: Date.now()
+    }]
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(future, null, 2) + '\n', { mode: 0o600 })
+  fs.copyFileSync(stateFile, stateFile + '.bak')
+  const before = new Map()
+  for (const file of [stateFile, stateFile + '.bak']) {
+    before.set(file, { bytes: fs.readFileSync(file), mtime: fs.statSync(file).mtimeMs })
+  }
+  const panel = spawnPanel(['-r', PRELOAD, path.join(ROOT, 'agent/index.js')], {
+    PANEL_DATA_DIR: dataDir,
+    PANEL_SOCKET: socketPath,
+    PANEL_TEST_CONTROL: control,
+    PANEL_TEST_STATE: stateFile
+  })
+  try {
+    await waitFor(async () => {
+      try { return (await request({ socketPath, path: '/health' })).status === 200 } catch { return false }
+    }, 'newer-state agent did not start')
+    await delay(450)
+    const res = await request({
+      socketPath,
+      path: '/bots/future-bot/settings',
+      method: 'PUT',
+      headers: { 'x-panel-session-id': 'verified-test-session' },
+      body: settingsBody('/changed')
+    })
+    assert.equal(res.status, 409, res.text)
+    assert.match(res.data.error, /newer settings format/)
+    const stateRes = await request({ socketPath, path: '/state', headers: { 'x-panel-session-id': 'verified-test-session' } })
+    assert.equal(stateRes.data.bots[0].joinCommand, '/future')
+    assert.deepEqual(stateRes.data.bots[0].settings.futureBot, { keep: true })
+  } finally {
+    await stop(panel)
+    for (const [file, snapshot] of before) {
+      assert.deepEqual(fs.readFileSync(file), snapshot.bytes, `${path.basename(file)} changed on a newer format`)
+      assert.equal(fs.statSync(file).mtimeMs, snapshot.mtime, `${path.basename(file)} was rewritten on a newer format`)
+    }
+    assert.equal(fs.existsSync(stateFile + '.tmp'), false, 'newer format left a temp state file')
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  }
+}
+
+async function testPanel() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-api-'))
+  const socketPath = path.join(dataDir, 'agent.sock')
+  const stateFile = path.join(dataDir, 'state.json')
+  const control = path.join(dataDir, 'control')
+  const headersFile = path.join(dataDir, 'upstream.jsonl')
+  fs.mkdirSync(control)
+  writeCredentials(dataDir)
+  const fakeServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
+  const port = await freePort()
+  const now = Date.now()
+  const initial = {
+    version: 2,
+    settings: { staggerMs: 2000, futureGlobal: { keep: true } },
+    accounts: [
+      { id: 'account-a', label: 'Account A', name: null, needsLogin: true, lastError: null, createdAt: now },
+      { id: 'account-b', label: 'Account B', name: null, needsLogin: true, lastError: null, createdAt: now },
+      { id: 'account-short', label: 'Short code', name: null, needsLogin: true, lastError: null, createdAt: now },
+      { id: 'account-profile', label: 'Custom profile label', name: null, needsLogin: true, lastError: null, createdAt: now }
+    ],
+    servers: [{
+      id: 'server', name: 'Fake server', host: '127.0.0.1', port: fakeServer.port,
+      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now
+    }],
+    bots: [{
+      id: 'bot', name: 'Bot', accountId: 'account-profile', serverId: 'server', desiredState: 'stopped',
+      joinCommand: '/join', settings: {
+        joinDelayMs: null, extraCommands: [], antiIdle: false, webhookUrl: '', detailedLogs: false,
+        futureFlag: { keep: true }
+      },
+      createdAt: now
+    }]
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(initial, null, 2) + '\n', { mode: 0o600 })
+  const agent = spawnPanel(['-r', PRELOAD, path.join(ROOT, 'agent/index.js')], {
+    PANEL_DATA_DIR: dataDir,
+    PANEL_SOCKET: socketPath,
+    PANEL_TEST_CONTROL: control,
+    PANEL_TEST_STATE: stateFile
+  })
+  const web = spawnPanel(['-r', WEB_PRELOAD, path.join(ROOT, 'web/index.js')], {
+    PANEL_DATA_DIR: dataDir,
+    PANEL_SOCKET: socketPath,
+    PANEL_PORT: String(port),
+    PANEL_TEST_HEADERS: headersFile
+  })
+  let eventsA = null
+  let eventsB = null
+  try {
+    await waitFor(async () => {
+      try { return (await request({ socketPath, path: '/health' })).status === 200 } catch { return false }
+    }, 'agent did not start')
+    await waitFor(async () => {
+      try { return (await request({ port, path: '/api/session' })).status === 200 } catch { return false }
+    }, 'web did not start')
+
+    const cookieA = await login(port)
+    const cookieB = await login(port)
+    assert.notEqual(cookieA, cookieB, 'two sessions received the same cookie')
+    assert.equal(cookieA.split('.')[0].split('=')[1].length, 24, 'session ID is not the expected random size')
+
+    eventsA = openEvents(port, cookieA)
+    eventsB = openEvents(port, cookieB)
+    await delay(100)
+
+    const [loginA, loginB] = await Promise.all([
+      request({ port, path: '/api/accounts/account-a/login', method: 'POST', cookie: cookieA, body: {} }),
+      request({ port, path: '/api/accounts/account-b/login', method: 'POST', cookie: cookieB, body: {} })
+    ])
+    assert.equal(loginA.status, 202, loginA.text)
+    assert.equal(loginB.status, 202, loginB.text)
+    assert.ok(loginA.data.attemptId && loginB.data.attemptId)
+    assert.notEqual(loginA.data.attemptId, loginB.data.attemptId)
+
+    const stolen = await request({ port, path: '/api/accounts/account-a/login', method: 'POST', cookie: cookieB, body: {} })
+    assert.equal(stolen.status, 409, 'another session adopted an active sign-in')
+    assert.match(stolen.data.error, /another session/)
+
+    await waitFor(async () => {
+      const [dataA, dataB] = await Promise.all([state(port, cookieA), state(port, cookieB)])
+      return accountState(dataA, 'account-a').authCode && accountState(dataB, 'account-b').authCode
+    }, 'concurrent fake codes were not issued')
+    const stateA = await state(port, cookieA)
+    const stateB = await state(port, cookieB)
+    assert.equal(accountState(stateA, 'account-a').authCode.code, 'CODE-ACCOUNT-A-1')
+    assert.equal(accountState(stateA, 'account-b').authCode, null)
+    assert.equal(accountState(stateB, 'account-b').authCode.code, 'CODE-ACCOUNT-B-1')
+    assert.equal(accountState(stateB, 'account-a').authCode, null)
+
+    await waitFor(() => eventsA.events.some((event) => event.type === 'auth-code') && eventsB.events.some((event) => event.type === 'auth-code'), 'auth-code SSE did not arrive', 4000)
+    const codesA = eventsA.events.filter((event) => event.type === 'auth-code').map((event) => event.data)
+    const codesB = eventsB.events.filter((event) => event.type === 'auth-code').map((event) => event.data)
+    assert.deepEqual(codesA.map((code) => code.code), ['CODE-ACCOUNT-A-1'])
+    assert.deepEqual(codesB.map((code) => code.code), ['CODE-ACCOUNT-B-1'])
+    assert.equal(codesA[0].attemptId, loginA.data.attemptId)
+    assert.equal(codesB[0].attemptId, loginB.data.attemptId)
+    assert.ok(codesA[0].expiresAt > Date.now())
+
+    await request({ port, path: '/api/state', cookie: cookieA, headers: { 'x-panel-session-id': 'spoofed-session' } })
+    await waitFor(() => fs.existsSync(headersFile), 'upstream header log missing')
+    const upstream = fs.readFileSync(headersFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse)
+    assert.ok(upstream.length >= 3)
+    for (const entry of upstream) {
+      const keys = Object.keys(entry.headers).map((key) => key.toLowerCase())
+      assert.equal(keys.includes('cookie'), false, 'web forwarded the login cookie')
+      assert.match(String(entry.headers['x-panel-session-id']), /^[A-Za-z0-9_-]{16,64}$/)
+    }
+    assert.equal(upstream.some((entry) => entry.headers['x-panel-session-id'] === 'spoofed-session'), false, 'client session header was forwarded')
+
+    const shortLogin = await request({ port, path: '/api/accounts/account-short/login', method: 'POST', cookie: cookieA, body: {} })
+    assert.equal(shortLogin.status, 202)
+    await waitFor(async () => {
+      const code = accountState(await state(port, cookieA), 'account-short').authCode
+      return code && code.expiresAt <= Date.now() + 1000
+    }, 'short code was not issued')
+    await waitFor(async () => accountState(await state(port, cookieA), 'account-short').authCode === null, 'expired code remained on the server', 4000)
+
+    const profileLogin = await request({ port, path: '/api/accounts/account-profile/login', method: 'POST', cookie: cookieA, body: {} })
+    assert.equal(profileLogin.status, 202)
+    await waitFor(async () => {
+      const account = accountState(await state(port, cookieA), 'account-profile')
+      return account.name === 'ProfileName' && account.needsLogin === false
+    }, 'fake profile sign-in did not finish')
+    const profile = accountState(await state(port, cookieA), 'account-profile')
+    assert.equal(profile.label, 'Custom profile label', 'sign-in overwrote a custom label')
+
+    const beforeFailure = fs.readFileSync(stateFile, 'utf8')
+    fs.writeFileSync(path.join(control, 'fail-write'), '')
+    let res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/write-failed') })
+    assert.equal(res.status, 500, res.text)
+    assert.match(res.data.error, /previous settings kept/)
+    let current = await state(port, cookieA)
+    assert.equal(botState(current).joinCommand, '/join')
+    assert.deepEqual(botState(current).settings.futureFlag, { keep: true })
+    assert.equal(fs.readFileSync(stateFile, 'utf8'), beforeFailure)
+    fs.rmSync(path.join(control, 'fail-write'))
+
+    fs.writeFileSync(path.join(control, 'fail-rename'), '')
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/rename-failed') })
+    assert.equal(res.status, 500, res.text)
+    current = await state(port, cookieA)
+    assert.equal(botState(current).joinCommand, '/join')
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].joinCommand, '/join')
+    fs.rmSync(path.join(control, 'fail-rename'))
+
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/saved') })
+    assert.equal(res.status, 200, res.text)
+    current = await state(port, cookieA)
+    assert.equal(botState(current).joinCommand, '/saved')
+    assert.deepEqual(botState(current).settings.futureFlag, { keep: true })
+    const savedDisk = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
+    assert.deepEqual(savedDisk.settings.futureGlobal, { keep: true })
+    assert.equal(savedDisk.bots[0].joinCommand, '/saved')
+
+    fs.writeFileSync(path.join(control, 'fail-chmod'), '')
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/post-commit') })
+    assert.equal(res.status, 200, res.text)
+    current = await state(port, cookieA)
+    assert.equal(botState(current).joinCommand, '/post-commit', 'post-commit housekeeping rolled memory back')
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].joinCommand, '/post-commit', 'post-commit housekeeping did not commit disk')
+    fs.rmSync(path.join(control, 'fail-chmod'))
+
+    const start = await request({ port, path: '/api/bots/bot/start', method: 'POST', cookie: cookieA, body: {} })
+    assert.equal(start.status, 202, start.text)
+    await waitFor(async () => botState(await state(port, cookieA)).status === 'online', 'fake bot did not start')
+    const stop = await request({ port, path: '/api/bots/bot/stop', method: 'POST', cookie: cookieA, body: {} })
+    assert.equal(stop.status, 200, stop.text)
+    await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
+
+    console.log('panel integration tests passed; sessions isolated, codes expire, writes fail atomically, housekeeping is non-fatal')
+  } catch (err) {
+    err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
+    throw err
+  } finally {
+    if (eventsA) eventsA.close()
+    if (eventsB) eventsB.close()
+    await stop(web)
+    await stop(agent)
+    await fakeServer.close()
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  }
+}
+
+async function main() {
+  await testNewerStateWritesBlocked()
+  await testPanel()
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

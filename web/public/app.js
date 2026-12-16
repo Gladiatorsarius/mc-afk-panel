@@ -10,8 +10,13 @@ let selectedBotId = null
 let activeBotTab = 'overview'
 let botDetailOpen = false
 let settingsDirty = false
+let settingsEditRevision = 0
 let refreshTimer = null
 let sse = null
+let authRequestRevision = 0
+let activeAuth = null
+let displayedAuth = null
+let authExpiryTimer = null
 const logLines = new Map()
 
 // ---- helpers ---------------------------------------------------------------
@@ -121,6 +126,7 @@ function selectBot(id) {
   if (id !== selectedBotId && settingsDirty && !confirm('Discard unsaved settings for the current bot?')) return
   if (id !== selectedBotId) {
     settingsDirty = false
+    settingsEditRevision += 1
     activeBotTab = 'overview'
     showError($('settings-error'), '')
     $('settings-saved').textContent = ''
@@ -162,6 +168,7 @@ function showLogin() {
   $('login-view').hidden = false
   $('app-view').hidden = true
   $('logout').hidden = true
+  resetAuth()
   if (sse) { sse.close(); sse = null }
 }
 
@@ -185,24 +192,57 @@ $('logout').addEventListener('click', async () => {
 
 // ---- live events -----------------------------------------------------------
 
-function showAuthPending(account) {
-  $('auth-code-label').textContent = `Requesting a Microsoft device code for ${account ? account.label : 'the account'}…`
+function clearAuthCode() {
+  clearTimeout(authExpiryTimer)
+  authExpiryTimer = null
+  displayedAuth = null
   $('auth-code').value = ''
   $('copy-auth-code').disabled = true
   $('copy-auth-code').textContent = 'Copy code'
+}
+
+function resetAuth() {
+  authRequestRevision += 1
+  activeAuth = null
+  clearAuthCode()
+  $('auth-code-card').hidden = true
+}
+
+function showAuthPending(account) {
+  clearAuthCode()
+  $('auth-code-label').textContent = `Requesting a Microsoft device code for ${account ? account.label : 'the account'}…`
   $('auth-code-hint').textContent = 'This can take a few seconds. Keep this panel open.'
   $('auth-code-card').hidden = false
 }
 
+function expireAuthCode(accountId, attemptId) {
+  if (!authAttemptMatches(activeAuth, accountId, attemptId)) return
+  clearAuthCode()
+  activeAuth.expired = true
+  const account = accounts.find((item) => item.id === accountId)
+  $('auth-code-label').textContent = `The sign-in code for ${account ? account.label : 'the account'} expired.`
+  $('auth-code-hint').textContent = 'Sign in again to request a new code.'
+  $('auth-code-card').hidden = false
+}
+
 function showAuthCode(account, data) {
-  if (!data || !data.code) return
+  if (!data || !data.code || !authAttemptMatches(activeAuth, data.accountId, data.attemptId)) return
+  if (authCodeExpired(data)) return expireAuthCode(data.accountId, data.attemptId)
+  clearAuthCode()
+  activeAuth.expired = false
+  displayedAuth = {
+    accountId: data.accountId,
+    attemptId: data.attemptId,
+    code: data.code,
+    expiresAt: data.expiresAt
+  }
   $('auth-code-label').textContent = `Enter this code for ${account ? account.label : 'the account'} at `
   $('auth-code-link').href = data.uri || 'https://www.microsoft.com/link'
   $('auth-code').value = data.code
   $('copy-auth-code').disabled = false
-  $('copy-auth-code').textContent = 'Copy code'
   $('auth-code-hint').textContent = 'Waiting for approval. This card closes when the account is ready.'
   $('auth-code-card').hidden = false
+  authExpiryTimer = setTimeout(() => expireAuthCode(data.accountId, data.attemptId), Math.max(0, data.expiresAt - Date.now()))
 }
 
 function startEvents() {
@@ -240,16 +280,20 @@ function startEvents() {
 $('copy-auth-code').addEventListener('click', async () => {
   const field = $('auth-code')
   const button = $('copy-auth-code')
-  if (!field.value) return
+  const shown = displayedAuth
+  if (!shown || !authAttemptMatches(activeAuth, shown.accountId, shown.attemptId)) return
+  if (authCodeExpired(shown)) return expireAuthCode(shown.accountId, shown.attemptId)
   let copied = false
   try {
-    await navigator.clipboard.writeText(field.value)
+    await navigator.clipboard.writeText(shown.code)
     copied = true
   } catch {
+    if (displayedAuth !== shown || authCodeExpired(shown)) return
     field.focus()
     field.select()
     try { copied = document.execCommand('copy') } catch {}
   }
+  if (displayedAuth !== shown || authCodeExpired(shown)) return
   button.textContent = copied ? 'Copied!' : 'Press Ctrl+C'
 })
 
@@ -285,6 +329,7 @@ for (const id of ['join-delay-enabled', 'extra-commands-enabled', 'webhook-enabl
 }
 $('settings-form').addEventListener('input', () => {
   settingsDirty = true
+  settingsEditRevision += 1
   $('settings-saved').textContent = ''
 })
 
@@ -292,6 +337,7 @@ $('settings-form').addEventListener('submit', async (event) => {
   event.preventDefault()
   const bot = selectedBot()
   if (!bot) return
+  const save = { botId: bot.id, editRevision: settingsEditRevision }
   showError($('settings-error'), '')
   $('settings-saved').textContent = ''
   try {
@@ -306,10 +352,12 @@ $('settings-form').addEventListener('submit', async (event) => {
         webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
       })
     })
+    if (!saveReplyMatches(save, selectedBotId, settingsEditRevision)) return
     settingsDirty = false
     $('settings-saved').textContent = `Settings saved for ${bot.name}.`
     await refresh()
   } catch (err) {
+    if (!saveReplyMatches(save, selectedBotId, settingsEditRevision)) return
     showError($('settings-error'), err.message)
   }
 })
@@ -416,6 +464,7 @@ async function refresh() {
       selectedBotId = null
       botDetailOpen = false
       settingsDirty = false
+      settingsEditRevision += 1
     }
     renderHealth(health)
     renderAccounts(accounts)
@@ -472,23 +521,49 @@ function renderAccounts(list) {
     remove.addEventListener('click', () => removeAccount(account))
     container.append(el('div', { class: 'row item' }, [info, status, signIn, remove]))
   }
-  const pending = list.find((account) => account.authCode)
-  const requesting = list.find((account) => account.authPending)
-  if (pending) showAuthCode(pending, pending.authCode)
-  else if (requesting) showAuthPending(requesting)
-  else if (!list.some((a) => a.needsLogin && !a.lastError)) $('auth-code-card').hidden = true
+  const active = activeAuth
+  if (!active) {
+    $('auth-code-card').hidden = true
+    return
+  }
+  const account = list.find((item) => item.id === active.accountId)
+  if (!account || (active.attemptId && account.authAttemptId !== active.attemptId)) {
+    activeAuth = null
+    clearAuthCode()
+    $('auth-code-card').hidden = true
+    return
+  }
+  if (active.expired) {
+    $('auth-code-card').hidden = false
+    return
+  }
+  const code = account.authCode
+  if (code && authAttemptMatches(active, code.accountId || account.id, code.attemptId)) {
+    showAuthCode(account, { ...code, accountId: account.id })
+    return
+  }
+  if (displayedAuth && authAttemptMatches(active, displayedAuth.accountId, displayedAuth.attemptId)) {
+    expireAuthCode(displayedAuth.accountId, displayedAuth.attemptId)
+    return
+  }
+  if (active.attemptId) showAuthPending(account)
 }
 
 async function loginAccount(id) {
   showError($('account-error'), '')
   showPanel('accounts')
+  const request = ++authRequestRevision
+  activeAuth = { accountId: id, attemptId: null, expired: false }
   showAuthPending(accounts.find((account) => account.id === id))
   $('auth-code-card').scrollIntoView({ behavior: 'smooth', block: 'center' })
   try {
-    await api('/api/accounts/' + encodeURIComponent(id) + '/login', { method: 'POST', body: '{}' })
+    const data = await api('/api/accounts/' + encodeURIComponent(id) + '/login', { method: 'POST', body: '{}' })
+    if (request !== authRequestRevision || !activeAuth || activeAuth.accountId !== id) return
+    activeAuth.attemptId = data.attemptId || null
     await refresh()
   } catch (err) {
-    $('auth-code-card').hidden = true
+    if (request !== authRequestRevision) return
+    resetAuth()
     showError($('account-error'), err.message)
   }
 }
@@ -532,6 +607,7 @@ function renderBotNavigation(list) {
   const online = list.filter((bot) => bot.status === 'online').length
   $('sidebar-summary').textContent = list.length ? `${online} of ${list.length} bots online` : 'No bots yet'
   const container = $('bot-nav-list')
+  const focusedBotId = container.contains(document.activeElement) ? document.activeElement.dataset.botId : null
   container.replaceChildren()
   if (!list.length) {
     container.append(el('p', { class: 'bot-nav-empty', text: 'No bots yet.' }))
@@ -541,6 +617,7 @@ function renderBotNavigation(list) {
     const button = el('button', {
       type: 'button',
       class: 'bot-nav-item' + (botDetailOpen && bot.id === selectedBotId ? ' selected' : ''),
+      'data-bot-id': bot.id,
       'aria-label': 'Open ' + bot.name
     }, [
       el('span', { class: 'status-dot ' + (bot.status || 'offline'), 'aria-hidden': 'true' }),
@@ -548,6 +625,10 @@ function renderBotNavigation(list) {
     ])
     button.addEventListener('click', () => selectBot(bot.id))
     container.append(button)
+  }
+  if (focusedBotId) {
+    const button = [...container.querySelectorAll('[data-bot-id]')].find((item) => item.dataset.botId === focusedBotId)
+    if (button) button.focus({ preventScroll: true })
   }
 }
 
@@ -715,6 +796,7 @@ async function removeBot(bot) {
       selectedBotId = null
       botDetailOpen = false
       settingsDirty = false
+      settingsEditRevision += 1
     }
     await refresh()
   } catch (err) {
