@@ -9,6 +9,7 @@ const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
 const webhooks = require('./webhooks')
+const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -42,15 +43,8 @@ function notify(text) {
 
 function emptyState() {
   return {
-    version: 1,
-    settings: {
-      joinDelayMs: null,
-      extraCommands: [],
-      antiIdle: false,
-      webhookUrl: '',
-      detailedLogs: false,
-      staggerMs: 2000
-    },
+    version: STATE_VERSION,
+    settings: { staggerMs: 2000 },
     accounts: [],
     servers: [],
     bots: []
@@ -86,35 +80,48 @@ function loadState() {
 }
 
 const state = loadState()
+migrateBotSettings(state)
 let saveTimer = null
-
-// fill settings keys missing from older state files
-for (const [key, value] of Object.entries(emptyState().settings)) {
-  if (state.settings[key] === undefined) state.settings[key] = value
-}
+let readOnlyLogged = false
 
 function persist() {
+  if (isNewerState(state)) {
+    if (!readOnlyLogged) log(`state version ${state.version} is newer than supported version ${STATE_VERSION}; state writes are disabled`)
+    readOnlyLogged = true
+    return { committed: false, blocked: true }
+  }
+
   const json = JSON.stringify(state, null, 2)
   const tmp = STATE_FILE + '.tmp'
   fs.writeFileSync(tmp, json, { mode: 0o600 })
   if (fs.existsSync(STATE_FILE)) {
+    let readable = true
     try {
-      // Only rotate a state file that parses; never overwrite a good backup
-      // with a corrupt file that was just recovered from.
       JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'))
+    } catch {
+      readable = false
+    }
+    if (readable) {
       fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak')
       fs.chmodSync(STATE_FILE + '.bak', 0o600)
-    } catch {
+    } else {
       try { fs.renameSync(STATE_FILE, STATE_FILE + '.corrupt') } catch {}
       log('moved unreadable state.json aside; kept the existing backup')
     }
   }
+
+  // The rename is the save commit point. Later housekeeping must never roll it back.
   fs.renameSync(tmp, STATE_FILE)
-  fs.chmodSync(STATE_FILE, 0o600)
-  if (!fs.existsSync(STATE_FILE + '.bak')) {
-    fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak')
-    fs.chmodSync(STATE_FILE + '.bak', 0o600)
-  }
+  const housekeepingErrors = []
+  try { fs.chmodSync(STATE_FILE, 0o600) } catch (err) { housekeepingErrors.push(err) }
+  try {
+    if (!fs.existsSync(STATE_FILE + '.bak')) {
+      fs.copyFileSync(STATE_FILE, STATE_FILE + '.bak')
+      fs.chmodSync(STATE_FILE + '.bak', 0o600)
+    }
+  } catch (err) { housekeepingErrors.push(err) }
+  for (const err of housekeepingErrors) log(`state saved; housekeeping failed: ${err.message}`)
+  return { committed: true, blocked: false, housekeepingErrors }
 }
 
 function saveNow() {
@@ -123,14 +130,15 @@ function saveNow() {
     saveTimer = null
   }
   try {
-    persist()
+    return persist()
   } catch (err) {
-    log(`state save failed: ${err.message}`)
+    log(`state save failed before commit: ${err.message}`)
+    return { committed: false, blocked: false, error: err }
   }
 }
 
 function save() {
-  if (saveTimer) return
+  if (saveTimer || isNewerState(state)) return
   saveTimer = setTimeout(() => {
     saveTimer = null
     saveNow()
@@ -178,13 +186,18 @@ function newId() {
   return crypto.randomBytes(8).toString('hex')
 }
 
+function requestSessionId(req) {
+  return String(req.headers['x-panel-session-id'] || '')
+}
+
 // ---- server-sent events ----------------------------------------------------
 
 const sseClients = new Set()
 
-function sseBroadcast(type, data) {
+function sseBroadcast(type, data, sessionId) {
   const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
   for (const client of sseClients) {
+    if (sessionId !== undefined && client.sessionId !== sessionId) continue
     client.queue.push(frame)
     if (client.queue.length > 200) client.queue.shift()
   }
@@ -212,7 +225,7 @@ function openSse(req, res) {
     'X-Accel-Buffering': 'no'
   })
   res.write('event: hello\ndata: {"ok":true}\n\n')
-  const client = { res, queue: [] }
+  const client = { res, queue: [], sessionId: requestSessionId(req) }
   sseClients.add(client)
   req.on('close', () => sseClients.delete(client))
 }
@@ -237,22 +250,35 @@ function findAccount(id) {
   return state.accounts.find((a) => a.id === id) || null
 }
 
-function publicAccount(account) {
+function publicAuthCode(attempt) {
+  if (!attempt || !attempt.authCode) return null
+  if (attempt.authCode.expiresAt <= Date.now()) {
+    attempt.authCode = null
+    return null
+  }
+  return { attemptId: attempt.id, ...attempt.authCode }
+}
+
+function publicAccount(account, sessionId) {
+  const attempt = loginAttempts.get(account.id)
+  const ownsAttempt = !!attempt && attempt.sessionId === sessionId
   return {
     id: account.id,
     label: account.label,
     name: account.name || null,
     hasCache: auth.hasCache(account.id),
     needsLogin: !!account.needsLogin,
+    authPending: !!attempt,
+    authAttemptId: ownsAttempt ? attempt.id : null,
+    authCode: ownsAttempt ? publicAuthCode(attempt) : null,
     lastError: account.lastError || null,
     createdAt: account.createdAt
   }
 }
 
-function publicState() {
+function publicState(sessionId) {
   return {
-    settings: state.settings,
-    accounts: state.accounts.map(publicAccount),
+    accounts: state.accounts.map((account) => publicAccount(account, sessionId)),
     servers: state.servers,
     bots: state.bots.map((bot) => ({
       id: bot.id,
@@ -261,6 +287,7 @@ function publicState() {
       serverId: bot.serverId,
       desiredState: bot.desiredState,
       joinCommand: bot.joinCommand || '',
+      settings: bot.settings,
       createdAt: bot.createdAt,
       ...botManager.describe(bot)
     }))
@@ -271,22 +298,34 @@ function cleanLabel(value) {
   return String(value == null ? '' : value).trim().slice(0, 80)
 }
 
-async function startLogin(account) {
-  if (loginPending.has(account.id)) return false
-  loginPending.add(account.id)
+async function startLogin(account, sessionId) {
+  const existing = loginAttempts.get(account.id)
+  if (existing) return existing.sessionId === sessionId ? existing.id : null
+  const attempt = { id: newId(), sessionId, authCode: null }
+  loginAttempts.set(account.id, attempt)
+  account.lastError = null
   auth
     .runExclusive(account.id, () =>
       auth.signIn(account.id, (code) => {
-        sseBroadcast('auth-code', {
-          accountId: account.id,
+        if (loginAttempts.get(account.id) !== attempt) return
+        const issuedAt = Date.now()
+        const expiresIn = Number(code.expires_in)
+        const ttlSeconds = Number.isFinite(expiresIn) && expiresIn >= 0 ? expiresIn : 900
+        const authCode = {
           code: String(code.user_code || ''),
           uri: String(code.verification_uri || 'https://www.microsoft.com/link'),
-          expiresIn: Number(code.expires_in) || 900
-        })
+          issuedAt,
+          expiresAt: issuedAt + Math.round(ttlSeconds * 1000)
+        }
+        if (!authCode.code || authCode.expiresAt <= issuedAt) return
+        attempt.authCode = authCode
+        sseBroadcast('auth-code', { accountId: account.id, attemptId: attempt.id, ...authCode }, sessionId)
+        stateChanged()
         log(`device code issued for account ${account.id}`)
       })
     )
     .then((profile) => {
+      if (loginAttempts.get(account.id) !== attempt) return
       account.name = profile.name || account.name || null
       account.needsLogin = false
       account.lastError = null
@@ -295,19 +334,31 @@ async function startLogin(account) {
       botManager.resumeAccount(account.id)
     })
     .catch((err) => {
+      if (loginAttempts.get(account.id) !== attempt) return
       account.needsLogin = true
       account.lastError = redact(err && err.message ? err.message : String(err)).slice(0, 300)
       saveNow()
       log(`sign-in failed for account ${account.id}: ${account.lastError}`)
     })
     .finally(() => {
-      loginPending.delete(account.id)
+      if (loginAttempts.get(account.id) === attempt) loginAttempts.delete(account.id)
       stateChanged()
     })
-  return true
+  return attempt.id
 }
 
-const loginPending = new Set()
+const loginAttempts = new Map()
+
+function pruneExpiredAuthCodes() {
+  let expired = false
+  for (const attempt of loginAttempts.values()) {
+    if (attempt.authCode && attempt.authCode.expiresAt <= Date.now()) {
+      attempt.authCode = null
+      expired = true
+    }
+  }
+  if (expired) sseBroadcast('state', { at: Date.now() })
+}
 
 // ---- servers ---------------------------------------------------------------
 
@@ -368,7 +419,7 @@ async function route(req, res) {
   }
 
   if (method === 'GET' && url.pathname === '/state') {
-    return sendJson(res, 200, publicState())
+    return sendJson(res, 200, publicState(requestSessionId(req)))
   }
 
   if (parts[0] === 'accounts') {
@@ -393,7 +444,7 @@ async function route(req, res) {
 
     const account = parts.length >= 2 ? findAccount(parts[1]) : null
     if (parts.length === 2 && account && method === 'DELETE') {
-      if (loginPending.has(account.id)) return sendJson(res, 409, { error: 'sign-in is in progress' })
+      if (loginAttempts.has(account.id)) return sendJson(res, 409, { error: 'sign-in is in progress' })
       if (state.bots.some((bot) => bot.accountId === account.id)) {
         return sendJson(res, 409, { error: 'account has bots attached' })
       }
@@ -407,10 +458,12 @@ async function route(req, res) {
 
     if (parts.length === 3 && parts[2] === 'login' && method === 'POST') {
       if (!account) return sendJson(res, 404, { error: 'account not found' })
-      if (loginPending.has(account.id)) return sendJson(res, 409, { error: 'sign-in already in progress' })
-      await startLogin(account)
+      const sessionId = requestSessionId(req)
+      if (!sessionId) return sendJson(res, 400, { error: 'verified session required' })
+      const attemptId = await startLogin(account, sessionId)
+      if (!attemptId) return sendJson(res, 409, { error: 'another session is signing in this account' })
       stateChanged()
-      return sendJson(res, 202, { ok: true })
+      return sendJson(res, 202, { ok: true, attemptId })
     }
   }
 
@@ -510,53 +563,6 @@ async function route(req, res) {
     }
   }
 
-  if (parts[0] === 'settings') {
-    if (method === 'PUT' && parts.length === 1) {
-      const body = await readJson(req)
-      let joinDelayMs, extraCommands, webhookUrl
-      try {
-        joinDelayMs = body.joinDelayMs
-        if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
-          throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
-        }
-        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
-          throw new Error('antiIdle and detailedLogs must be booleans')
-        }
-        if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
-          throw new Error('extraCommands must be an array with at most 20 commands')
-        }
-        extraCommands = body.extraCommands.map((command) => cleanCommand(command)).filter(Boolean)
-        webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
-        if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
-        if (webhookUrl) webhooks.validateUrl(webhookUrl)
-      } catch (err) {
-        return sendJson(res, 400, { error: err.message })
-      }
-      state.settings.joinDelayMs = joinDelayMs
-      state.settings.extraCommands = extraCommands
-      state.settings.antiIdle = body.antiIdle
-      state.settings.detailedLogs = body.detailedLogs
-      state.settings.webhookUrl = webhookUrl
-      botManager.applySettings()
-      saveNow()
-      log('settings updated')
-      stateChanged()
-      return sendJson(res, 200, { settings: state.settings })
-    }
-
-    if (method === 'POST' && parts.length === 2 && parts[1] === 'test-webhook') {
-      if (!state.settings.webhookUrl) return sendJson(res, 400, { error: 'webhook URL is not configured' })
-      try {
-        await webhooks.send(state.settings.webhookUrl, { event: 'test', at: Date.now() })
-        log('webhook test delivered')
-        return sendJson(res, 200, { ok: true })
-      } catch (err) {
-        log(`webhook test failed: ${redact(err.message)}`)
-        return sendJson(res, 502, { error: err.message })
-      }
-    }
-  }
-
   if (parts[0] === 'bots') {
     if (method === 'POST' && parts.length === 1) {
       const body = await readJson(req)
@@ -584,6 +590,7 @@ async function route(req, res) {
         serverId: server.id,
         desiredState: 'stopped',
         joinCommand,
+        settings: defaultBotSettings(),
         createdAt: Date.now()
       }
       state.bots.push(bot)
@@ -625,6 +632,65 @@ async function route(req, res) {
 
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
+
+    if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
+      const body = await readJson(req)
+      if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
+      let joinCommand, joinDelayMs, extraCommands, webhookUrl
+      try {
+        joinCommand = cleanCommand(body.joinCommand)
+        joinDelayMs = body.joinDelayMs
+        if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
+          throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
+        }
+        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
+          throw new Error('antiIdle and detailedLogs must be booleans')
+        }
+        if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
+          throw new Error('extraCommands must be an array with at most 20 commands')
+        }
+        extraCommands = body.extraCommands.map((command) => cleanCommand(command)).filter(Boolean)
+        webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
+        if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
+        if (webhookUrl) webhooks.validateUrl(webhookUrl)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+      const previous = { joinCommand: bot.joinCommand, settings: bot.settings }
+      bot.joinCommand = joinCommand
+      bot.settings = {
+        ...bot.settings,
+        joinDelayMs,
+        extraCommands,
+        antiIdle: body.antiIdle,
+        detailedLogs: body.detailedLogs,
+        webhookUrl
+      }
+      const saved = saveNow()
+      if (!saved.committed) {
+        bot.joinCommand = previous.joinCommand
+        bot.settings = previous.settings
+        const status = saved.blocked ? 409 : 500
+        const error = saved.blocked ? 'state uses a newer settings format; writes are disabled' : 'settings could not be saved; previous settings kept'
+        return sendJson(res, status, { error })
+      }
+      botManager.applySettings(bot)
+      log(`bot ${bot.id} settings updated`)
+      stateChanged()
+      return sendJson(res, 200, { settings: bot.settings, joinCommand: bot.joinCommand })
+    }
+
+    if (parts.length === 3 && parts[2] === 'test-webhook' && method === 'POST') {
+      if (!bot.settings.webhookUrl) return sendJson(res, 400, { error: 'webhook URL is not configured' })
+      try {
+        await webhooks.send(bot.settings.webhookUrl, { event: 'test', botId: bot.id, botName: bot.name, at: Date.now() })
+        log(`bot ${bot.id} webhook test delivered`)
+        return sendJson(res, 200, { ok: true })
+      } catch (err) {
+        log(`bot ${bot.id} webhook test failed: ${redact(err.message)}`)
+        return sendJson(res, 502, { error: err.message })
+      }
+    }
 
     if (parts.length === 2 && method === 'DELETE') {
       botManager.remove(bot)
@@ -687,7 +753,10 @@ server.listen(SOCKET_PATH, () => {
 })
 
 const watchdogTimer = setInterval(tick, 15000)
-const schedulerTimer = setInterval(() => botManager.tick(), 1000)
+const schedulerTimer = setInterval(() => {
+  botManager.tick()
+  pruneExpiredAuthCodes()
+}, 1000)
 botManager.restore()
 
 let shuttingDown = false

@@ -40,8 +40,10 @@ Agent-owned `data/state.json` (0600), atomic save plus `state.json.bak`.
 |---|---|---|
 | Account | id, label, Microsoft name, `hasCache`, `needsLogin`, lastError | 1 account → many bots |
 | Server | id, name, host, port, protocol, resolved version, lastPing | 1 server → many bots |
-| Bot | id, name, accountId, serverId, `desiredState`, on-join command, optional fields | exactly 1 account + 1 server |
-| Settings | feature flags, reconnect policy, stagger | global |
+| Bot | id, name, accountId, serverId, `desiredState`, on-join command, per-bot settings | exactly 1 account + 1 server |
+| Settings | startup stagger | internal and global; behavior settings live on each bot |
+
+Version 1 state is migrated on startup: legacy global behavior settings are copied independently to every bot before the old keys are removed. The existing atomic save preserves the pre-migration file as the backup.
 
 - Duplicate **account + host:port** is refused before connecting (compare host:port, not server id).
 - Deleting an account/server with bots attached is blocked.
@@ -138,6 +140,7 @@ Host: 4 vCPU, 7.7 GB total, ~5.5 GB free with the Minecraft server stopped, ~1.3
   agent/auth.js         authOptions factory, Authflow sign-in, per-account queue
   agent/versions.js     ping, protocol lookup, clamp
   agent/bots.js         one-bot state machine, reconnect, on-join
+  agent/bot-settings.js per-bot defaults and legacy state migration
   web/index.js          Express, session, proxy, headers
   web/public/           index.html, app.js, style.css
   scripts/set-password.js
@@ -184,7 +187,7 @@ Multiple bots; one account across different servers; duplicate guard; bulk start
 Verifiable: duplicate account + host:port refused; bulk command reaches all; bulk stop leaves none reconnecting; restart web → all bots stay online; RSS at 1, 3 and 8 bots; unit test for backoff classification.
 
 ### Phase 5 — optional features, off by default
-Settings page; `joinDelayMs`, extra on-join commands, anti-idle (physics), webhook notifications, detailed logs. Disabled features are not rendered and have no effect. No live view.
+Per-bot settings tab; `joinDelayMs`, extra on-join commands, anti-idle (physics), webhook notifications, detailed logs. Disabled features are not rendered and have no effect. Settings for one bot never change another bot. No live view.
 Verifiable: all flags off → default delay only, no extra commands, physics off, no webhook calls, lean logs; anti-idle on → physics enabled and observable activity, off → disabled again; delay on → measured change; webhook test delivers once, failure logged; detailed logs on → chat and lifecycle detail.
 
 ### Phase 6 — hardening, acceptance, cleanup

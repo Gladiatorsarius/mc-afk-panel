@@ -63,7 +63,6 @@ class BotManager {
     this.emit = emit
     this.runtimes = new Map()
     this.shuttingDown = false
-    this.settings = () => state.settings
   }
 
   runtime(bot) {
@@ -108,7 +107,7 @@ class BotManager {
   }
 
   notify(bot, event, detail) {
-    const url = this.state.settings.webhookUrl
+    const url = bot.settings.webhookUrl
     if (!url) return
     webhooks.send(url, { event, botId: bot.id, botName: bot.name, detail: detail || null, at: Date.now() })
       .catch((err) => this.logBot(bot, `webhook ${event} failed: ${err.message}`))
@@ -322,7 +321,7 @@ class BotManager {
       })
 
       client.on('chat', (username, message) => {
-        if (this.state.settings.detailedLogs && username !== client.username) {
+        if (bot.settings.detailedLogs && username !== client.username) {
           this.logBot(bot, `<${username}> ${message}`)
         }
       })
@@ -341,12 +340,12 @@ class BotManager {
         rt.resetTimer = setTimeout(() => {
           if (rt.status === 'online') rt.attempt = 0
         }, ONLINE_RESET_MS)
-        client.physicsEnabled = !!this.state.settings.antiIdle
+        client.physicsEnabled = !!bot.settings.antiIdle
         this.logBot(bot, `spawned as ${client.username || account.label}`)
         this.notify(bot, 'online', client.username || account.label)
         this.changed()
 
-        const delay = this.joinDelay()
+        const delay = this.joinDelay(bot)
         joinTimer = setTimeout(() => this.runJoin(bot, rt, client), delay)
         rt.joinTimer = joinTimer
         finish(null)
@@ -378,21 +377,21 @@ class BotManager {
     })
   }
 
-  joinDelay() {
-    const configured = this.state.settings.joinDelayMs
+  joinDelay(bot) {
+    const configured = bot.settings.joinDelayMs
     if (Number.isInteger(configured) && configured >= 0 && configured <= 60000) return configured
     return DEFAULT_JOIN_DELAY_MS
   }
 
   runJoin(bot, rt, client) {
     if (rt.status !== 'online' || rt.bot !== client) return
-    const commands = [bot.joinCommand, ...(this.state.settings.extraCommands || [])]
+    const commands = [bot.joinCommand, ...bot.settings.extraCommands]
       .map((command) => String(command || '').trim())
       .filter(Boolean)
     for (const command of commands) {
       try {
         client.chat(command)
-        if (this.state.settings.detailedLogs) this.logBot(bot, `sent on-join command: ${command}`)
+        if (bot.settings.detailedLogs) this.logBot(bot, `sent on-join command: ${command}`)
       } catch (err) {
         this.logBot(bot, `on-join command failed: ${err.message}`)
       }
@@ -456,7 +455,7 @@ class BotManager {
       try {
         rt.bot.chat(command)
         sent.push(bot.id)
-        if (this.state.settings.detailedLogs) this.logBot(bot, `sent command: ${command}`)
+        if (bot.settings.detailedLogs) this.logBot(bot, `sent command: ${command}`)
       } catch (err) {
         this.logBot(bot, `command failed: ${err.message}`)
       }
@@ -464,11 +463,9 @@ class BotManager {
     return sent
   }
 
-  applySettings() {
-    for (const bot of this.state.bots) {
-      const rt = this.runtime(bot)
-      if (rt.status === 'online' && rt.bot) rt.bot.physicsEnabled = !!this.state.settings.antiIdle
-    }
+  applySettings(bot) {
+    const rt = this.runtime(bot)
+    if (rt.status === 'online' && rt.bot) rt.bot.physicsEnabled = !!bot.settings.antiIdle
   }
 
   tick() {
@@ -477,7 +474,7 @@ class BotManager {
       const rt = this.runtime(bot)
       if (bot.desiredState !== 'running') continue
       if (rt.status === 'scheduled' && now >= rt.retryAt) this.connect(bot)
-      if (rt.status === 'online' && rt.bot && this.state.settings.antiIdle && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
+      if (rt.status === 'online' && rt.bot && bot.settings.antiIdle && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
         rt.lastLook = now
         try { rt.bot.look(Math.random() * Math.PI * 2, 0, false) } catch {}
       }
