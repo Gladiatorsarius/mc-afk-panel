@@ -24,7 +24,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now panel-agent panel-web
 ```
 
-The password command prompts without echo. `PANEL_PASSWORD` is available for non-interactive setup, but the interactive prompt is recommended because environment variables can be visible to the same user.
+The password command prompts without echo. Passwords must be at least 12 characters and are rejected if they appear in `scripts/common-passwords.txt` (case-insensitive). `PANEL_PASSWORD` is available for non-interactive setup, but the interactive prompt is recommended because environment variables can be visible to the same user.
 
 Open the panel only through an SSH local forward:
 
@@ -82,7 +82,8 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 ```
 
 - Rotating the password writes a new `session-secret`, so all existing browser sessions drop immediately. Existing bots keep running.
-- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
+- Sessions are server-side records in `data/sessions.json`: they expire after 24 hours idle or 7 days absolute, **Sign out** deletes the current session, and **Sign out everywhere** deletes all of them.
+- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret`, `sessions.json`, `login-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
 - **Reset:** stop both units, move `data/` aside (or delete it), run `npm run set-password`, start both units. The panel comes back empty; old bots are not restored.
 - **Uninstall:** `systemctl --user disable --now panel-agent panel-web`, delete the two unit files, `systemctl --user daemon-reload`, remove the directory.
 
@@ -94,6 +95,9 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 | `data/auth/<hash>/` | Microsoft token cache per account; deleting it forces a new sign-in |
 | `data/password.json` | panel password hash (scrypt) |
 | `data/session-secret` | cookie signing key |
+| `data/sessions.json` | server-side sessions with creation and last-seen times, 0600 |
+| `data/login-attempts.json` | per-IP failed-login counters and lock expiries, 0600 |
+| `data/security.log` | login failures, lockouts, and successes (JSON lines), 0600 |
 | `data/agent.sock` | agent unix socket, 0600 |
 
 ### Environment overrides
@@ -104,7 +108,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 
 | Symptom | Check | Fix |
 |---|---|---|
-| Login says wrong password, then 429 | one global limiter, all attempts count | wait 60 s; if you forgot it, rotate with `npm run set-password` |
+| Login says wrong password, then 429 | per-IP limiter: 5 failures in a minute lock that IP for 60 s; `data/security.log` records it | wait 60 s; if you forgot it, rotate with `npm run set-password` |
 | `EADDRINUSE` on start | `ss -ltnp \| grep 3005` | stop the other process or set `PANEL_PORT` |
 | Agent unit restarting in a loop | `systemctl --user status panel-agent`, `journalctl --user -u panel-agent -n 50` | usually the Node path in the unit; a bad `state.json` is reported and recovered from `.bak` |
 | Panel says the agent is offline | `systemctl --user status panel-agent` | the web retries on its own once the agent is back; separate from the bots |
@@ -121,7 +125,8 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 
 ## Security notes
 
-- Use a unique panel password and SSH; do not expose port 3005 through a proxy or firewall rule.
-- State-changing requests require an allowed Origin and JSON. Sessions are HMAC-signed, HttpOnly, SameSite=Lax cookies.
+- Use a unique panel password (12+ characters, not in the common-password blocklist) and SSH; do not expose port 3005 through a proxy or firewall rule.
+- State-changing requests require an allowed Origin and JSON. Sessions are signed, server-side revocable, HttpOnly, SameSite=Lax cookies with 24h idle and 7-day absolute timeouts.
+- Failed logins are limited per socket IP (5 per minute, then a 60 s lock), persisted across restarts, and logged to `data/security.log` without passwords. Clients behind the SSH tunnel all appear as `127.0.0.1`, so they share one bucket.
 - Microsoft tokens at rest are protected by Unix file permissions only. Same-user or root compromise can expose them.
 - No swap is a host-level risk; the agent/web memory limits are 1 GiB/256 MiB. Real online-bot memory measurements still require the target accounts and servers.
