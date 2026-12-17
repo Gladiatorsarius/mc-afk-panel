@@ -153,6 +153,9 @@ const actions = [
     number('slot', 'Window slot', 0, -999, 999, { required: true }),
     select('button', 'Mouse button', ['left', 'right'], 'left')
   ], SERVER_RULE_WARNING),
+  entry('window_click_item', 'Click named GUI item', 'Core', [
+    text('item', 'Item or custom label', { required: true })
+  ], SERVER_RULE_WARNING),
   entry('activate_block', 'Activate block', 'Core', coordinates(), SERVER_RULE_WARNING),
   entry('open_container', 'Open container/block', 'Core', [...coordinates(), timeout(10000)], SERVER_RULE_WARNING),
   entry('transfer_items', 'Transfer items', 'Core', [
@@ -162,6 +165,13 @@ const actions = [
     number('sourceEnd', 'Source end slot (exclusive)', 54, 1, 1000, { required: true }),
     number('destStart', 'Destination start slot', 54, 0, 999, { required: true }),
     number('destEnd', 'Destination end slot (exclusive)', 90, 1, 1000, { required: true })
+  ], SERVER_RULE_WARNING),
+  entry('transfer_step', 'Deposit or withdraw items', 'Core', [
+    select('direction', 'Direction', ['deposit', 'withdraw'], 'deposit'),
+    select('itemFilter', 'Item filter', ['all', 'single'], 'all'),
+    text('item', 'Item type (single item filter)', { visibleIf: { key: 'itemFilter', equals: 'single' } }),
+    select('amountMode', 'Amount', ['all', 'quantity'], 'all'),
+    number('count', 'Quantity', 1, 1, 64, { required: true, visibleIf: { key: 'amountMode', equals: 'quantity' } })
   ], SERVER_RULE_WARNING),
   entry('close_window', 'Close GUI/container', 'Core'),
   entry('swing_arm', 'Swing arm', 'Core', [select('hand', 'Hand', ['right', 'left'], 'right')]),
@@ -402,6 +412,9 @@ function validateActionSemantics(action, config) {
   }
   if (action === 'transfer_items') {
     if (config.sourceEnd <= config.sourceStart || config.destEnd <= config.destStart) throw new Error('transfer slot ranges must have positive length')
+  }
+  if (action === 'transfer_step' && config.itemFilter === 'single' && !config.item.trim()) {
+    throw new Error('transfer item is required for the single item filter')
   }
 }
 

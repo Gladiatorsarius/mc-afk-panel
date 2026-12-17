@@ -79,6 +79,35 @@ const click = CATALOG.actions.find((item) => item.type === 'window_click')
 assert.deepEqual(click.fields.find((field) => field.key === 'button').options.map((option) => option.value), ['left', 'right'])
 assert.equal(click.fields.some((field) => field.key === 'mode'), false)
 
+const friendlyTransfer = CATALOG.actions.find((item) => item.type === 'transfer_step')
+assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'direction').options.map((option) => option.value), ['deposit', 'withdraw'])
+assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'itemFilter').options.map((option) => option.value), ['all', 'single'])
+assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'amountMode').options.map((option) => option.value), ['all', 'quantity'])
+assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'item').visibleIf, { key: 'itemFilter', equals: 'single' })
+const transfer = validateAutomation({
+  ...valid(),
+  nodes: [{ id: 'transfer', kind: 'action', action: 'transfer_step', config: { direction: 'withdraw', itemFilter: 'single', item: 'stone', amountMode: 'quantity', count: 5 } }]
+})
+assert.equal(transfer.nodes[0].config.count, 5)
+assert.equal(transfer.nodes[0].config.direction, 'withdraw')
+assert.throws(() => validateAutomation({
+  ...valid(),
+  nodes: [{ id: 'transfer', kind: 'action', action: 'transfer_step', config: { itemFilter: 'single' } }]
+}), /transfer item is required/)
+assert.throws(() => validateAutomation({
+  ...valid(),
+  nodes: [{ id: 'transfer', kind: 'action', action: 'transfer_step', config: { direction: 'sideways' } }]
+}), /invalid value/)
+const namedClick = validateAutomation({
+  ...valid(),
+  nodes: [{ id: 'click', kind: 'action', action: 'window_click_item', config: { item: 'Sell Now' } }]
+})
+assert.equal(namedClick.nodes[0].config.item, 'Sell Now')
+assert.throws(() => validateAutomation({
+  ...valid(),
+  nodes: [{ id: 'click', kind: 'action', action: 'window_click_item', config: { item: ' ' } }]
+}), /Item or custom label is required/)
+
 const state = {
   version: 1,
   settings: { extraCommands: ['/extra-one', '/extra-two'] },

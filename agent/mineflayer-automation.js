@@ -225,6 +225,127 @@ function registryItem(client, name) {
   return byName[wanted] || byName[`minecraft:${wanted}`] || inventoryItem(client, wanted)
 }
 
+function normalizedLabel(value) {
+  return String(value || '').replace(/§[0-9a-fk-or]/gi, '').replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function normalizedItemName(value) {
+  return normalizedLabel(String(value || '').replace(/^minecraft:/, ''))
+}
+
+function chatLabelText(value, depth = 0) {
+  if (value == null || depth > 12) return ''
+  if (typeof value === 'string') {
+    const text = value.trim()
+    if ((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']'))) {
+      try { return chatLabelText(JSON.parse(text), depth + 1) } catch {}
+    }
+    return value
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (Array.isArray(value)) return value.map((entry) => chatLabelText(entry, depth + 1)).join('')
+  if (typeof value !== 'object') return ''
+  if (value.text !== undefined) return chatLabelText(value.text, depth + 1) + chatLabelText(value.extra, depth + 1)
+  if (value.value !== undefined) return chatLabelText(value.value, depth + 1)
+  if (value.extra !== undefined) return chatLabelText(value.extra, depth + 1)
+  return ''
+}
+
+function customLabels(item) {
+  const values = [item.customName]
+  const nbtName = item.nbt && item.nbt.value && item.nbt.value.display && item.nbt.value.display.value && item.nbt.value.display.value.Name
+  if (nbtName) values.push(nbtName.value)
+  if (item.componentMap && typeof item.componentMap.get === 'function') {
+    for (const key of ['custom_name', 'minecraft:custom_name']) {
+      const component = item.componentMap.get(key)
+      if (component) values.push(component.data === undefined ? component.value : component.data)
+    }
+  }
+  if (Array.isArray(item.components)) {
+    for (const component of item.components) {
+      if (component && ['custom_name', 'minecraft:custom_name'].includes(component.type)) values.push(component.data === undefined ? component.value : component.data)
+    }
+  }
+  return [...new Set(values.map((value) => normalizedLabel(chatLabelText(value))).filter(Boolean))]
+}
+
+function matchesNamedItem(item, wanted) {
+  const target = normalizedItemName(wanted)
+  if (!target) return false
+  return [normalizedItemName(item.name), normalizedLabel(item.displayName), ...customLabels(item)].includes(target)
+}
+
+function openMenuWindow(client) {
+  const window = client.currentWindow
+  if (!window) throw new Error('no open container or GUI')
+  if (window === client.inventory) throw new Error('an open container or GUI menu is required')
+  if (!Array.isArray(window.slots) || !Number.isInteger(window.inventoryStart) || !Number.isInteger(window.inventoryEnd) ||
+    window.inventoryStart <= 0 || window.inventoryEnd <= window.inventoryStart || window.inventoryEnd > window.slots.length) {
+    throw new Error('open window does not expose menu and player inventory ranges')
+  }
+  return window
+}
+
+async function clickWindowSlot(client, slot, button) {
+  if (client.simpleClick && typeof client.simpleClick[button === 'left' ? 'leftMouse' : 'rightMouse'] === 'function') {
+    await client.simpleClick[button === 'left' ? 'leftMouse' : 'rightMouse'](slot)
+  } else {
+    await client.clickWindow(slot, button === 'left' ? 0 : 1, 0)
+  }
+}
+
+async function transferStep(client, config, itemName) {
+  const window = openMenuWindow(client)
+  const deposit = config.direction === 'deposit'
+  const [sourceStart, sourceEnd, destStart, destEnd] = deposit
+    ? [window.inventoryStart, window.inventoryEnd, 0, window.inventoryStart]
+    : [0, window.inventoryStart, window.inventoryStart, window.inventoryEnd]
+  const wanted = config.itemFilter === 'single' ? normalizedItemName(itemName) : null
+  const sourceLabel = deposit ? 'player inventory' : 'container'
+  const matching = []
+  for (let slot = sourceStart; slot < sourceEnd; slot += 1) {
+    const item = window.slots[slot]
+    const count = item && Number(item.count)
+    if (!item || !Number.isInteger(count) || count < 1) continue
+    if (wanted && normalizedItemName(item.name) !== wanted) continue
+    matching.push({ slot, item, count })
+  }
+  if (!matching.length) throw new Error(`no ${wanted || 'items'} found in the ${sourceLabel}`)
+  const available = matching.reduce((sum, entry) => sum + entry.count, 0)
+  const total = config.amountMode === 'quantity' ? config.count : available
+  if (total > available) throw new Error(`${config.direction} requested ${total} items but only ${available} are available in the ${sourceLabel}`)
+  let remaining = total
+  let movedTotal = 0
+  const moved = new Map()
+  const progressError = (reason) => {
+    const details = [...moved].map(([name, count]) => `${name} ×${count}`).join(', ') || 'nothing'
+    return new Error(`${config.direction} failed after moving ${movedTotal}/${total} items (${details}): ${reason}`)
+  }
+  for (const entry of matching) {
+    if (!remaining) break
+    const count = Math.min(remaining, entry.count)
+    try {
+      await client.transfer({
+        window,
+        itemType: entry.item.type ?? entry.item.id,
+        metadata: entry.item.metadata ?? null,
+        count,
+        sourceStart: entry.slot,
+        sourceEnd: entry.slot + 1,
+        destStart,
+        destEnd
+      })
+    } catch (err) {
+      throw progressError(`slot ${entry.slot} (${entry.item.name}): ${err.message || err}`)
+    }
+    remaining -= count
+    movedTotal += count
+    const name = normalizedItemName(entry.item.name) || 'unknown'
+    moved.set(name, (moved.get(name) || 0) + count)
+    if (client.currentWindow !== window) throw progressError('the window closed during transfer')
+  }
+}
+
 function botOperand(client, path, itemName) {
   if (!client) throw new Error(`live bot state unavailable: ${path}`)
   if (path === 'health') return Number(client.health)
@@ -447,11 +568,19 @@ async function coreAction(manager, run, node, session) {
     case 'window_click':
       return physical(`${config.button}-click window slot ${config.slot}`, async () => {
         if (!client.currentWindow) throw new Error('no open container or GUI')
-        if (client.simpleClick && typeof client.simpleClick[config.button === 'left' ? 'leftMouse' : 'rightMouse'] === 'function') {
-          await client.simpleClick[config.button === 'left' ? 'leftMouse' : 'rightMouse'](config.slot)
-        } else {
-          await client.clickWindow(config.slot, config.button === 'left' ? 0 : 1, 0)
+        await clickWindowSlot(client, config.slot, config.button)
+      })
+    case 'window_click_item':
+      return physical(`click ${config.item} in the open GUI menu`, async () => {
+        const window = openMenuWindow(client)
+        const wanted = resolved(config.item)
+        const matches = []
+        for (let slot = 0; slot < window.inventoryStart; slot += 1) {
+          if (window.slots[slot] && matchesNamedItem(window.slots[slot], wanted)) matches.push(slot)
         }
+        if (!matches.length) throw new Error(`item not found in the open GUI menu: ${wanted}`)
+        if (matches.length > 1) throw new Error(`ambiguous item in the open GUI menu: ${wanted} matches slots ${matches.join(', ')}`)
+        await clickWindowSlot(client, matches[0], 'left')
       })
     case 'activate_block':
       return physical(`activate block at ${config.x},${config.y},${config.z}`, () => client.activateBlock(blockAt(client, config)))
@@ -478,6 +607,12 @@ async function coreAction(manager, run, node, session) {
           destEnd: config.destEnd
         })
       })
+    case 'transfer_step': {
+      const summary = config.itemFilter === 'single'
+        ? `${config.direction} ${config.amountMode === 'quantity' ? config.count : 'all'} ${config.item}`
+        : `${config.direction} ${config.amountMode === 'quantity' ? `${config.count} items` : 'all items'}`
+      return physical(summary, () => transferStep(client, config, resolved(config.item)))
+    }
     case 'close_window':
       return physical('close current container or GUI', async () => {
         client.automationInventoryOpen = false

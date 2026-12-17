@@ -64,6 +64,11 @@ window.MCAutomation = window.MCAutomation || {}
     hotbar_slot: ['use', 'teal', 'Select hotbar slot 1–9.'],
     swap_offhand: ['refresh', 'violet', 'Swap the held item with the off-hand item.']
   }
+  const FRIENDLY_ACTION_VISUALS = {
+    command: ['terminal', 'green', 'Run a chat command and optionally wait for a matching reply.'],
+    transfer_step: ['box', 'teal', 'Deposit or withdraw items through the open container.'],
+    window_click_item: ['use', 'violet', 'Click a named item in the open GUI menu.']
+  }
   const LOGIC_ACTION_VISUALS = {
     set_variable: ['braces', 'teal'], increment_variable: ['plus', 'teal'], clear_variable: ['trash', 'slate'], cancel_run: ['stop', 'red']
   }
@@ -165,7 +170,7 @@ window.MCAutomation = window.MCAutomation || {}
     return { icon, tone, kind: 'Trigger' }
   }
   A.actionVisual = (type) => {
-    const info = PLAYER_ACTION_VISUALS[type]
+    const info = PLAYER_ACTION_VISUALS[type] || FRIENDLY_ACTION_VISUALS[type]
     if (info) return { icon: info[0], tone: info[1], kind: 'Action', description: info[2] }
     const logic = LOGIC_ACTION_VISUALS[type] || ['play', 'slate']
     return { icon: logic[0], tone: logic[1], kind: 'Action', description: '' }

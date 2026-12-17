@@ -225,6 +225,11 @@
       const info = A.playerActionInfo(type)
       add(`Actions · ${spec.group || 'Player'}`, 20 + Math.max(0, actionGroups.indexOf(spec.group || 'Mouse')), `action:${spec.type}`, spec.label, info.description || spec.label, info.icon, info.tone, spec.coverage || 'Core')
     }
+    for (const [type, group, order] of [['command', 'Actions · Chat', 23], ['transfer_step', 'Actions · Inventory', 22], ['window_click_item', 'Actions · GUI', 24]]) {
+      const spec = A.actionSpec(type)
+      const visual = A.actionVisual(type)
+      add(group, order, `action:${type}`, spec.label, visual.description, visual.icon, visual.tone, spec.coverage || 'Core')
+    }
     for (const type of A.catalog.logicActionTypes) {
       const spec = A.actionSpec(type)
       const visual = A.actionVisual(type)
