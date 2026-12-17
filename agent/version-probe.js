@@ -18,6 +18,13 @@ function sameAddress(a, b) {
   return a.host.toLowerCase() === b.host.toLowerCase() && Number(a.port) === Number(b.port)
 }
 
+function isProtocolMismatch(reason) {
+  // Policy errors often say "not supported" too; require protocol/client context.
+  const text = String(reason)
+  return /unsupported (?:client|server|protocol)(?: version)?|(?:outdated|incompatible)[_ ](?:client|server)|(?:client|server)(?: is)?[_ ](?:outdated|incompatible)/i.test(text) ||
+    /(?:protocol|client|server) version[^\n]*(?:not supported|unsupported|incompatible|outdated)/i.test(text)
+}
+
 function probeError(message, status = 400) {
   const error = new Error(message)
   error.status = status
@@ -161,7 +168,7 @@ class VersionProbeManager {
       }
       const failure = (reason) => {
         const error = this.cleanError(reason || 'connection ended before spawn')
-        return { outcome: /unsupported|not supported|incompatible|outdated|protocol|version/i.test(error) ? 'rejected' : 'inconclusive', error }
+        return { outcome: isProtocolMismatch(error) ? 'rejected' : 'inconclusive', error }
       }
       const options = {
         host: server.host,

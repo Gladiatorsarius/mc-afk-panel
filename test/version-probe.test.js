@@ -121,6 +121,30 @@ async function main() {
 
     {
       const state = fixture()
+      state.servers[0].versionCheck = { acceptedVersions: ['1.20', '1.20.4'], checkedAt: 456, candidates: ['1.20', '1.20.4'], lastRun: null }
+      const manager = managerFor(state)
+      managers.push(manager)
+      let attempts = 0
+      mineflayer.createBot = (options) => {
+        attempts += 1
+        const client = new FakeClient(options)
+        setImmediate(() => client.emit('kicked', 'This account is not supported on this server'))
+        return client
+      }
+      manager.start(state.servers[0], state.accounts[0])
+      await waitFor(() => state.servers[0].versionCheck.lastRun.status !== 'running', 'account-policy probe did not finish')
+      const check = state.servers[0].versionCheck
+      assert.equal(check.lastRun.status, 'failed', 'account-policy rejection was treated as a complete protocol sweep')
+      assert.equal(attempts, 1, 'account-policy rejection continued probing every version')
+      assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'account-policy rejection erased accepted versions')
+      assert.equal(check.checkedAt, 456, 'account-policy rejection replaced the completed timestamp')
+      assert.deepEqual(check.candidates, ['1.20', '1.20.4'])
+      assert.equal(check.lastRun.results[0].outcome, 'inconclusive')
+      assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 1)
+    }
+
+    {
+      const state = fixture()
       const manager = managerFor(state)
       managers.push(manager)
       mineflayer.createBot = (options) => {
