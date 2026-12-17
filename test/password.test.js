@@ -22,8 +22,9 @@ function runSetPassword(password, dataDir) {
 function testPolicy() {
   assert.equal(MIN_LENGTH, 12)
   const blocklist = loadBlocklist()
-  assert.ok(blocklist.size >= 20, 'blocklist file must contain common passwords')
+  assert.ok(blocklist.size >= 10000, 'blocklist file must contain the full 10k common-password list')
   assert.ok(fs.existsSync(BLOCKLIST_FILE))
+  assert.ok(fs.existsSync(path.join(path.dirname(BLOCKLIST_FILE), 'common-passwords.LICENSE')), 'blocklist license must be included')
 
   assert.match(validatePassword('abcdefghijk'), /at least 12/)
   assert.equal(validatePassword('correct-horse-battery'), null)

@@ -6,7 +6,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const {
-  SESSION_ABSOLUTE_MS,
+  SESSION_ABSOLUTE_MS: DEFAULT_SESSION_ABSOLUTE_MS,
   normalizeIp,
   createSessionStore,
   createLoginLimiter,
@@ -25,8 +25,23 @@ const COOKIE = 'panel_session'
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
 const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
 
+function positiveMs(value) {
+  const ms = Number(value)
+  return Number.isFinite(ms) && ms > 0 ? ms : 0
+}
+
+const SESSION_IDLE_MS = positiveMs(process.env.PANEL_TEST_SESSION_IDLE_MS)
+const SESSION_ABSOLUTE_MS = positiveMs(process.env.PANEL_TEST_SESSION_ABSOLUTE_MS) || DEFAULT_SESSION_ABSOLUTE_MS
+
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
-const sessions = createSessionStore({ file: path.join(DATA_DIR, 'sessions.json') })
+// Track proxied responses so revoked or expired sessions close their live streams.
+const activeResponses = new Map()
+const sessions = createSessionStore({
+  file: path.join(DATA_DIR, 'sessions.json'),
+  idleMs: SESSION_IDLE_MS || undefined,
+  absoluteMs: SESSION_ABSOLUTE_MS,
+  onExpire(id) { endResponses([id]) }
+})
 const loginLimiter = createLoginLimiter({ file: path.join(DATA_DIR, 'login-attempts.json') })
 const securityLog = createSecurityLog({ file: path.join(DATA_DIR, 'security.log') })
 
@@ -128,9 +143,6 @@ function authenticated(req) {
 function clientIp(req) {
   return normalizeIp(req.socket && req.socket.remoteAddress)
 }
-
-// Track proxied responses so revoking a session closes its live streams too.
-const activeResponses = new Map()
 
 function trackResponse(sessionId, res) {
   let set = activeResponses.get(sessionId)

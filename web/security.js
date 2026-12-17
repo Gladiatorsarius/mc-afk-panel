@@ -42,7 +42,15 @@ function writeJson(file, value) {
 
 // ---- server-side sessions --------------------------------------------------
 
-function createSessionStore({ file, now = Date.now }) {
+function createSessionStore({
+  file,
+  now = Date.now,
+  idleMs = SESSION_IDLE_MS,
+  absoluteMs = SESSION_ABSOLUTE_MS,
+  onExpire = () => {},
+  setTimer = setTimeout,
+  clearTimer = clearTimeout
+}) {
   const sessions = Object.create(null)
   const loaded = readJson(file, null)
   if (loaded && typeof loaded === 'object' && loaded.sessions && typeof loaded.sessions === 'object') {
@@ -51,50 +59,84 @@ function createSessionStore({ file, now = Date.now }) {
       sessions[id] = { createdAt: record.createdAt, lastSeenAt: record.lastSeenAt }
     }
   }
+  let timer = null
 
   function save() {
     writeJson(file, { version: 1, sessions })
   }
 
-  function prune(at) {
-    let changed = false
-    for (const [id, record] of Object.entries(sessions)) {
-      if (at - record.createdAt >= SESSION_ABSOLUTE_MS || at - record.lastSeenAt >= SESSION_IDLE_MS) {
-        delete sessions[id]
-        changed = true
-      }
-    }
-    return changed
+  function isExpired(record, at) {
+    return at - record.createdAt >= absoluteMs || at - record.lastSeenAt >= idleMs
   }
+
+  function expireAt(at) {
+    const expired = []
+    for (const [id, record] of Object.entries(sessions)) {
+      if (!isExpired(record, at)) continue
+      delete sessions[id]
+      expired.push(id)
+    }
+    if (!expired.length) return
+    try { save() } catch (err) { console.error(`session expiry save failed: ${err.message}`) }
+    for (const id of expired) {
+      try { onExpire(id) } catch (err) { console.error(`session expiry callback failed: ${err.message}`) }
+    }
+  }
+
+  function schedule() {
+    if (timer) {
+      clearTimer(timer)
+      timer = null
+    }
+    let deadline = Infinity
+    for (const record of Object.values(sessions)) {
+      deadline = Math.min(deadline, record.createdAt + absoluteMs, record.lastSeenAt + idleMs)
+    }
+    if (!Number.isFinite(deadline)) return
+    timer = setTimer(expire, Math.max(0, deadline - now()))
+    if (timer && typeof timer.unref === 'function') timer.unref()
+  }
+
+  function expire() {
+    timer = null
+    try { expireAt(now()) } catch (err) { console.error(`session expiry failed: ${err.message}`) }
+    schedule()
+  }
+
+  schedule()
 
   return {
     create(id) {
       const at = now()
-      prune(at)
+      expireAt(at)
       sessions[id] = { createdAt: at, lastSeenAt: at }
       save()
+      schedule()
     },
     verify(id) {
       if (!id) return null
       const at = now()
-      const changed = prune(at)
+      expireAt(at)
       if (!sessions[id]) {
-        if (changed) save()
+        schedule()
         return null
       }
       sessions[id].lastSeenAt = Math.max(sessions[id].lastSeenAt, at)
       save()
+      schedule()
       return { ...sessions[id] }
     },
     delete(id) {
       if (!sessions[id]) return false
       delete sessions[id]
       save()
+      schedule()
       return true
     },
     deleteAll() {
       for (const id of Object.keys(sessions)) delete sessions[id]
       save()
+      schedule()
     }
   }
 }

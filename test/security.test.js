@@ -153,6 +153,38 @@ function testPerIpLimiter(dir) {
   assert.equal(recovered.fail('203.0.113.99').locked, false)
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function testSessionExpiryCallbacks(dir) {
+  const idleId = 'g'.repeat(24)
+  const idleExpired = []
+  const idleStore = createSessionStore({
+    file: path.join(dir, 'idle-sessions.json'),
+    idleMs: 40,
+    absoluteMs: 1000,
+    onExpire(id) { idleExpired.push(id) }
+  })
+  idleStore.create(idleId)
+  await delay(100)
+  assert.deepEqual(idleExpired, [idleId], 'idle expiry must notify the stream closer')
+  assert.equal(idleStore.verify(idleId), null)
+
+  const absoluteId = 'h'.repeat(24)
+  const absoluteExpired = []
+  const absoluteStore = createSessionStore({
+    file: path.join(dir, 'absolute-sessions.json'),
+    idleMs: 1000,
+    absoluteMs: 40,
+    onExpire(id) { absoluteExpired.push(id) }
+  })
+  absoluteStore.create(absoluteId)
+  await delay(100)
+  assert.deepEqual(absoluteExpired, [absoluteId], 'absolute expiry must notify the stream closer')
+  assert.equal(absoluteStore.verify(absoluteId), null)
+}
+
 function testSecurityLog(dir) {
   const file = path.join(dir, 'security.log')
   let now = 3_000_000_000
@@ -170,11 +202,12 @@ function testSecurityLog(dir) {
   ])
 }
 
-function main() {
+async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-security-'))
   try {
     testSessionLifecycle(dir)
     testPerIpLimiter(dir)
+    await testSessionExpiryCallbacks(dir)
     testSecurityLog(dir)
     console.log('security tests passed; sessions expire and revoke, limiter is per-IP and persistent')
   } finally {
@@ -182,9 +215,7 @@ function main() {
   }
 }
 
-try {
-  main()
-} catch (err) {
+main().catch((err) => {
   console.error(err)
   process.exit(1)
-}
+})

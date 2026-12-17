@@ -24,7 +24,7 @@ systemctl --user daemon-reload
 systemctl --user enable --now panel-agent panel-web
 ```
 
-The password command prompts without echo. Passwords must be at least 12 characters and are rejected if they appear in `scripts/common-passwords.txt` (case-insensitive). `PANEL_PASSWORD` is available for non-interactive setup, but the interactive prompt is recommended because environment variables can be visible to the same user.
+The password command prompts without echo. Passwords must be at least 12 characters and are rejected if they appear in `scripts/common-passwords.txt` (case-insensitive). That list includes the SecLists 10k-most-common passwords (MIT; see `scripts/common-passwords.LICENSE`). `PANEL_PASSWORD` is available for non-interactive setup, but the interactive prompt is recommended because environment variables can be visible to the same user.
 
 Open the panel only through an SSH local forward:
 
