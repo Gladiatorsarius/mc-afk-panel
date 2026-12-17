@@ -54,13 +54,14 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, emit }) {
+  constructor({ state, saveNow, save, changed, log, emit, probes }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
     this.changed = changed
     this.log = log
     this.emit = emit
+    this.probes = probes || null
     this.runtimes = new Map()
     this.shuttingDown = false
   }
@@ -151,6 +152,11 @@ class BotManager {
 
   start(bot, index = 0) {
     const rt = this.runtime(bot)
+    if (this.probes && this.probes.hasConflict(bot.accountId, this.server(bot))) {
+      const error = new Error('version check is running for this account and server')
+      error.status = 409
+      throw error
+    }
     bot.desiredState = 'running'
     this.saveNow()
     if (rt.bot || rt.status === 'connecting' || rt.status === 'online') {
@@ -212,6 +218,9 @@ class BotManager {
     const server = this.server(bot)
     if (!account || !server) return this.failed(bot, rt, new Error('account or server missing'), { cls: 'fatal' })
     if (account.needsLogin) return this.needsLogin(bot, rt, account, 'Microsoft sign-in required')
+    if (this.probes && this.probes.hasConflict(account.id, server)) {
+      return this.failed(bot, rt, new Error('version check is running for this account and server'), { cls: 'fatal' })
+    }
 
     const duplicate = this.state.bots.find((other) => other.id !== bot.id &&
       other.desiredState === 'running' && other.accountId === bot.accountId)
@@ -230,18 +239,26 @@ class BotManager {
     this.saveNow()
     this.changed()
 
+    const pinned = bot.settings.version == null ? null : bot.settings.version
     let version
-    try {
-      const resolved = await versions.ensureServerVersion(server)
-      version = resolved.version
-      if (!version) throw new Error('no resolved server version')
-    } catch (err) {
-      if (/version|protocol|older than|no supported release/i.test(err.message)) server.lastPing = 0
-      return this.failed(bot, rt, err, classifyFailure({ message: err.message }))
+    if (pinned !== null) {
+      if (!versions.isAcceptedVersion(server, pinned)) {
+        return this.failed(bot, rt, new Error(`selected version ${pinned} is no longer accepted; choose Auto or re-run the server version check`), { cls: 'fatal' })
+      }
+      version = versions.probeJoinVersion(pinned)
+    } else {
+      try {
+        const resolved = await versions.ensureServerVersion(server)
+        version = resolved.version
+        if (!version) throw new Error('no resolved server version')
+      } catch (err) {
+        if (/version|protocol|older than|no supported release/i.test(err.message)) server.lastPing = 0
+        return this.failed(bot, rt, err, classifyFailure({ message: err.message }))
+      }
     }
 
     if (this.shuttingDown || bot.desiredState !== 'running' || rt.status !== 'connecting') return
-    this.logBot(bot, `connecting to ${server.host}:${server.port} with version ${version}`)
+    this.logBot(bot, `connecting to ${server.host}:${server.port} with version ${version}${pinned ? ` (pin ${pinned})` : ' (auto)'}`)
     try {
       await auth.runExclusive(account.id, () => {
         if (this.shuttingDown || bot.desiredState !== 'running' || rt.status !== 'connecting') return
@@ -249,7 +266,7 @@ class BotManager {
       })
     } catch (err) {
       if (err.code === 'NEEDS_LOGIN' || rt.needsLogin) return this.needsLogin(bot, rt, account, 'Microsoft sign-in required')
-      if (/version|protocol/i.test(err.message)) server.lastPing = 0
+      if (!pinned && /version|protocol/i.test(err.message)) server.lastPing = 0
       const info = classifyFailure({ message: err.message, kickReason: rt.kickReason, spawned: rt.spawnedThisAttempt })
       return this.failed(bot, rt, err, info)
     }

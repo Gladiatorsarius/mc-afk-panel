@@ -159,6 +159,7 @@ function settingsBody(joinCommand, extra = {}) {
     antiIdle: true,
     detailedLogs: true,
     webhookUrl: '',
+    version: null,
     ...extra
   }
 }
@@ -170,7 +171,7 @@ async function testNewerStateWritesBlocked() {
   const control = path.join(dataDir, 'control')
   fs.mkdirSync(control)
   const future = {
-    version: 3,
+    version: 4,
     settings: { staggerMs: 4321, futureGlobal: { keep: true } },
     accounts: [],
     servers: [],
@@ -351,6 +352,32 @@ async function testPanel() {
     const profile = accountState(await state(port, cookieA), 'account-profile')
     assert.equal(profile.label, 'Custom profile label', 'sign-in overwrote a custom label')
 
+    fs.writeFileSync(path.join(control, 'probe-hold'), '')
+    let probe = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
+    assert.equal(probe.status, 202, probe.text)
+    await waitFor(async () => {
+      const data = await state(port, cookieA)
+      return data.servers[0].probeActive && data.servers[0].versionCheck.lastRun.status === 'running'
+    }, 'version probe did not start')
+    probe = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
+    assert.equal(probe.status, 409, probe.text)
+    const activeEdit = await request({ port, path: '/api/servers/server', method: 'PATCH', cookie: cookieA, body: { name: 'Must not apply' } })
+    assert.equal(activeEdit.status, 409, activeEdit.text)
+    fs.rmSync(path.join(control, 'probe-hold'))
+    await waitFor(async () => (await state(port, cookieA)).servers[0].versionCheck.lastRun.status === 'complete', 'version probe did not complete')
+    const probedState = await state(port, cookieA)
+    assert.ok(probedState.servers[0].versionCheck.acceptedVersions.includes('1.20'))
+    assert.ok(probedState.servers[0].versionCheck.checkedAt > 0)
+    const invalidPin = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/invalid-pin', { version: '1.19.4' }) })
+    assert.equal(invalidPin.status, 400, invalidPin.text)
+    const rerun = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
+    assert.equal(rerun.status, 202, rerun.text)
+    await waitFor(async () => {
+      const data = await state(port, cookieA)
+      const run = data.servers[0].versionCheck.lastRun
+      return run.id !== probedState.servers[0].versionCheck.lastRun.id && run.status === 'complete'
+    }, 'version probe rerun did not complete')
+
     const beforeFailure = fs.readFileSync(stateFile, 'utf8')
     fs.writeFileSync(path.join(control, 'fail-write'), '')
     let res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/write-failed') })
@@ -370,10 +397,11 @@ async function testPanel() {
     assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].joinCommand, '/join')
     fs.rmSync(path.join(control, 'fail-rename'))
 
-    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/saved') })
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/saved', { version: '1.20' }) })
     assert.equal(res.status, 200, res.text)
     current = await state(port, cookieA)
     assert.equal(botState(current).joinCommand, '/saved')
+    assert.equal(botState(current).settings.version, '1.20')
     assert.deepEqual(botState(current).settings.futureFlag, { keep: true })
     const savedDisk = JSON.parse(fs.readFileSync(stateFile, 'utf8'))
     assert.deepEqual(savedDisk.settings.futureGlobal, { keep: true })
@@ -394,7 +422,19 @@ async function testPanel() {
     assert.equal(stop.status, 200, stop.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
 
-    console.log('panel integration tests passed; sessions isolated, codes expire, writes fail atomically, housekeeping is non-fatal')
+    const movedServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
+    try {
+      const moved = await request({ port, path: '/api/servers/server', method: 'PATCH', cookie: cookieA, body: { port: movedServer.port } })
+      assert.equal(moved.status, 200, moved.text)
+      current = await state(port, cookieA)
+      assert.deepEqual(current.servers[0].versionCheck.acceptedVersions, [])
+      assert.equal(current.servers[0].versionCheck.checkedAt, null)
+      assert.equal(current.servers[0].versionCheck.lastRun, null)
+    } finally {
+      await movedServer.close()
+    }
+
+    console.log('panel integration tests passed; sessions, probes, settings and persistence are isolated and atomic')
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

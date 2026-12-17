@@ -39,11 +39,11 @@ Agent-owned `data/state.json` (0600), atomic save plus `state.json.bak`.
 | Entity | Fields | Rule |
 |---|---|---|
 | Account | id, label, Microsoft name, `hasCache`, `needsLogin`, lastError | 1 account → many bots |
-| Server | id, name, host, port, protocol, resolved version, lastPing | 1 server → many bots |
-| Bot | id, name, accountId, serverId, `desiredState`, on-join command, per-bot settings | exactly 1 account + 1 server |
+| Server | id, name, host, port, protocol, resolved version, lastPing, accepted-version probe snapshot and last run | 1 server → many bots |
+| Bot | id, name, accountId, serverId, `desiredState`, on-join command, per-bot settings including optional version pin | exactly 1 account + 1 server |
 | Settings | startup stagger | internal and global; behavior settings live on each bot |
 
-Version 1 state is migrated on startup: legacy global behavior settings are copied independently to every bot before the old keys are removed. The existing atomic save preserves the pre-migration file as the backup.
+Version 1 state is migrated on startup: legacy global behavior settings are copied independently to every bot before the old keys are removed. Version 3 adds `settings.version: null` (Auto) to each bot and an empty version-check snapshot to each server. The existing atomic save preserves the pre-migration file as the backup.
 
 - Duplicate **account + host:port** is refused before connecting (compare host:port, not server id).
 - Deleting an account/server with bots attached is blocked.
@@ -67,6 +67,10 @@ Version 1 state is migrated on startup: legacy global behavior settings are copi
 - **Always pass a concrete `version` string.** Never `false` or `undefined`: Mineflayer auto-pings and then fails on an unknown protocol.
 - Re-resolve after a version error, or when the stored ping is older than 10 minutes. Automatic retries reuse the stored value to avoid ping storms.
 - Log the resolved version on every connect.
+- **Auto retains the resolver above.** An explicit bot pin must belong to its server's accepted-version snapshot and the currently supported candidate set; it bypasses the resolver and is reused on reconnect. Invalid stale pins fail visibly rather than falling back to Auto.
+- **On-demand real-join probe:** per server and a selected signed-in account, enumerate every stable `minecraft-data` release from 1.20 onward whose data loads and which passes Mineflayer's registry/range rules (including same-protocol latest patches). Do not use `testedVersions` as the supported set and do not collapse protocol aliases.
+- Attempt versions sequentially with bounded connect/cleanup timeouts. Preserve every stable alias in results, but when an alias falls back to the wrong major-version dataset, join with an installed representative that has the alias's advertised protocol (for example, `1.21.2` via `1.21.3`). Only `spawn` counts as accepted. End each client before the next attempt; probes never run bot join commands, webhooks, anti-idle, desired state, or reconnects.
+- Only a complete, conclusive sweep replaces accepted versions, candidate snapshot, and completion timestamp. Partial/offline/interrupted results remain available as run diagnostics without overwriting the last complete snapshot. Probes never run during joins or automatically after restart.
 
 ## 5. Reconnect policy
 
@@ -138,7 +142,8 @@ Host: 4 vCPU, 7.7 GB total, ~5.5 GB free with the Minecraft server stopped, ~1.3
   package.json          lockfile committed; install with npm ci --omit=dev
   agent/index.js        socket server, watchdog, state, accounts, bots
   agent/auth.js         authOptions factory, Authflow sign-in, per-account queue
-  agent/versions.js     ping, protocol lookup, clamp
+  agent/versions.js     ping, protocol lookup, clamp, stable probe candidates
+  agent/version-probe.js on-demand sequential real-join version checks
   agent/bots.js         one-bot state machine, reconnect, on-join
   agent/bot-settings.js per-bot defaults and legacy state migration
   web/index.js          Express, session, proxy, headers
