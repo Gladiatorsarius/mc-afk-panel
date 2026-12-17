@@ -5,8 +5,8 @@
   const { byId, makeEl, clone } = A
   const NODE_WIDTH = 216
   const CUSTOM_KINDS = [
-    ['constant', 'Constant'], ['bot', 'Read bot values'], ['add', 'Add (+)'], ['subtract', 'Subtract (−)'],
-    ['compare', 'Compare'], ['concat', 'Concat text'], ['input', 'Input'], ['output', 'Output']
+    ['constant', 'Constant'], ['add', 'Add (+)'], ['subtract', 'Subtract (−)'], ['compare', 'Compare'],
+    ['concat', 'Concat text'], ['bot', 'Read bot values'], ['input', 'Input'], ['output', 'Output']
   ]
   let drag = null
   let wire = null
@@ -19,7 +19,22 @@
   function portPosition(node, handle, direction) {
     const ports = A.customPorts(A.customEditor, node)[direction === 'out' ? 'outputs' : 'inputs']
     const index = Math.max(0, ports.findIndex((item) => item.handle === handle))
-    return { x: node.x + (direction === 'out' ? NODE_WIDTH : 0), y: node.y + 57 + index * 22 }
+    return { x: node.x + (direction === 'out' ? NODE_WIDTH : 0), y: node.y + 76 + index * 22 }
+  }
+
+  function customSubtitle(node, ports) {
+    if (node.kind === 'input') return `${ports.outputs.length} typed inputs`
+    if (node.kind === 'output') return `${ports.inputs.length} typed returns`
+    if (node.kind === 'constant') return `${node.config.valueType} · ${String(node.config.value)}`
+    if (node.kind === 'compare') {
+      const op = (A.catalog.operators.find((item) => item.value === node.config.operator) || {}).label || node.config.operator
+      return `A ${op} B`
+    }
+    if (node.kind === 'add') return 'A + B'
+    if (node.kind === 'subtract') return 'A − B'
+    if (node.kind === 'concat') return 'A + B text'
+    if (node.kind === 'bot') return 'Read live bot values'
+    return ''
   }
 
   function path(from, to) {
@@ -39,7 +54,7 @@
     const maxX = Math.max(...A.customEditor.graph.nodes.map((node) => node.x + NODE_WIDTH + 50), 500)
     const maxY = Math.max(...A.customEditor.graph.nodes.map((node) => node.y + 260), 500)
     const scale = Math.max(0.35, Math.min(1, (rect.width - 30) / maxX, (rect.height - 30) / maxY))
-    A.customView = { x: 15, y: 15, scale }
+    A.customView = { x: 15, y: 64, scale }
     A.applyCustomView()
   }
 
@@ -49,15 +64,19 @@
     const svg = byId('custom-edges')
     nodesHost.replaceChildren()
     svg.replaceChildren()
+    A.addEdgeDefs(svg)
     const nodeMap = new Map(definition.graph.nodes.map((node) => [node.id, node]))
     for (const edge of definition.graph.edges) {
       const from = nodeMap.get(edge.from)
       const to = nodeMap.get(edge.to)
       if (!from || !to) continue
-      const d = path(portPosition(from, edge.fromPort, 'out'), portPosition(to, edge.toPort, 'in'))
+      const fromPoint = portPosition(from, edge.fromPort, 'out')
+      const toPoint = portPosition(to, edge.toPort, 'in')
+      const d = path(fromPoint, toPoint)
+      const type = edge.dataType || 'any'
       const visible = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       visible.setAttribute('d', d)
-      visible.setAttribute('class', 'automation-edge data')
+      visible.setAttribute('class', `automation-edge data type-${type}`)
       const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       hit.setAttribute('d', d)
       hit.setAttribute('class', 'automation-edge-hit')
@@ -67,38 +86,80 @@
         A.markCustomDirty(); A.renderCustomEditor()
       })
       svg.append(visible, hit)
+      if (type) {
+        const tag = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+        tag.setAttribute('class', `edge-tag type-${type}`)
+        const midX = (fromPoint.x + toPoint.x) / 2
+        const midY = (fromPoint.y + toPoint.y) / 2
+        const width = Math.max(34, type.length * 7 + 14)
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+        rect.setAttribute('x', midX - width / 2)
+        rect.setAttribute('y', midY - 9)
+        rect.setAttribute('width', String(width))
+        rect.setAttribute('height', '18')
+        rect.setAttribute('rx', '5')
+        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+        text.setAttribute('x', midX)
+        text.setAttribute('y', midY + 4)
+        text.setAttribute('text-anchor', 'middle')
+        text.textContent = type
+        tag.append(rect, text)
+        svg.append(tag)
+      }
     }
     if (wire) {
       const temp = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       temp.setAttribute('d', path(wire.from, wire.to))
-      temp.setAttribute('class', 'automation-edge data selected')
+      temp.setAttribute('class', `automation-edge data type-${wire.type || 'any'} selected`)
       svg.append(temp)
     }
     for (const node of definition.graph.nodes) {
       const ports = A.customPorts(definition, node)
-      const card = makeEl('div', { class: `automation-node custom ${A.selectedCustomNodeId === node.id ? 'selected' : ''}`, 'data-custom-node-id': node.id })
+      const visual = A.customVisual(node.kind)
+      const rows = Math.max(ports.inputs.length, ports.outputs.length, 1)
+      const height = 74 + rows * 22
+      const card = makeEl('div', { class: `automation-node node custom ${A.selectedCustomNodeId === node.id ? ' selected' : ''}`, 'data-custom-node-id': node.id })
       card.style.left = `${node.x}px`
       card.style.top = `${node.y}px`
-      card.append(makeEl('div', { class: 'automation-node-head' }, [makeEl('strong', { text: customTitle(node) }), makeEl('span', { class: 'automation-node-kind', text: node.kind })]))
-      const rows = Math.max(ports.inputs.length, ports.outputs.length, 1)
-      const portHost = makeEl('div', { class: 'custom-port-list' })
+      card.style.width = `${NODE_WIDTH}px`
+      card.style.height = `${height}px`
+      const head = makeEl('div', { class: 'node-head automation-node-head' })
+      head.append(A.iconSpan(visual.icon, `node-icon tone-${visual.tone}`))
+      const headText = makeEl('div', { class: 'node-headtext' })
+      headText.append(makeEl('span', { class: 'node-kind', text: visual.kind }), makeEl('strong', { class: 'node-title', text: customTitle(node) }))
+      head.append(headText)
+      const sub = makeEl('div', { class: 'node-sub automation-node-subtitle', text: customSubtitle(node, ports) })
+      sub.title = sub.textContent
+      const portHost = makeEl('div', { class: 'node-ports custom-port-list' })
       for (let index = 0; index < rows; index += 1) {
-        const line = makeEl('div', { class: 'custom-port-line' })
+        const line = makeEl('div', { class: 'port-row custom-port-line' })
         const input = ports.inputs[index]
         const output = ports.outputs[index]
         if (input) {
-          const dot = makeEl('span', { class: `custom-port-dot type-${input.type}`, 'data-direction': 'in', 'data-node': node.id, 'data-handle': input.handle, 'data-type': input.type, title: `${input.name} · ${input.type}` })
-          line.append(dot, makeEl('span', { text: `${input.name} · ${input.type}` }))
+          const label = makeEl('span', { class: 'port-label in data-label', text: input.name })
+          label.title = `${input.name} · ${input.type}`
+          line.append(label)
         }
         if (output) {
-          const right = makeEl('span', { class: 'custom-port-line output' })
-          const dot = makeEl('span', { class: `custom-port-dot type-${output.type}`, 'data-direction': 'out', 'data-node': node.id, 'data-handle': output.handle, 'data-type': output.type, title: `${output.name} · ${output.type}` })
-          right.append(makeEl('span', { text: `${output.name} · ${output.type}` }), dot)
-          line.append(right)
+          const label = makeEl('span', { class: 'port-label out data-label', text: output.name })
+          label.title = `${output.name} · ${output.type}`
+          line.append(label)
         }
         portHost.append(line)
       }
-      card.append(portHost)
+      card.append(head, sub, portHost)
+      ports.inputs.forEach((port, index) => {
+        const dot = makeEl('span', { class: `custom-port-dot port data type-${port.type}`, 'data-direction': 'in', 'data-node': node.id, 'data-handle': port.handle, 'data-type': port.type, title: `${port.name} · ${port.type}` })
+        dot.style.top = `${76 + index * 22 - 7}px`
+        dot.style.left = '-7px'
+        card.append(dot)
+      })
+      ports.outputs.forEach((port, index) => {
+        const dot = makeEl('span', { class: `custom-port-dot port data type-${port.type}`, 'data-direction': 'out', 'data-node': node.id, 'data-handle': port.handle, 'data-type': port.type, title: `${port.name} · ${port.type}` })
+        dot.style.top = `${76 + index * 22 - 7}px`
+        dot.style.right = '-7px'
+        card.append(dot)
+      })
       card.addEventListener('click', () => {
         if (drag && drag.moved) return
         A.selectedCustomNodeId = node.id
@@ -111,30 +172,75 @@
       })
       nodesHost.append(card)
     }
+    const stats = byId('custom-canvas-stats')
+    if (stats) stats.textContent = `${definition.graph.nodes.length} nodes · 0 execution · ${definition.graph.edges.length} data wires`
     A.applyCustomView()
   }
 
   function customInspector() {
     const host = byId('custom-inspector')
-    host.replaceChildren()
     const node = A.customEditor.graph.nodes.find((item) => item.id === A.selectedCustomNodeId)
     if (!node) {
-      host.append(makeEl('p', { class: 'muted', text: 'Select a block to edit it. Input and Output are defined in Settings.' }))
+      host.replaceChildren(makeEl('div', { class: 'inspector-empty' }, [
+        A.iconSpan('inspect', 'empty-icon'),
+        makeEl('h2', { text: 'Nothing selected' }),
+        makeEl('p', { text: 'Select a block to edit it. Input and Output are defined in Settings.' })
+      ]))
       return
     }
+    const ports = A.customPorts(A.customEditor, node)
+    const visual = A.customVisual(node.kind)
+    const footer = []
+    if (['input', 'output'].includes(node.kind)) {
+      const edit = makeEl('button', { class: 'ghost', type: 'button', text: `Edit ${customTitle(node)} settings` })
+      edit.addEventListener('click', () => A.openCustomSettings(A.selectedCustomId))
+      footer.push(edit)
+    } else {
+      const remove = makeEl('button', { class: 'danger', type: 'button', text: 'Remove block' })
+      remove.addEventListener('click', () => {
+        A.customEditor.graph.nodes = A.customEditor.graph.nodes.filter((item) => item.id !== node.id)
+        A.customEditor.graph.edges = A.customEditor.graph.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id)
+        A.selectedCustomNodeId = null
+        A.markCustomDirty(); A.renderCustomEditor()
+      })
+      footer.push(remove)
+    }
+    const body = A.inspectorShell(host, {
+      kicker: visual.kind,
+      visual,
+      title: customTitle(node),
+      subtitle: customSubtitle(node, ports),
+      footer
+    })
     const section = makeEl('div', { class: 'inspector-section' })
-    section.append(makeEl('div', { class: 'inspector-title', text: customTitle(node) }))
+    const field = (labelText, control) => makeEl('div', { class: 'config-field' }, [makeEl('label', { text: labelText }), control])
+    const portList = (list, direction) => {
+      const wrap = makeEl('div', { class: 'conn-list' })
+      for (const port of list) {
+        const row = makeEl('div', { class: 'conn-line' })
+        row.append(
+          makeEl('span', { class: `conn-dot ${port.type}` }),
+          makeEl('span', { class: 'conn-name', text: port.name }),
+          makeEl('span', { class: `type-chip ${port.type}`, text: port.type })
+        )
+        wrap.append(row)
+      }
+      return wrap
+    }
     if (node.kind === 'input') {
-      section.append(makeEl('p', { class: 'inspector-note', text: `Accepted triggers: ${A.customEditor.acceptedTriggers.length ? A.customEditor.acceptedTriggers.map((type) => A.triggerSpec(type).label).join(', ') : 'Any trigger'}` }))
-      const edit = makeEl('button', { class: 'ghost', type: 'button', text: 'Edit Input settings' })
-      edit.addEventListener('click', () => A.openCustomSettings(A.selectedCustomId))
-      section.append(edit)
+      section.append(
+        makeEl('div', { class: 'inspector-title', text: 'Input block' }),
+        makeEl('p', { class: 'inspector-note', text: `Accepted triggers: ${A.customEditor.acceptedTriggers.length ? A.customEditor.acceptedTriggers.map((type) => A.triggerSpec(type).label).join(', ') : 'Any trigger'}` }),
+        portList(ports.outputs, 'out')
+      )
     } else if (node.kind === 'output') {
-      section.append(makeEl('p', { class: 'inspector-note', text: 'Wire graph values into the typed returns. Test results are evaluated by the agent from this graph.' }))
-      const edit = makeEl('button', { class: 'ghost', type: 'button', text: 'Edit Output settings' })
-      edit.addEventListener('click', () => A.openCustomSettings(A.selectedCustomId))
-      section.append(edit)
+      section.append(
+        makeEl('div', { class: 'inspector-title', text: 'Output block' }),
+        makeEl('p', { class: 'inspector-note', text: 'Wire graph values into the typed returns. Test results are evaluated by the agent from this graph.' }),
+        portList(ports.inputs, 'in')
+      )
     } else if (node.kind === 'constant') {
+      section.append(makeEl('div', { class: 'inspector-title', text: 'Constant' }))
       const type = makeEl('select', { 'aria-label': 'Constant type' })
       for (const value of ['string', 'number', 'boolean']) type.append(makeEl('option', { value, text: value }))
       type.value = node.config.valueType
@@ -143,39 +249,31 @@
         node.config.value = type.value === 'number' ? 0 : type.value === 'boolean' ? false : ''
         A.markCustomDirty(); A.renderCustomEditor()
       })
-      section.append(makeEl('label', { text: 'Value type' }), type)
+      section.append(field('Value type', type))
       if (node.config.valueType === 'boolean') {
         const bool = makeEl('select', { 'aria-label': 'Constant value' })
         bool.append(makeEl('option', { value: 'true', text: 'true' }), makeEl('option', { value: 'false', text: 'false' }))
         bool.value = String(node.config.value)
         bool.addEventListener('change', () => { node.config.value = bool.value === 'true'; A.markCustomDirty() })
-        section.append(makeEl('label', { text: 'Value' }), bool)
+        section.append(field('Value', bool))
       } else {
         const value = makeEl('input', { type: node.config.valueType === 'number' ? 'number' : 'text', 'aria-label': 'Constant value' })
         value.value = node.config.value
         value.addEventListener('input', () => { node.config.value = node.config.valueType === 'number' ? Number(value.value) : value.value; A.markCustomDirty() })
-        section.append(makeEl('label', { text: 'Value' }), value)
+        section.append(field('Value', value))
       }
     } else if (node.kind === 'compare') {
+      section.append(makeEl('div', { class: 'inspector-title', text: 'Comparison' }))
       const operator = makeEl('select', { 'aria-label': 'Custom comparison operator' })
       for (const item of A.catalog.operators) operator.append(makeEl('option', { value: item.value, text: item.label }))
       operator.value = node.config.operator
       operator.addEventListener('change', () => { node.config.operator = operator.value; A.markCustomDirty() })
-      section.append(makeEl('label', { text: 'Comparison' }), operator, makeEl('p', { class: 'inspector-note', text: 'Wire A and B. The result is one Boolean value.' }))
+      section.append(field('Comparison', operator), makeEl('p', { class: 'inspector-note', text: 'Wire A and B. The result is one Boolean value.' }))
     } else {
+      section.append(makeEl('div', { class: 'inspector-title', text: 'Inner graph block' }))
       section.append(makeEl('p', { class: 'inspector-note', text: node.kind === 'bot' ? 'Reads live Mineflayer values when the selected bot is online.' : 'Connect typed inputs and wire the result to another block.' }))
     }
-    if (!['input', 'output'].includes(node.kind)) {
-      const remove = makeEl('button', { class: 'danger', type: 'button', text: 'Remove block' })
-      remove.addEventListener('click', () => {
-        A.customEditor.graph.nodes = A.customEditor.graph.nodes.filter((item) => item.id !== node.id)
-        A.customEditor.graph.edges = A.customEditor.graph.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id)
-        A.selectedCustomNodeId = null
-        A.markCustomDirty(); A.renderCustomEditor()
-      })
-      section.append(remove)
-    }
-    host.append(section)
+    body.append(section)
   }
 
   A.renderCustomEditor = () => {
@@ -185,15 +283,21 @@
     byId('custom-node-delete').hidden = !A.selectedCustomId
     byId('custom-node-dirty').textContent = A.customDirty ? 'Unsaved changes' : A.selectedCustomId ? 'Saved' : 'New custom node'
     const triggerLabels = A.customEditor.acceptedTriggers.length ? A.customEditor.acceptedTriggers.map((type) => A.triggerSpec(type).label).join(', ') : 'Any trigger'
-    byId('custom-node-meta').textContent = `${triggerLabels} · ${A.customEditor.params.length} parameters · ${A.customEditor.returns.length} returns`
+    byId('custom-node-meta').textContent = `${triggerLabels} · ${A.customEditor.params.length} param${A.customEditor.params.length === 1 ? '' : 's'} · ${A.customEditor.returns.length} return${A.customEditor.returns.length === 1 ? '' : 's'}`
     const palette = byId('custom-block-palette')
-    palette.replaceChildren(makeEl('span', { text: 'Snap a block' }))
+    palette.replaceChildren(makeEl('span', { class: 'custom-palette-label', text: 'Snap a block' }))
+    const tiles = makeEl('div', { class: 'custom-palette-tiles' })
     for (const [kind, label] of CUSTOM_KINDS) {
-      const button = makeEl('button', { class: 'ghost', type: 'button', text: label, 'data-custom-block': kind })
+      const visual = A.customVisual(kind)
+      const button = makeEl('button', { class: 'custom-block', type: 'button', 'data-custom-block': kind, title: label })
+      const icon = makeEl('span', { class: 'custom-block-icon' })
+      icon.innerHTML = A.iconSvg(visual.icon)
+      button.append(icon, makeEl('span', { text: label }))
       button.disabled = ['input', 'output'].includes(kind) && A.customEditor.graph.nodes.some((node) => node.kind === kind)
       button.addEventListener('click', () => A.addCustomBlock(kind))
-      palette.append(button)
+      tiles.append(button)
     }
+    palette.append(tiles)
     renderCustomGraph()
     customInspector()
   }
@@ -279,7 +383,7 @@
     const params = byId('custom-settings-params')
     params.replaceChildren()
     modal.draft.params.forEach((param, index) => {
-      const row = makeEl('div', { class: 'custom-setting-row' })
+      const row = makeEl('div', { class: 'custom-setting-row param' })
       const name = makeEl('input', { placeholder: 'message', 'aria-label': `Parameter ${index + 1} name` })
       name.value = param.name
       name.addEventListener('input', () => { param.name = name.value })
@@ -295,7 +399,7 @@
       checkbox.checked = param.required
       checkbox.addEventListener('change', () => { param.required = checkbox.checked })
       required.append(checkbox, makeEl('span', { text: 'Required' }))
-      const remove = makeEl('button', { class: 'danger small-button', type: 'button', text: 'Remove' })
+      const remove = makeEl('button', { class: 'icon-btn danger', type: 'button', text: '×', 'aria-label': `Remove parameter ${index + 1}` })
       remove.addEventListener('click', () => { modal.draft.params.splice(index, 1); renderSettingRows() })
       row.append(name, type, fallback, required, remove)
       params.append(row)
@@ -311,7 +415,7 @@
       for (const value of A.TYPE_NAMES) type.append(makeEl('option', { value, text: value }))
       type.value = result.type
       type.addEventListener('change', () => { result.type = type.value })
-      const remove = makeEl('button', { class: 'danger small-button', type: 'button', text: 'Remove' })
+      const remove = makeEl('button', { class: 'icon-btn danger', type: 'button', text: '×', 'aria-label': `Remove return ${index + 1}` })
       remove.addEventListener('click', () => { modal.draft.returns.splice(index, 1); renderSettingRows() })
       row.append(name, type, remove)
       returns.append(row)
@@ -328,6 +432,8 @@
     byId('custom-settings-description').value = draft.description
     byId('custom-settings-error').textContent = ''
     const triggers = byId('custom-settings-triggers')
+    const triggerCount = byId('custom-settings-trigger-count')
+    const updateTriggerCount = () => { triggerCount.textContent = `${draft.acceptedTriggers.length} of ${A.catalog.triggers.length} selected` }
     triggers.replaceChildren()
     for (const spec of A.catalog.triggers) {
       const label = makeEl('label', { class: 'trigger-check' })
@@ -336,10 +442,12 @@
       check.addEventListener('change', () => {
         if (check.checked && !draft.acceptedTriggers.includes(spec.type)) draft.acceptedTriggers.push(spec.type)
         if (!check.checked) draft.acceptedTriggers = draft.acceptedTriggers.filter((type) => type !== spec.type)
+        updateTriggerCount()
       })
       label.append(check, makeEl('span', { text: spec.label }))
       triggers.append(label)
     }
+    updateTriggerCount()
     renderSettingRows()
     byId('custom-settings-modal').hidden = false
     byId('custom-settings-name').focus()
@@ -390,4 +498,9 @@
   })
   for (const id of ['custom-settings-close', 'custom-settings-cancel']) byId(id).addEventListener('click', closeCustomSettings)
   byId('custom-settings-modal').addEventListener('pointerdown', (event) => { if (event.target === byId('custom-settings-modal')) closeCustomSettings() })
+  byId('custom-settings-close').innerHTML = A.iconSvg('close')
+  byId('custom-zoom-out').innerHTML = A.iconSvg('minus')
+  byId('custom-zoom-in').innerHTML = A.iconSvg('plus')
+  byId('custom-fit').innerHTML = A.iconSvg('fit')
+  byId('custom-fit').setAttribute('aria-label', 'Fit workflow to view')
 })()

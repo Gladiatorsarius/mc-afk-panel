@@ -193,14 +193,19 @@
         </section>
 
         <section id="panel-automations" class="panel automation-panel" hidden>
-          <div class="automation-topbar">
-            <div class="automation-title">
-              <p class="eyebrow">Automations / Shared library</p>
-              <div class="title-line"><input id="automation-name" class="workflow-name" aria-label="Automation name" maxlength="80" value="Untitled automation"><span class="badge" id="automation-revision">New</span></div>
-              <p class="muted small" id="automation-meta">No automation selected</p>
+          <div class="automation-topbar workflow-bar">
+            <div class="automation-title workflow-left">
+              <div>
+                <p class="eyebrow">Automations / Shared library</p>
+                <div class="title-line workflow-titleline">
+                  <input id="automation-name" class="workflow-name" aria-label="Automation name" maxlength="80" value="Untitled automation">
+                  <span class="badge" id="automation-revision">New</span>
+                  <span class="workflow-meta muted small" id="automation-meta">No automation selected</span>
+                </div>
+              </div>
             </div>
-            <div class="automation-actions">
-              <span class="muted small" id="automation-dirty"></span>
+            <div class="automation-actions workflow-actions">
+              <span class="save-state" id="automation-dirty"></span>
               <button type="button" class="ghost" id="automation-test">Test run</button>
               <button type="button" class="ghost" id="automation-add-node">＋ Add node</button>
               <button type="button" id="automation-save">Save automation</button>
@@ -209,14 +214,28 @@
           </div>
           <p class="error" id="automation-error" role="alert"></p>
           <p class="muted" id="automation-status" role="status"></p>
-          <div class="automation-editor-layout">
+          <div class="automation-editor-layout studio">
             <div class="automation-canvas" id="automation-canvas" aria-label="Automation graph">
               <div class="automation-world" id="automation-world">
                 <svg id="automation-edges" aria-hidden="true"></svg>
                 <div id="automation-nodes"></div>
               </div>
-              <div class="canvas-hint">Tree-derived wiring · select a node to edit · + inserts into that branch</div>
-              <div class="canvas-controls"><button type="button" class="ghost" id="automation-zoom-out" aria-label="Zoom out">−</button><span id="automation-zoom-label">100%</span><button type="button" class="ghost" id="automation-zoom-in" aria-label="Zoom in">＋</button><button type="button" class="ghost" id="automation-fit">Fit</button></div>
+              <div class="canvas-hint" id="automation-canvas-hint">Drag canvas to pan · Scroll to zoom · select a node to edit · + inserts into that branch</div>
+              <div class="canvas-legend" aria-hidden="true">
+                <span class="legend-chip"><span class="legend-shape exec"></span><span class="legend-line"></span>Execution</span>
+                <span class="legend-chip"><span class="legend-shape data"></span><span class="legend-line data"></span>Typed data</span>
+                <span class="legend-chip"><span class="type-chip string">string</span></span>
+                <span class="legend-chip"><span class="type-chip number">number</span></span>
+                <span class="legend-chip"><span class="type-chip boolean">boolean</span></span>
+                <span class="legend-chip"><span class="type-chip any">any</span></span>
+              </div>
+              <div class="canvas-controls" role="group" aria-label="Canvas zoom controls">
+                <button type="button" class="ghost" id="automation-zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+                <span id="automation-zoom-label">100%</span>
+                <button type="button" class="ghost" id="automation-zoom-in" aria-label="Zoom in" title="Zoom in">＋</button>
+                <button type="button" class="ghost" id="automation-fit" title="Fit workflow to view">Fit</button>
+              </div>
+              <div class="canvas-stats" id="automation-canvas-stats"></div>
             </div>
             <aside class="automation-inspector" id="automation-inspector" aria-label="Selected node inspector"></aside>
           </div>
@@ -244,14 +263,19 @@
         </section>
 
         <section id="panel-custom" class="panel automation-panel" hidden>
-          <div class="automation-topbar">
-            <div class="automation-title">
-              <p class="eyebrow">Custom Nodes / Inner graph</p>
-              <div class="title-line"><input id="custom-node-name" class="workflow-name" aria-label="Custom node name" maxlength="80" value="Custom node"><span class="badge" id="custom-node-revision">New</span></div>
-              <p class="muted small" id="custom-node-meta">Typed Input → graph → typed Output</p>
+          <div class="automation-topbar workflow-bar">
+            <div class="automation-title workflow-left">
+              <div>
+                <p class="eyebrow">Custom Nodes / Inner graph</p>
+                <div class="title-line workflow-titleline">
+                  <input id="custom-node-name" class="workflow-name" aria-label="Custom node name" maxlength="80" value="Custom node">
+                  <span class="badge" id="custom-node-revision">New</span>
+                  <span class="workflow-meta muted small" id="custom-node-meta">Typed Input → graph → typed Output</span>
+                </div>
+              </div>
             </div>
-            <div class="automation-actions">
-              <span class="muted small" id="custom-node-dirty"></span>
+            <div class="automation-actions workflow-actions">
+              <span class="save-state" id="custom-node-dirty"></span>
               <button type="button" class="ghost" id="custom-node-settings">Settings</button>
               <button type="button" class="ghost" id="custom-node-add-block">＋ Add block</button>
               <button type="button" class="ghost" id="custom-node-test">Test custom node</button>
@@ -261,15 +285,29 @@
           </div>
           <p class="error" id="custom-node-error" role="alert"></p>
           <p class="muted" id="custom-node-status" role="status"></p>
-          <div class="custom-block-palette" id="custom-block-palette"></div>
-          <div class="automation-editor-layout">
+          <div class="custom-block-palette custom-palette" id="custom-block-palette"></div>
+          <div class="automation-editor-layout studio">
             <div class="automation-canvas" id="custom-canvas" aria-label="Custom node inner graph">
               <div class="automation-world" id="custom-world">
                 <svg id="custom-edges" aria-hidden="true"></svg>
                 <div id="custom-nodes"></div>
               </div>
-              <div class="canvas-hint">Drag blocks to move · drag typed output ports to typed inputs · double-click a wire to remove it</div>
-              <div class="canvas-controls"><button type="button" class="ghost" id="custom-zoom-out" aria-label="Zoom out">−</button><span id="custom-zoom-label">100%</span><button type="button" class="ghost" id="custom-zoom-in" aria-label="Zoom in">＋</button><button type="button" class="ghost" id="custom-fit">Fit</button></div>
+              <div class="canvas-hint" id="custom-canvas-hint">Wire typed values from Input through blocks into Output · drag ports to wire</div>
+              <div class="canvas-legend" aria-hidden="true">
+                <span class="legend-chip"><span class="legend-shape exec"></span><span class="legend-line"></span>Execution</span>
+                <span class="legend-chip"><span class="legend-shape data"></span><span class="legend-line data"></span>Typed data</span>
+                <span class="legend-chip"><span class="type-chip string">string</span></span>
+                <span class="legend-chip"><span class="type-chip number">number</span></span>
+                <span class="legend-chip"><span class="type-chip boolean">boolean</span></span>
+                <span class="legend-chip"><span class="type-chip any">any</span></span>
+              </div>
+              <div class="canvas-controls" role="group" aria-label="Canvas zoom controls">
+                <button type="button" class="ghost" id="custom-zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+                <span id="custom-zoom-label">100%</span>
+                <button type="button" class="ghost" id="custom-zoom-in" aria-label="Zoom in" title="Zoom in">＋</button>
+                <button type="button" class="ghost" id="custom-fit" title="Fit workflow to view">Fit</button>
+              </div>
+              <div class="canvas-stats" id="custom-canvas-stats"></div>
             </div>
             <aside class="automation-inspector" id="custom-inspector" aria-label="Selected custom block inspector"></aside>
           </div>
@@ -327,27 +365,54 @@
   </main>
 
   <div class="modal-backdrop" id="node-picker" hidden>
-    <div class="modal picker-modal" role="dialog" aria-modal="true" aria-labelledby="node-picker-title">
-      <div class="section-heading"><div><p class="eyebrow">Node library</p><h2 id="node-picker-title">Add a node</h2></div><button type="button" class="ghost" id="node-picker-close" aria-label="Close node picker">×</button></div>
-      <input id="node-picker-search" type="search" placeholder="Search nodes…" aria-label="Search nodes">
+    <div class="modal picker-modal picker" role="dialog" aria-modal="true" aria-labelledby="node-picker-title">
+      <div class="picker-head">
+        <div><p class="eyebrow">Node library</p><h2 id="node-picker-title">Add a node</h2><p class="sub">Real backend catalog with the approved player actions and custom nodes.</p></div>
+        <button type="button" class="ghost icon-btn" id="node-picker-close" aria-label="Close node picker">×</button>
+      </div>
+      <div class="picker-search">
+        <span id="node-picker-search-icon" aria-hidden="true"></span>
+        <input id="node-picker-search" type="search" placeholder="Search nodes, categories, or actions…" aria-label="Search nodes" autocomplete="off" spellcheck="false">
+        <kbd>Esc</kbd>
+      </div>
       <div id="node-picker-results" class="picker-results"></div>
+      <div class="picker-foot">
+        <span id="node-picker-hint">Choose a node to add it to the canvas</span>
+        <span class="keys"><kbd>↑</kbd><kbd>↓</kbd> navigate <kbd>↵</kbd> add</span>
+      </div>
     </div>
   </div>
 
   <div class="modal-backdrop" id="custom-settings-modal" hidden>
-    <div class="modal custom-settings-modal" role="dialog" aria-modal="true" aria-labelledby="custom-settings-title">
-      <div class="section-heading"><div><p class="eyebrow">Custom node settings</p><h2 id="custom-settings-title">Create custom node</h2><p class="muted small">Accepted triggers, typed parameters and typed returned values.</p></div><button type="button" class="ghost" id="custom-settings-close" aria-label="Close custom node settings">×</button></div>
-      <div class="custom-settings-scroll">
-        <div class="row"><div class="grow"><label for="custom-settings-name">Node name</label><input id="custom-settings-name" maxlength="80"></div><div class="grow"><label for="custom-settings-description">Description</label><input id="custom-settings-description" maxlength="140"></div></div>
-        <h3>Input block · accepted triggers</h3>
-        <div id="custom-settings-triggers" class="trigger-check-grid"></div>
-        <div class="section-heading"><h3>Named parameters</h3><button type="button" class="ghost" id="custom-settings-add-param">＋ Add parameter</button></div>
-        <div id="custom-settings-params"></div>
-        <div class="section-heading"><h3>Output block · returned values</h3><button type="button" class="ghost" id="custom-settings-add-return">＋ Add return</button></div>
-        <div id="custom-settings-returns"></div>
+    <div class="modal custom-settings-modal picker" role="dialog" aria-modal="true" aria-labelledby="custom-settings-title">
+      <div class="picker-head">
+        <div><p class="eyebrow">Custom node settings</p><h2 id="custom-settings-title">Create custom node</h2><p class="sub">Choose accepted triggers, then declare typed Input and Output blocks. Build the inner graph in the Custom Nodes workspace.</p></div>
+        <button type="button" class="ghost icon-btn" id="custom-settings-close" aria-label="Close custom node settings">×</button>
       </div>
-      <p class="error" id="custom-settings-error" role="alert"></p>
-      <div class="settings-footer"><span></span><div class="row"><button type="button" class="ghost" id="custom-settings-cancel">Cancel</button><button type="button" id="custom-settings-save">Create custom node</button></div></div>
+      <div class="custom-settings-scroll modal-body">
+        <div class="re-name-grid">
+          <div class="field"><label for="custom-settings-name">Node name</label><input id="custom-settings-name" maxlength="80"></div>
+          <div class="field"><label for="custom-settings-description">Description</label><input id="custom-settings-description" maxlength="140"></div>
+        </div>
+        <div class="re-block">
+          <div class="re-block-head"><span class="re-block-badge">Input</span><div><h3>Input block</h3><p>Accepted triggers control which trigger nodes may feed this custom node. Named parameters become typed data inputs on the Input block.</p></div></div>
+          <div class="re-subhead"><span>Accepted triggers</span><span id="custom-settings-trigger-count"></span></div>
+          <div id="custom-settings-triggers" class="trigger-check-grid" aria-label="Accepted triggers"></div>
+          <div class="re-subhead"><span>Named parameters</span><button type="button" class="ghost small-button" id="custom-settings-add-param">＋ Add parameter</button></div>
+          <div class="re-row-head param"><span>Name</span><span>Type</span><span>Fallback</span><span>Required</span><span></span></div>
+          <div id="custom-settings-params"></div>
+        </div>
+        <div class="re-block">
+          <div class="re-block-head"><span class="re-block-badge out">Output</span><div><h3>Output block</h3><p>Returned values become typed inputs on the Output block. Wire graph values into them so tests return real results, not placeholders.</p></div></div>
+          <div class="re-subhead"><span>Returned values</span><button type="button" class="ghost small-button" id="custom-settings-add-return">＋ Add return</button></div>
+          <div class="re-row-head ret"><span>Name</span><span>Type</span><span></span></div>
+          <div id="custom-settings-returns"></div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="error modal-error" id="custom-settings-error" role="alert"></span>
+        <div class="actions"><button type="button" class="ghost" id="custom-settings-cancel">Cancel</button><button type="button" id="custom-settings-save">Create custom node</button></div>
+      </div>
     </div>
   </div>
 

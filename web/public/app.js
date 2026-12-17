@@ -82,6 +82,7 @@ function updateBadge(node, status) {
 
 function showPanel(name) {
   activePanel = name
+  document.body.dataset.panel = name
   for (const button of document.querySelectorAll('[data-panel]')) {
     const active = button.dataset.panel === name
     button.classList.toggle('active', active)

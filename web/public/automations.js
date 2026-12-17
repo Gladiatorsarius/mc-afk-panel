@@ -6,6 +6,7 @@
   let latestState = null
   let runRefreshTimer = null
   let pickerTarget = null
+  let pickerActiveKey = null
   let catalogReady = null
 
   function confirmDiscard(dirty) {
@@ -145,8 +146,8 @@
       A.selectedAutomationId = data.automation.id
       A.editor = clone(data.automation)
       A.editorDirty = false
-      A.status('Automation saved. New runs use this revision; existing runs keep their snapshot.')
       await refresh()
+      A.status('Automation saved. New runs use this revision; existing runs keep their snapshot.')
     } catch (err) { A.error(err.message) }
   })
   byId('automation-delete').addEventListener('click', async () => {
@@ -174,8 +175,8 @@
       A.selectedCustomId = data.customNode.id
       A.customEditor = clone(data.customNode)
       A.customDirty = false
-      A.customStatus('Custom node saved with its inner graph and typed interface.')
       await refresh()
+      A.customStatus('Custom node saved with its inner graph and typed interface.')
     } catch (err) { A.customError(err.message) }
   })
   byId('custom-node-delete').addEventListener('click', async () => {
@@ -195,49 +196,101 @@
     const term = query.trim().toLowerCase()
     const entries = []
     const matches = (text) => !term || text.toLowerCase().includes(term)
+    const add = (group, order, key, label, description, icon, tone, badge) => {
+      if (matches(`${label} ${description} ${key} ${group}`)) entries.push({ group, order, key, label, description, icon, tone, badge })
+    }
     if (pickerTarget && pickerTarget.customGraph) {
       for (const [kind, label] of [['input', 'Input'], ['output', 'Output'], ['constant', 'Constant'], ['bot', 'Read bot values'], ['add', 'Add (+)'], ['subtract', 'Subtract (−)'], ['compare', 'Compare'], ['concat', 'Concat text']]) {
-        if (matches(`${label} ${kind}`)) entries.push({ group: 'Custom graph blocks', key: kind, label, description: 'Typed inner-graph block' })
+        const visual = A.customVisual(kind)
+        add('Custom graph blocks', 0, kind, label, 'Typed inner-graph block', visual.icon, visual.tone, visual.kind)
       }
-      return entries
+      return entries.sort((a, b) => a.order - b.order)
     }
-    for (const spec of A.catalog.triggers) if (matches(`${spec.label} ${spec.type} trigger`)) entries.push({ group: 'Triggers', key: `trigger:${spec.type}`, label: spec.label, description: 'Replace the automation trigger' })
-    for (const spec of A.catalog.controls) if (matches(`${spec.label} ${spec.kind} condition loop`)) entries.push({ group: 'Conditions and loops', key: spec.kind, label: spec.label, description: spec.coverage })
+    const triggerGroups = ['Manual run', 'Bot lifecycle', 'Chat / DM', 'Time', 'Health', 'Inventory', 'Nearby events']
+    for (const spec of A.catalog.triggers) {
+      const group = A.triggerGroup(spec.type)
+      const visual = A.triggerVisual(spec.type)
+      const fields = (spec.fields || []).slice(0, 3).map((field) => field.label).join(', ')
+      add(`Triggers · ${group}`, triggerGroups.indexOf(group), `trigger:${spec.type}`, spec.label, `${spec.coverage || 'Core'} trigger${fields ? ' · ' + fields : ''}`, visual.icon, visual.tone, spec.coverage || 'Core')
+    }
+    for (const spec of A.catalog.controls) {
+      const visual = A.controlVisual(spec.kind)
+      const group = spec.kind === 'if' ? 'Logic · Branching' : 'Logic · Loops'
+      const description = spec.kind === 'if' ? 'Branch flow with Then/Else outputs and one Boolean condition.' : 'Bounded loop · minimum 250 ms between iterations.'
+      add(group, spec.kind === 'if' ? 10 : 12, spec.kind, spec.label, description, visual.icon, visual.tone, spec.coverage || 'Panel')
+    }
+    const actionGroups = ['Mouse', 'Movement', 'Inventory']
     for (const type of A.catalog.playerActionTypes) {
       const spec = A.actionSpec(type)
-      if (matches(`${spec.label} ${spec.type} ${spec.group} player action`)) entries.push({ group: `Actions · ${spec.group}`, key: `action:${spec.type}`, label: spec.label, description: spec.type })
+      const info = A.playerActionInfo(type)
+      add(`Actions · ${spec.group || 'Player'}`, 20 + Math.max(0, actionGroups.indexOf(spec.group || 'Mouse')), `action:${spec.type}`, spec.label, info.description || spec.label, info.icon, info.tone, spec.coverage || 'Core')
     }
     for (const type of A.catalog.logicActionTypes) {
       const spec = A.actionSpec(type)
-      if (matches(`${spec.label} ${spec.type} logic variable run control`)) entries.push({ group: 'Logic · Variables & run control', key: `action:${spec.type}`, label: spec.label, description: spec.type })
+      const visual = A.actionVisual(type)
+      const fields = (spec.fields || []).map((field) => field.label).join(', ') || 'run control'
+      add('Logic · Variables & run control', 11, `action:${spec.type}`, spec.label, `Panel action · ${fields}`, visual.icon, visual.tone, spec.coverage || 'Panel')
     }
     for (const definition of A.customLibrary) {
       const accepted = !definition.acceptedTriggers.length || definition.acceptedTriggers.includes(A.editor.trigger.type)
-      if (accepted && matches(`${definition.name} ${definition.description} custom node`)) entries.push({ group: 'Custom Nodes', key: `custom:${definition.id}`, label: definition.name, description: definition.description || 'Custom inner graph' })
+      if (accepted) add('Custom Nodes', 30, `custom:${definition.id}`, definition.name, definition.description || 'Custom inner graph', 'puzzle', 'violet', 'Custom')
     }
-    return entries
+    return entries.sort((a, b) => a.order - b.order)
+  }
+
+  function pickerButton(key) {
+    return byId('node-picker-results').querySelector(`[data-picker-key="${CSS.escape(key)}"]`)
   }
 
   function renderPicker() {
     const host = byId('node-picker-results')
     host.replaceChildren()
     const entries = pickerEntries(byId('node-picker-search').value)
-    if (!entries.length) host.append(makeEl('p', { class: 'muted', text: 'No matching nodes.' }))
+    if (!entries.length) {
+      host.append(makeEl('div', { class: 'picker-empty' }, [makeEl('strong', { text: 'No matching nodes' }), makeEl('span', { text: 'Try “loop”, “inventory”, “left click”, or clear the search.' })]))
+      byId('node-picker-hint').textContent = 'No nodes match your search'
+      pickerActiveKey = null
+      return
+    }
     const groups = new Map()
     for (const entry of entries) {
       if (!groups.has(entry.group)) groups.set(entry.group, [])
       groups.get(entry.group).push(entry)
     }
     for (const [group, items] of groups) {
-      host.append(makeEl('div', { class: 'picker-group-title', text: group }))
+      const wrap = makeEl('div', { class: 'picker-group' })
+      wrap.append(makeEl('div', { class: 'picker-group-title' }, [makeEl('span', { text: group }), document.createTextNode(` · ${items.length} node${items.length === 1 ? '' : 's'}`)]))
       const grid = makeEl('div', { class: 'picker-grid' })
       for (const entry of items) {
-        const button = makeEl('button', { class: 'picker-item', type: 'button', 'data-picker-key': entry.key }, [makeEl('strong', { text: entry.label }), makeEl('small', { text: entry.description })])
+        const button = makeEl('button', { class: `picker-item${entry.key === pickerActiveKey ? ' active' : ''}`, type: 'button', 'data-picker-key': entry.key })
+        button.append(A.iconSpan(entry.icon, `node-icon tone-${entry.tone}`))
+        const copy = makeEl('div', { class: 'picker-item-copy' })
+        const top = makeEl('div', { class: 'picker-item-top' })
+        top.append(makeEl('strong', { text: entry.label }))
+        if (entry.badge) top.append(makeEl('span', { class: 'picker-badges' }, [makeEl('span', { class: 'coverage', text: entry.badge })]))
+        copy.append(top, makeEl('p', { text: entry.description }))
+        button.append(copy)
         button.addEventListener('click', () => choosePickerEntry(entry.key))
         grid.append(button)
       }
-      host.append(grid)
+      wrap.append(grid)
+      host.append(wrap)
     }
+    if (!entries.some((entry) => entry.key === pickerActiveKey)) pickerActiveKey = entries[0].key
+    for (const entry of entries) pickerButton(entry.key).classList.toggle('active', entry.key === pickerActiveKey)
+    byId('node-picker-hint').textContent = `${entries.length} ${pickerTarget && pickerTarget.customGraph ? 'blocks' : 'nodes'} · Enter adds the highlighted ${pickerTarget && pickerTarget.customGraph ? 'block' : 'node'}`
+    const active = pickerButton(pickerActiveKey)
+    if (active) active.scrollIntoView({ block: 'nearest' })
+  }
+
+  function movePickerActive(delta) {
+    const buttons = [...byId('node-picker-results').querySelectorAll('.picker-item')]
+    if (!buttons.length) return
+    const index = Math.max(0, buttons.findIndex((button) => button.dataset.pickerKey === pickerActiveKey))
+    pickerActiveKey = buttons[(index + delta + buttons.length) % buttons.length].dataset.pickerKey
+    for (const button of buttons) button.classList.toggle('active', button.dataset.pickerKey === pickerActiveKey)
+    const active = pickerButton(pickerActiveKey)
+    if (active) active.scrollIntoView({ block: 'nearest' })
   }
 
   function closePicker() {
@@ -264,20 +317,31 @@
 
   A.openNodePicker = (target) => {
     pickerTarget = target
+    pickerActiveKey = null
     byId('node-picker-title').textContent = target.customGraph ? 'Add an inner-graph block' : 'Add a node'
     byId('node-picker-search').value = ''
     renderPicker()
     byId('node-picker').hidden = false
     byId('node-picker-search').focus()
   }
+  byId('node-picker-search-icon').innerHTML = A.iconSvg('search')
+  byId('node-picker-close').innerHTML = A.iconSvg('close')
+  byId('automation-zoom-out').innerHTML = A.iconSvg('minus')
+  byId('automation-zoom-in').innerHTML = A.iconSvg('plus')
+  byId('automation-fit').innerHTML = A.iconSvg('fit')
+  byId('automation-fit').setAttribute('aria-label', 'Fit workflow to view')
   byId('automation-add-node').addEventListener('click', () => A.openNodePicker({ list: A.editor.nodes, index: A.editor.nodes.length }))
   byId('custom-node-add-block').addEventListener('click', () => A.openNodePicker({ customGraph: true }))
   byId('node-picker-search').addEventListener('input', renderPicker)
   byId('node-picker-close').addEventListener('click', closePicker)
   byId('node-picker').addEventListener('pointerdown', (event) => { if (event.target === byId('node-picker')) closePicker() })
   document.addEventListener('keydown', (event) => {
+    if (!byId('node-picker').hidden) {
+      if (event.key === 'Escape') { closePicker(); return }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); movePickerActive(event.key === 'ArrowDown' ? 1 : -1); return }
+      if (event.key === 'Enter' && pickerActiveKey) { event.preventDefault(); choosePickerEntry(pickerActiveKey); return }
+    }
     if (event.key !== 'Escape') return
-    if (!byId('node-picker').hidden) closePicker()
     if (!byId('custom-settings-modal').hidden) A.closeCustomSettings()
   })
 
