@@ -59,14 +59,22 @@ function playerNodes() {
   ]
 }
 
-async function finished(manager, id) {
+async function waitFor(check, message) {
   const deadline = Date.now() + 5000
   while (Date.now() < deadline) {
-    const run = manager.listRuns({ id: 'bot' }).find((item) => item.id === id)
-    if (run && run.status !== 'running') return run
+    if (check()) return
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  throw new Error(`run ${id} did not finish`)
+  throw new Error(message)
+}
+
+async function finished(manager, id) {
+  let result
+  await waitFor(() => {
+    result = manager.listRuns({ id: 'bot' }).find((item) => item.id === id)
+    return result && result.status !== 'running'
+  }, `run ${id} did not finish`)
+  return result
 }
 
 async function main() {
@@ -126,7 +134,31 @@ async function main() {
     manager.shutdown()
   }
 
-  console.log('12 player actions, hidden backend validation, dry-run isolation, and control cleanup tests passed')
+  {
+    const { state, client, manager } = fixture()
+    try {
+      const makeForward = (name) => manager.createAutomation({
+        name, trigger: { type: 'run', config: {} },
+        nodes: [{ id: 'forward', kind: 'action', action: 'forward', config: { durationMs: 250 } }]
+      })
+      const firstAutomation = makeForward('Forward A')
+      const secondAutomation = makeForward('Forward B')
+      manager.attachAutomation(state.bots[0], firstAutomation, true)
+      manager.attachAutomation(state.bots[0], secondAutomation, true)
+      const firstStarted = manager.manualRun(state.bots[0], firstAutomation)
+      await waitFor(() => client.controlState.forward === true, 'first Forward pulse did not become active')
+      const secondStarted = manager.manualRun(state.bots[0], secondAutomation)
+      const [first, second] = await Promise.all([finished(manager, firstStarted.id), finished(manager, secondStarted.id)])
+      assert.equal(first.status, 'succeeded', first.error)
+      assert.equal(second.status, 'succeeded', second.error)
+      assert.equal(client.controlState.forward, false, 'queued Forward must restore the state present when its serial operation starts')
+      assert.equal(client.physicsEnabled, false, 'queued Forward must not restore stale physics state')
+    } finally {
+      manager.shutdown()
+    }
+  }
+
+  console.log('12 player actions, hidden backend validation, dry-run isolation, and overlapping movement cleanup tests passed')
 }
 
 main().catch((error) => { console.error(error); process.exit(1) })

@@ -334,10 +334,10 @@ async function coreAction(manager, run, node, session) {
     client.physicsEnabled = session.toggleControls.size ? true : session.togglePhysicsPrevious
   })
   const pulseControl = (control, durationMs) => {
-    const previous = client && client.physicsEnabled
-    const previousControl = client && client.controlState ? Boolean(client.controlState[control]) : false
     if (run.dryRun) return manager.engine.wait(run, durationMs).then(() => dry(`${control} for ${durationMs} ms`))
     return physical(`${control} for ${durationMs} ms`, async () => {
+      const previous = client.physicsEnabled
+      const previousControl = client.controlState ? Boolean(client.controlState[control]) : false
       client.physicsEnabled = true
       try {
         client.setControlState(control, true)
