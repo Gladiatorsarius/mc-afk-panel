@@ -19,10 +19,13 @@ function sameAddress(a, b) {
 }
 
 function isProtocolMismatch(reason) {
-  // Policy errors often say "not supported" too; require protocol/client context.
-  const text = String(reason)
-  return /unsupported (?:client|server|protocol)(?: version)?|(?:outdated|incompatible)[_ ](?:client|server)|(?:client|server)(?: is)?[_ ](?:outdated|incompatible)/i.test(text) ||
-    /(?:protocol|client|server) version[^\n]*(?:not supported|unsupported|incompatible|outdated)/i.test(text)
+  const text = String(reason).trim()
+  if (/white-?list|banned|blacklist|duplicate|already (?:logged|connected|online)|invalid (?:credentials|token|session)|authentication|unauthorized|permission|account/i.test(text)) return false
+  return /^unsupported protocol version\s*:/i.test(text) ||
+    /^(?:protocol|client|server) version\b[^\n]*\b(?:not supported|unsupported|incompatible|outdated)(?:[.,]|$)/i.test(text) ||
+    /^(?:outdated|incompatible)[_ ](?:client|server)(?:!|,|:|$)/i.test(text) ||
+    /^(?:client|server) is (?:outdated|incompatible)(?:!|,|:|$)/i.test(text) ||
+    /\bmultiplayer\.disconnect\.(?:outdated_client|outdated_server|incompatible)\b/i.test(text)
 }
 
 function probeError(message, status = 400) {

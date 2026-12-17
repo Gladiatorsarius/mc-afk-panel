@@ -85,6 +85,7 @@ async function main() {
       assert.ok(clients.every((client) => client.ended), 'probe client was left connected')
       assert.ok(check.acceptedVersions.includes('1.20'))
       assert.ok(!check.acceptedVersions.includes('1.20.2'))
+      assert.equal(check.lastRun.results.find((result) => result.version === '1.20.2').outcome, 'rejected', 'explicit protocol mismatch was not rejected')
       assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 1)
       assert.deepEqual(check.candidates, versions.probeCandidates())
       assert.ok(check.checkedAt > 0)
@@ -119,7 +120,10 @@ async function main() {
       assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 2)
     }
 
-    {
+    for (const kickReason of [
+      'This account is not supported on this server',
+      'This client version is not supported for accounts that are not whitelisted'
+    ]) {
       const state = fixture()
       state.servers[0].versionCheck = { acceptedVersions: ['1.20', '1.20.4'], checkedAt: 456, candidates: ['1.20', '1.20.4'], lastRun: null }
       const manager = managerFor(state)
@@ -128,13 +132,13 @@ async function main() {
       mineflayer.createBot = (options) => {
         attempts += 1
         const client = new FakeClient(options)
-        setImmediate(() => client.emit('kicked', 'This account is not supported on this server'))
+        setImmediate(() => client.emit('kicked', kickReason))
         return client
       }
       manager.start(state.servers[0], state.accounts[0])
       await waitFor(() => state.servers[0].versionCheck.lastRun.status !== 'running', 'account-policy probe did not finish')
       const check = state.servers[0].versionCheck
-      assert.equal(check.lastRun.status, 'failed', 'account-policy rejection was treated as a complete protocol sweep')
+      assert.equal(check.lastRun.status, 'failed', `account-policy rejection was treated as a complete protocol sweep: ${kickReason}`)
       assert.equal(attempts, 1, 'account-policy rejection continued probing every version')
       assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'account-policy rejection erased accepted versions')
       assert.equal(check.checkedAt, 456, 'account-policy rejection replaced the completed timestamp')
