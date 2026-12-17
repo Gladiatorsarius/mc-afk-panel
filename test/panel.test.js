@@ -166,7 +166,7 @@ async function testNewerStateWritesBlocked() {
   const control = path.join(dataDir, 'control')
   fs.mkdirSync(control)
   const future = {
-    version: 3,
+    version: 4,
     settings: { staggerMs: 4321, futureGlobal: { keep: true } },
     accounts: [],
     servers: [],

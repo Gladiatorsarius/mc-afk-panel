@@ -1,5 +1,7 @@
 'use strict'
 
+const { validateCustomNode, validateCustomReference } = require('./custom-nodes')
+
 const SERVER_RULE_WARNING = 'Server-rule warning: API support does not mean the server permits this behavior. Check server rules and anti-cheat restrictions.'
 const LIMITS = Object.freeze({ maxNodes: 200, maxDepth: 8, maxSteps: 500, maxActiveRuns: 32, maxRunHistory: 50 })
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
@@ -208,7 +210,9 @@ const botOperands = [
   { path: 'heldItem', label: 'Held item name', coverage: 'Core' },
   { path: 'inventory.count', label: 'inventory.count(item)', coverage: 'Core', item: true },
   { path: 'inventory.freeSlots', label: 'inventory.freeSlots', coverage: 'Core' },
-  { path: 'inventory.freeCapacity', label: 'inventory.freeCapacity(item)', coverage: 'Core', item: true }
+  { path: 'inventory.freeCapacity', label: 'inventory.freeCapacity(item)', coverage: 'Core', item: true },
+  { path: 'inventoryOpen', label: 'Is inventory open?', coverage: 'Core', valueType: 'boolean' },
+  { path: 'containerOpen', label: 'Is container open?', coverage: 'Core', valueType: 'boolean' }
 ]
 const operators = ['eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'contains', 'startsWith', 'endsWith', 'isTrue', 'isFalse']
   .map((value) => ({ value, label: value }))
@@ -218,7 +222,37 @@ const controls = [
   { kind: 'while', label: 'While condition (bounded)', coverage: 'Panel' },
   { kind: 'toggle', label: 'Toggle repeat loop (bounded)', coverage: 'Panel' }
 ]
-const CATALOG = { triggers, actions, controls, botOperands, operators }
+const eventConditionBlocks = [
+  ['text', 'Message', 'text'], ['sender', 'Sender', 'text'], ['channel', 'Channel', 'text'],
+  ['player', 'Player', 'text'], ['username', 'Bot name', 'text'], ['entityType', 'Entity type', 'text'],
+  ['entityName', 'Entity name', 'text'], ['distance', 'Distance', 'number'], ['item', 'Item', 'text'],
+  ['itemCount', 'Item count', 'number'], ['newBlock', 'Block', 'text'], ['title', 'Container title', 'text'],
+  ['windowType', 'Window type', 'text'], ['metric', 'Metric', 'text'], ['value', 'Threshold value', 'number'],
+  ['timeOfDay', 'Time of day', 'number'], ['sound', 'Sound', 'text'], ['category', 'Sound category', 'text'],
+  ['reason', 'Reason', 'text'], ['dimension', 'Dimension', 'text'], ['kind', 'Title kind', 'text']
+].map(([path, label, valueType]) => ({
+  id: `trigger.${path}`, group: 'Event', label, source: 'trigger', path, valueType,
+  math: valueType === 'number'
+}))
+eventConditionBlocks.push({ id: 'trigger.custom', group: 'Event', label: 'Event field', source: 'trigger', path: '', valueType: 'text', customPath: true })
+const botConditionBlocks = botOperands.map((operand) => ({
+  id: `bot.${operand.path}`,
+  group: 'Bot',
+  label: operand.label,
+  source: 'bot',
+  path: operand.path,
+  valueType: operand.valueType || (operand.path === 'heldItem' ? 'text' : 'number'),
+  math: operand.path !== 'heldItem' && !operand.valueType,
+  item: !!operand.item
+}))
+const conditionBlocks = [
+  ...eventConditionBlocks,
+  ...botConditionBlocks,
+  { id: 'saved', group: 'Values', label: 'Saved variable', source: 'saved', valueType: 'any' },
+  { id: 'run', group: 'Values', label: 'Run variable', source: 'run', valueType: 'any' },
+  { id: 'constant', group: 'Values', label: 'Constant', source: 'constant', valueType: 'any' }
+]
+const CATALOG = { triggers, actions, controls, botOperands, operators, conditionBlocks }
 const triggerSpecs = new Map(triggers.map((item) => [item.type, item]))
 const actionSpecs = new Map(actions.map((item) => [item.type, item]))
 const botOperandSpecs = new Map(botOperands.map((item) => [item.path, item]))
@@ -303,16 +337,28 @@ function validateCondition(input) {
   const condition = plainObject(input, 'condition')
   if (condition.join !== 'and' && condition.join !== 'or') throw new Error('condition join must be and or or')
   if (!Array.isArray(condition.rows) || condition.rows.length < 1 || condition.rows.length > 20) throw new Error('condition needs 1–20 rows')
-  return {
+  if (condition.connectors !== undefined && (!Array.isArray(condition.connectors) || condition.connectors.length !== condition.rows.length - 1 || condition.connectors.some((join) => join !== 'and' && join !== 'or'))) {
+    throw new Error('condition connectors must contain one AND/OR per row boundary')
+  }
+  const normalized = {
     join: condition.join,
     rows: condition.rows.map((inputRow) => {
       const row = plainObject(inputRow, 'condition row')
       if (!operators.some((operator) => operator.value === row.operator)) throw new Error('invalid condition operator')
-      const normalized = { left: validateOperand(row.left), operator: row.operator }
-      if (row.operator !== 'isTrue' && row.operator !== 'isFalse') normalized.right = validateOperand(row.right)
-      return normalized
+      const left = validateOperand(row.left)
+      if (row.left.math !== undefined) {
+        const math = plainObject(row.left.math, 'condition math')
+        if (math.operator !== 'add' && math.operator !== 'subtract') throw new Error('condition math operator must be add or subtract')
+        if (typeof math.value !== 'number' || !Number.isFinite(math.value)) throw new Error('condition math value must be a finite number')
+        left.math = { operator: math.operator, value: math.value }
+      }
+      const normalizedRow = { left, operator: row.operator }
+      if (row.operator !== 'isTrue' && row.operator !== 'isFalse') normalizedRow.right = validateOperand(row.right)
+      return normalizedRow
     })
   }
+  if (condition.connectors !== undefined) normalized.connectors = [...condition.connectors]
+  return normalized
 }
 
 function validateLoop(node, kind) {
@@ -342,7 +388,7 @@ function validateActionSemantics(action, config) {
   }
 }
 
-function validateAutomation(input) {
+function validateAutomation(input, customNodes = []) {
   const automation = plainObject(input, 'automation')
   if (typeof automation.name !== 'string' || !automation.name.trim() || automation.name.trim().length > 80) throw new Error('automation name is required (maximum 80 characters)')
   const triggerInput = plainObject(automation.trigger, 'trigger')
@@ -369,6 +415,12 @@ function validateAutomation(input) {
       }
       if (node.kind === 'if') {
         return { id: node.id, kind: 'if', condition: validateCondition(node.condition), thenNodes: nodes(node.thenNodes || [], depth + 1), elseNodes: nodes(node.elseNodes || [], depth + 1) }
+      }
+      if (node.kind === 'custom') {
+        if (typeof node.customId !== 'string' || !SAFE_ID.test(node.customId)) throw new Error('invalid custom node reference')
+        const definition = customNodes.find((item) => item.id === node.customId)
+        if (!definition) throw new Error(`unknown custom node: ${node.customId}`)
+        return { id: node.id, kind: 'custom', customId: node.customId, config: validateCustomReference(definition, node.config, triggerInput.type) }
       }
       if (['repeat', 'while', 'toggle'].includes(node.kind)) {
         const result = { id: node.id, kind: node.kind, config: validateLoop(node, node.kind), body: nodes(node.body || [], depth + 1) }
@@ -413,12 +465,15 @@ function validateVariables(input) {
 
 function migrateState(state) {
   plainObject(state, 'state')
-  if (Number(state.version) > 2) return state
+  if (Number(state.version) > 3) return state
+  if (state.customNodes === undefined) state.customNodes = []
+  if (!Array.isArray(state.customNodes)) throw new Error('state customNodes must be an array')
+  state.customNodes = state.customNodes.map((definition) => ({ ...definition, ...validateCustomNode(definition, new Set(triggers.map((trigger) => trigger.type))) }))
   if (state.automations === undefined) state.automations = []
   if (!Array.isArray(state.automations)) throw new Error('state automations must be an array')
   state.automations = state.automations.map((automation) => {
     if (!automation || typeof automation.id !== 'string' || !SAFE_ID.test(automation.id)) throw new Error('invalid stored automation ID')
-    return { ...automation, ...validateAutomation(automation) }
+    return { ...automation, ...validateAutomation(automation, state.customNodes) }
   })
   if (!Array.isArray(state.bots)) throw new Error('state bots must be an array')
   for (const bot of state.bots) {
@@ -432,7 +487,7 @@ function migrateState(state) {
   }
 
   for (const bot of state.bots) delete bot.joinCommand
-  state.version = 2
+  state.version = 3
   return state
 }
 

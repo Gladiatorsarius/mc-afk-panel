@@ -50,7 +50,8 @@ function emptyState() {
     accounts: [],
     servers: [],
     bots: [],
-    automations: []
+    automations: [],
+    customNodes: []
   }
 }
 
@@ -300,6 +301,7 @@ function publicState(sessionId) {
     accounts: state.accounts.map((account) => publicAccount(account, sessionId)),
     servers: state.servers,
     automations: state.automations,
+    customNodes: state.customNodes,
     bots: state.bots.map((bot) => ({
       id: bot.id,
       name: bot.name,
@@ -467,6 +469,40 @@ async function route(req, res) {
       if (parts.length === 2 && method === 'DELETE') {
         automationManager.deleteAutomation(automation)
         log(`automation ${automation.id} deleted`)
+        return sendJson(res, 200, { ok: true })
+      }
+    } catch (err) {
+      return sendJson(res, err.code === 'ATTACHED' ? 409 : 400, { error: err.message })
+    }
+  }
+
+  if (parts[0] === 'custom-nodes') {
+    try {
+      if (method === 'GET' && parts.length === 1) return sendJson(res, 200, { customNodes: state.customNodes })
+      if (method === 'POST' && parts.length === 2 && parts[1] === 'test') {
+        const body = await readJson(req)
+        const bot = state.bots.find((item) => item.id === body.botId)
+        if (!bot) return sendJson(res, 404, { error: 'bot not found' })
+        const result = automationManager.testCustomNode(bot, body.customNode, body.triggerData, body.params)
+        return sendJson(res, 200, result)
+      }
+      if (method === 'POST' && parts.length === 1) {
+        const body = await readJson(req)
+        const customNode = automationManager.createCustomNode(body)
+        log(`custom node ${customNode.id} created (${customNode.name})`)
+        return sendJson(res, 201, { customNode })
+      }
+      const customNode = parts.length >= 2 ? state.customNodes.find((item) => item.id === parts[1]) : null
+      if (!customNode) return sendJson(res, 404, { error: 'custom node not found' })
+      if (parts.length === 2 && (method === 'PATCH' || method === 'PUT')) {
+        const body = await readJson(req)
+        automationManager.updateCustomNode(customNode, body)
+        log(`custom node ${customNode.id} updated (revision ${customNode.revision})`)
+        return sendJson(res, 200, { customNode })
+      }
+      if (parts.length === 2 && method === 'DELETE') {
+        automationManager.deleteCustomNode(customNode)
+        log(`custom node ${customNode.id} deleted`)
         return sendJson(res, 200, { ok: true })
       }
     } catch (err) {

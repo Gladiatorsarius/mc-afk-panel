@@ -100,6 +100,7 @@ for (const button of document.querySelectorAll('[data-panel]')) {
     }
     showPanel(button.dataset.panel)
     renderBotDetail()
+    if (typeof automationPanelChanged === 'function') automationPanelChanged(button.dataset.panel)
   })
 }
 
@@ -109,7 +110,7 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'console', 'automations', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
 }
 
 function selectBotTab(name) {
@@ -269,6 +270,12 @@ function startEvents() {
     $('bot-console-output').textContent = lines.join('\n')
     $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
   })
+  sse.addEventListener('automation-run', (event) => {
+    if (typeof automationRunChanged !== 'function') return
+    let data = {}
+    try { data = JSON.parse(event.data) } catch {}
+    automationRunChanged(data)
+  })
   sse.addEventListener('error', () => {
     if (sse && sse.readyState === EventSource.CLOSED) {
       sse = null
@@ -315,8 +322,9 @@ function renderSettings(bot) {
   $('bot-join-command').value = bot.joinCommand || ''
   $('join-delay-enabled').checked = settings.joinDelayMs !== null
   $('join-delay-ms').value = settings.joinDelayMs === null ? 1500 : settings.joinDelayMs
-  $('extra-commands-enabled').checked = settings.extraCommands.length > 0
-  $('extra-commands').value = settings.extraCommands.join('\n')
+  const extraCommands = Array.isArray(settings.extraCommands) ? settings.extraCommands : []
+  $('extra-commands-enabled').checked = extraCommands.length > 0
+  $('extra-commands').value = extraCommands.join('\n')
   $('anti-idle').checked = settings.antiIdle
   $('detailed-logs').checked = settings.detailedLogs
   $('webhook-enabled').checked = !!settings.webhookUrl
@@ -471,6 +479,7 @@ async function refresh() {
     renderServers(servers)
     renderBots(bots)
     renderBotDetail()
+    if (typeof renderAutomationState === 'function') renderAutomationState(state)
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
@@ -703,6 +712,7 @@ function renderBotDetail() {
   $('bot-console-output').textContent = (logLines.get(bot.id) || []).join('\n')
   if (!settingsDirty) renderSettings(bot)
   renderBotTabs()
+  if (typeof renderBotAutomations === 'function') renderBotAutomations(bot)
 }
 
 $('detail-toggle').addEventListener('click', () => {

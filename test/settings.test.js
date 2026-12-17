@@ -54,7 +54,7 @@ function testMigration() {
     ]
   }
   migrateBotSettings(state)
-  assert.equal(state.version, 2)
+  assert.equal(state.version, 3)
   assert.deepEqual(state.settings, { staggerMs: 3456 })
   for (const bot of state.bots) {
     assert.deepEqual(bot.settings, {

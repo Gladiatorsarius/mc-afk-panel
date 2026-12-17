@@ -231,6 +231,11 @@ function botOperand(client, path, itemName) {
   if (path === 'oxygenLevel') return Number(client.oxygenLevel)
   if (path === 'quickBarSlot') return Number(client.quickBarSlot)
   if (path === 'heldItem') return client.heldItem && client.heldItem.name ? client.heldItem.name : null
+  if (path === 'inventoryOpen') {
+    const window = client.currentWindow
+    return Boolean(window === client.inventory || (window && ['inventory', 'minecraft:inventory', 'generic.inventory'].includes(String(window.type || ''))))
+  }
+  if (path === 'containerOpen') return Boolean(client.currentWindow && client.currentWindow !== client.inventory)
   if (path === 'inventory.freeSlots') {
     if (!client.inventory || typeof client.inventory.emptySlotCount !== 'function') throw new Error('inventory unavailable')
     return client.inventory.emptySlotCount()

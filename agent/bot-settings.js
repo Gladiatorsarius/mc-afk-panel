@@ -1,6 +1,6 @@
 'use strict'
 
-const STATE_VERSION = 2
+const STATE_VERSION = 3
 const LEGACY_SETTINGS = ['joinDelayMs', 'extraCommands', 'antiIdle', 'webhookUrl', 'detailedLogs']
 
 function defaultBotSettings() {

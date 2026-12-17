@@ -11,7 +11,7 @@
     "agent": "node agent/index.js",
     "web": "node web/index.js",
     "set-password": "node scripts/set-password.js",
-    "test": "node test/versions.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/automation-catalog.test.js && node test/automation-engine.test.js && node test/automations.test.js && node test/automation-triggers.test.js && node test/agent-api.test.js && node test/ui-state.test.js && node test/panel.test.js"
+    "test": "node test/versions.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/automation-catalog.test.js && node test/automation-engine.test.js && node test/automations.test.js && node test/custom-nodes.test.js && node test/automation-triggers.test.js && node test/agent-api.test.js && node test/ui-state.test.js && node test/panel.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",

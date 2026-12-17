@@ -44,6 +44,21 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
 
+### Automations and custom nodes
+
+- Build shared automations from the **Automations** sidebar. The canvas shows the backend execution tree; select a node to edit it and use its **+** controls to insert actions, loops, branches, or custom nodes. Dry runs execute on the agent without changing the world or saved variables.
+- If/else and While nodes use the **Conditions palette**. Snap blocks together with per-row AND/OR connectors, typed comparisons, and optional `+`/`−` math. **Is inventory open?** and **Is container open?** are condition blocks only; they are not standalone nodes in the Nodes picker.
+- Create reusable definitions in **Custom Nodes**. Accepted triggers, typed parameters, and typed returns form the Input/Output blocks. Wire constants, live bot values, math, comparisons, and text concatenation in the inner graph. **Test custom node** evaluates that graph on the agent and returns its actual values.
+- In an automation, a custom node writes each return to a run-local variable named `<prefix>_<return>`. Use the prefix shown by the node inspector in later templates and conditions.
+- Select a bot and open **Automations** to attach, enable/disable, run, or remove existing shared automations. Definitions and custom graphs are persisted in `data/state.json` (state format version 3).
+
+Optional isolated browser verification (requires `playwright-core` and Chrome; it starts temporary services and deletes their state afterward):
+
+```sh
+PLAYWRIGHT_CORE=/path/to/playwright-core CHROME_PATH=/path/to/chrome \
+  node scripts/verify-automation-ui.js
+```
+
 ### Rules the panel enforces
 
 - One account can run on several different servers. The same account on the **same host:port** is refused, because the two bots would kick each other.

@@ -68,6 +68,7 @@ async function main() {
   const initial = await request('GET', '/state')
   assert.equal(initial.status, 200)
   assert.deepEqual(initial.data.automations, [], 'legacy join settings must not migrate into automations')
+  assert.deepEqual(initial.data.customNodes, [])
   assert.equal(initial.data.bots[0].joinCommand, undefined)
   assert.deepEqual(initial.data.bots[0].settings, { webhookUrl: 'http://example.invalid/legacy', detailedLogs: false })
   assert.deepEqual(initial.data.bots[0].variables, {})
@@ -140,16 +141,37 @@ async function main() {
 
   assert.equal((await request('DELETE', `/bots/bot1/automations/${automationId}`)).status, 200)
   assert.equal((await request('DELETE', `/automations/${automationId}`)).status, 200)
+
+  const customDefinition = {
+    name: 'Message result', description: '', acceptedTriggers: ['run'], params: [], returns: [{ name: 'result', type: 'string' }],
+    graph: {
+      nodes: [{ id: 'input', kind: 'input', x: 0, y: 0, config: {} }, { id: 'output', kind: 'output', x: 300, y: 0, config: {} }],
+      edges: [{ id: 'message', from: 'input', fromPort: 'data:message', to: 'output', toPort: 'data:result' }]
+    }
+  }
+  const custom = await request('POST', '/custom-nodes', customDefinition)
+  assert.equal(custom.status, 201, JSON.stringify(custom.data))
+  const customTest = await request('POST', '/custom-nodes/test', { botId: 'bot1', customNode: custom.data.customNode, triggerData: { message: '/afk' }, params: {} })
+  assert.equal(customTest.status, 200, JSON.stringify(customTest.data))
+  assert.deepEqual(customTest.data.values, { result: '/afk' })
+  const renamed = await request('PATCH', `/custom-nodes/${custom.data.customNode.id}`, { ...customDefinition, name: 'Renamed custom node' })
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.data))
+  assert.equal(renamed.data.customNode.name, 'Renamed custom node')
+  const badTrigger = await request('POST', '/custom-nodes', { ...customDefinition, acceptedTriggers: ['not_a_trigger'] })
+  assert.equal(badTrigger.status, 400)
+  assert.equal((await request('DELETE', `/custom-nodes/${custom.data.customNode.id}`)).status, 200)
+
   const catalog = await request('GET', '/automation-catalog')
   assert.equal(catalog.status, 200)
   assert.ok(catalog.data.actions.some((item) => item.type === 'fish'))
 
   const persisted = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'))
-  assert.equal(persisted.version, 2)
+  assert.equal(persisted.version, 3)
   assert.deepEqual(persisted.settings, { staggerMs: 2000 })
   assert.deepEqual(persisted.bots[0].settings, { webhookUrl: 'http://127.0.0.1:9000/hook', detailedLogs: true })
   assert.equal('joinCommand' in persisted.bots[0], false)
   assert.deepEqual(persisted.automations, [])
+  assert.deepEqual(persisted.customNodes, [])
   assert.deepEqual(persisted.bots[0].variables, { name: 'Steve', count: 2, enabled: true })
   assert.equal(fs.statSync(path.join(dataDir, 'state.json')).mode & 0o777, 0o600)
   assert.equal(fs.statSync(socket).mode & 0o777, 0o600)

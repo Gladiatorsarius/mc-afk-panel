@@ -36,6 +36,16 @@
           <button type="button" class="nav-item" data-panel="bots"><span aria-hidden="true">♟</span>Bots<span class="nav-count" id="nav-bot-count">0</span></button>
         </nav>
         <div class="bot-nav-list" id="bot-nav-list" aria-label="Your bots"></div>
+        <nav class="main-nav" aria-label="Automations">
+          <button type="button" class="nav-item" data-panel="automations"><span aria-hidden="true">⚡</span>Automations<span class="nav-count" id="nav-automation-count">0</span></button>
+        </nav>
+        <div class="sub-nav-list" id="automation-nav-list" aria-label="Shared automations"></div>
+        <button type="button" class="sub-nav-new" id="new-automation">＋ New automation</button>
+        <nav class="main-nav" aria-label="Custom Nodes">
+          <button type="button" class="nav-item" data-panel="custom"><span aria-hidden="true">🧩</span>Custom Nodes<span class="nav-count" id="nav-custom-count">0</span></button>
+        </nav>
+        <div class="sub-nav-list" id="custom-nav-list" aria-label="Custom nodes"></div>
+        <button type="button" class="sub-nav-new" id="new-custom-node">＋ New custom node</button>
         <nav class="main-nav" aria-label="Configuration">
           <button type="button" class="nav-item" data-panel="accounts"><span aria-hidden="true">♙</span>Accounts<span class="nav-count" id="nav-account-count">0</span></button>
           <button type="button" class="nav-item" data-panel="servers"><span aria-hidden="true">⌁</span>Servers<span class="nav-count" id="nav-server-count">0</span></button>
@@ -109,6 +119,7 @@
             <div class="tabs" role="tablist" aria-label="Bot workspace">
               <button type="button" class="tab active" data-bot-tab="overview" role="tab" aria-selected="true" aria-controls="bot-tab-overview">Overview</button>
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
+              <button type="button" class="tab" data-bot-tab="automations" role="tab" aria-selected="false" aria-controls="bot-tab-automations">Automations</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
 
@@ -136,6 +147,10 @@
                 <button type="submit">Send</button>
               </form>
               <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
+            </section>
+
+            <section id="bot-tab-automations" class="tab-panel" role="tabpanel" hidden>
+              <div id="bot-automations-content"></div>
             </section>
 
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>
@@ -174,6 +189,96 @@
               </form>
             </section>
           </div>
+        </section>
+
+        <section id="panel-automations" class="panel automation-panel" hidden>
+          <div class="automation-topbar">
+            <div class="automation-title">
+              <p class="eyebrow">Automations / Shared library</p>
+              <div class="title-line"><input id="automation-name" class="workflow-name" aria-label="Automation name" maxlength="80" value="Untitled automation"><span class="badge" id="automation-revision">New</span></div>
+              <p class="muted small" id="automation-meta">No automation selected</p>
+            </div>
+            <div class="automation-actions">
+              <span class="muted small" id="automation-dirty"></span>
+              <button type="button" class="ghost" id="automation-test">Test run</button>
+              <button type="button" class="ghost" id="automation-add-node">＋ Add node</button>
+              <button type="button" id="automation-save">Save automation</button>
+              <button type="button" class="danger" id="automation-delete" hidden>Delete</button>
+            </div>
+          </div>
+          <p class="error" id="automation-error" role="alert"></p>
+          <p class="muted" id="automation-status" role="status"></p>
+          <div class="automation-editor-layout">
+            <div class="automation-canvas" id="automation-canvas" aria-label="Automation graph">
+              <div class="automation-world" id="automation-world">
+                <svg id="automation-edges" aria-hidden="true"></svg>
+                <div id="automation-nodes"></div>
+              </div>
+              <div class="canvas-hint">Tree-derived wiring · select a node to edit · + inserts into that branch</div>
+              <div class="canvas-controls"><button type="button" class="ghost" id="automation-zoom-out" aria-label="Zoom out">−</button><span id="automation-zoom-label">100%</span><button type="button" class="ghost" id="automation-zoom-in" aria-label="Zoom in">＋</button><button type="button" class="ghost" id="automation-fit">Fit</button></div>
+            </div>
+            <aside class="automation-inspector" id="automation-inspector" aria-label="Selected node inspector"></aside>
+          </div>
+          <div class="automation-tools-grid">
+            <section class="card">
+              <h3>Dry run — simulate only</h3>
+              <label for="automation-test-bot">Bot used for live state</label>
+              <select id="automation-test-bot"></select>
+              <label for="automation-test-sample">Sample trigger data (JSON)</label>
+              <textarea id="automation-test-sample" rows="5">{"sender":"Steve","channel":"public","text":"/afk","message":"/afk","player":"Steve"}</textarea>
+              <button type="button" id="automation-dry-run">Simulate current graph</button>
+              <pre class="run-output" id="automation-test-output" aria-live="polite"></pre>
+            </section>
+            <section class="card">
+              <h3>Saved bot variables</h3>
+              <p class="muted small">Reference saved values as {name}; run-local values as {run.name}.</p>
+              <div id="automation-variable-list" class="list"></div>
+              <div class="row editor-actions"><button type="button" class="ghost" id="automation-add-variable">Add variable</button><button type="button" id="automation-save-variables">Save variables</button></div>
+            </section>
+          </div>
+          <section class="card">
+            <div class="section-heading"><h3>Run log</h3><button type="button" class="ghost" id="automation-refresh-runs">Refresh</button></div>
+            <div id="automation-run-list" class="list"></div>
+          </section>
+        </section>
+
+        <section id="panel-custom" class="panel automation-panel" hidden>
+          <div class="automation-topbar">
+            <div class="automation-title">
+              <p class="eyebrow">Custom Nodes / Inner graph</p>
+              <div class="title-line"><input id="custom-node-name" class="workflow-name" aria-label="Custom node name" maxlength="80" value="Custom node"><span class="badge" id="custom-node-revision">New</span></div>
+              <p class="muted small" id="custom-node-meta">Typed Input → graph → typed Output</p>
+            </div>
+            <div class="automation-actions">
+              <span class="muted small" id="custom-node-dirty"></span>
+              <button type="button" class="ghost" id="custom-node-settings">Settings</button>
+              <button type="button" class="ghost" id="custom-node-add-block">＋ Add block</button>
+              <button type="button" class="ghost" id="custom-node-test">Test custom node</button>
+              <button type="button" id="custom-node-save">Save custom node</button>
+              <button type="button" class="danger" id="custom-node-delete" hidden>Delete</button>
+            </div>
+          </div>
+          <p class="error" id="custom-node-error" role="alert"></p>
+          <p class="muted" id="custom-node-status" role="status"></p>
+          <div class="custom-block-palette" id="custom-block-palette"></div>
+          <div class="automation-editor-layout">
+            <div class="automation-canvas" id="custom-canvas" aria-label="Custom node inner graph">
+              <div class="automation-world" id="custom-world">
+                <svg id="custom-edges" aria-hidden="true"></svg>
+                <div id="custom-nodes"></div>
+              </div>
+              <div class="canvas-hint">Drag blocks to move · drag typed output ports to typed inputs · double-click a wire to remove it</div>
+              <div class="canvas-controls"><button type="button" class="ghost" id="custom-zoom-out" aria-label="Zoom out">−</button><span id="custom-zoom-label">100%</span><button type="button" class="ghost" id="custom-zoom-in" aria-label="Zoom in">＋</button><button type="button" class="ghost" id="custom-fit">Fit</button></div>
+            </div>
+            <aside class="automation-inspector" id="custom-inspector" aria-label="Selected custom block inspector"></aside>
+          </div>
+          <section class="card">
+            <h3>Graph-derived test values</h3>
+            <div class="row"><div class="grow"><label for="custom-test-bot">Bot used for live state</label><select id="custom-test-bot"></select></div><div class="grow"><label for="custom-test-params">Parameter overrides (JSON)</label><textarea id="custom-test-params" rows="3">{}</textarea></div></div>
+            <label for="custom-test-sample">Sample trigger data (JSON)</label>
+            <textarea id="custom-test-sample" rows="4">{"sender":"Admin","channel":"public","text":"/afk","message":"/afk","player":"Steve","health":15,"food":20}</textarea>
+            <pre class="run-output" id="custom-test-output" aria-live="polite">Values are computed by the agent from the saved or current inner graph.</pre>
+          </section>
         </section>
 
         <section id="panel-accounts" class="panel" hidden>
@@ -220,7 +325,36 @@
     </div>
   </main>
 
+  <div class="modal-backdrop" id="node-picker" hidden>
+    <div class="modal picker-modal" role="dialog" aria-modal="true" aria-labelledby="node-picker-title">
+      <div class="section-heading"><div><p class="eyebrow">Node library</p><h2 id="node-picker-title">Add a node</h2></div><button type="button" class="ghost" id="node-picker-close" aria-label="Close node picker">×</button></div>
+      <input id="node-picker-search" type="search" placeholder="Search nodes…" aria-label="Search nodes">
+      <div id="node-picker-results" class="picker-results"></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="custom-settings-modal" hidden>
+    <div class="modal custom-settings-modal" role="dialog" aria-modal="true" aria-labelledby="custom-settings-title">
+      <div class="section-heading"><div><p class="eyebrow">Custom node settings</p><h2 id="custom-settings-title">Create custom node</h2><p class="muted small">Accepted triggers, typed parameters and typed returned values.</p></div><button type="button" class="ghost" id="custom-settings-close" aria-label="Close custom node settings">×</button></div>
+      <div class="custom-settings-scroll">
+        <div class="row"><div class="grow"><label for="custom-settings-name">Node name</label><input id="custom-settings-name" maxlength="80"></div><div class="grow"><label for="custom-settings-description">Description</label><input id="custom-settings-description" maxlength="140"></div></div>
+        <h3>Input block · accepted triggers</h3>
+        <div id="custom-settings-triggers" class="trigger-check-grid"></div>
+        <div class="section-heading"><h3>Named parameters</h3><button type="button" class="ghost" id="custom-settings-add-param">＋ Add parameter</button></div>
+        <div id="custom-settings-params"></div>
+        <div class="section-heading"><h3>Output block · returned values</h3><button type="button" class="ghost" id="custom-settings-add-return">＋ Add return</button></div>
+        <div id="custom-settings-returns"></div>
+      </div>
+      <p class="error" id="custom-settings-error" role="alert"></p>
+      <div class="settings-footer"><span></span><div class="row"><button type="button" class="ghost" id="custom-settings-cancel">Cancel</button><button type="button" id="custom-settings-save">Create custom node</button></div></div>
+    </div>
+  </div>
+
   <script src="/ui-state.js"></script>
   <script src="/app.js"></script>
+  <script src="/automation-shared.js"></script>
+  <script src="/automation-editor.js"></script>
+  <script src="/custom-nodes-ui.js"></script>
+  <script src="/automations.js"></script>
 </body>
 </html>

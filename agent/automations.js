@@ -2,6 +2,7 @@
 
 const { AutomationEngine, RunCancelled, ownValue } = require('./automation-engine')
 const { CATALOG, LIMITS, validateAutomation, validateVariables } = require('./automation-catalog')
+const { validateCustomNode, sampleCustomParams, evaluateCustomGraph, automationUsesCustomNode } = require('./custom-nodes')
 const { attachSession, botOperand, coreAction, position } = require('./mineflayer-automation')
 const webhooks = require('./webhooks')
 
@@ -9,6 +10,7 @@ const clone = (value) => JSON.parse(JSON.stringify(value))
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const safeVariable = (name) => /^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name) && !['__proto__', 'prototype', 'constructor'].includes(name)
 const normalizedItem = (name) => String(name || '').replace(/^minecraft:/, '')
+const CUSTOM_TRIGGER_TYPES = new Set(CATALOG.triggers.map((trigger) => trigger.type))
 
 function matchesText(text, operator, expected) {
   if (!expected) return true
@@ -21,6 +23,7 @@ function matchesText(text, operator, expected) {
 class AutomationManager {
   constructor({ state, save, saveNow, changed, log, emit, logBot, newId, joinDelay, command, reconnect, stop }) {
     this.state = state
+    if (!Array.isArray(this.state.customNodes)) this.state.customNodes = []
     this.save = save
     this.saveNow = saveNow
     this.changed = changed
@@ -56,7 +59,7 @@ class AutomationManager {
   }
 
   createAutomation(input) {
-    const definition = validateAutomation(input)
+    const definition = validateAutomation(input, this.state.customNodes || [])
     const now = Date.now()
     const automation = { id: this.newId(), ...definition, revision: 1, createdAt: now, updatedAt: now }
     this.state.automations.push(automation)
@@ -66,7 +69,7 @@ class AutomationManager {
   }
 
   updateAutomation(automation, input) {
-    const definition = validateAutomation(input)
+    const definition = validateAutomation(input, this.state.customNodes || [])
     Object.assign(automation, definition, { revision: (automation.revision || 0) + 1, updatedAt: Date.now() })
     this.saveNow()
     this.changed()
@@ -83,6 +86,53 @@ class AutomationManager {
     this.state.automations = this.state.automations.filter((item) => item.id !== automation.id)
     this.saveNow()
     this.changed()
+  }
+
+  createCustomNode(input) {
+    const definition = validateCustomNode({ ...input, id: 'pending' }, CUSTOM_TRIGGER_TYPES)
+    const now = Date.now()
+    const customNode = { ...definition, id: this.newId(), revision: 1, createdAt: now, updatedAt: now }
+    this.state.customNodes.push(customNode)
+    this.saveNow()
+    this.changed()
+    return customNode
+  }
+
+  updateCustomNode(customNode, input) {
+    const definition = validateCustomNode({ ...input, id: customNode.id }, CUSTOM_TRIGGER_TYPES)
+    const candidates = this.state.customNodes.map((item) => item.id === customNode.id ? definition : item)
+    for (const automation of this.state.automations) validateAutomation(automation, candidates)
+    Object.assign(customNode, definition, { revision: (customNode.revision || 0) + 1, updatedAt: Date.now() })
+    this.saveNow()
+    this.changed()
+    return customNode
+  }
+
+  deleteCustomNode(customNode) {
+    if (this.state.automations.some((automation) => automationUsesCustomNode(automation.nodes, customNode.id))) {
+      const err = new Error('custom node is used by one or more automations; remove those nodes first')
+      err.code = 'ATTACHED'
+      throw err
+    }
+    this.state.customNodes = this.state.customNodes.filter((item) => item.id !== customNode.id)
+    this.saveNow()
+    this.changed()
+  }
+
+  testCustomNode(bot, input, triggerData, params) {
+    const definition = validateCustomNode({ ...input, id: 'test' }, CUSTOM_TRIGGER_TYPES)
+    const values = sampleCustomParams(definition, params)
+    const trigger = triggerData && typeof triggerData === 'object' && !Array.isArray(triggerData) ? triggerData : {}
+    return evaluateCustomGraph(definition, {
+      trigger,
+      params: values,
+      botOperand: (path, item) => {
+        const session = this.sessions.get(bot.id)
+        if (session && session.client) return botOperand(session.client, path, item)
+        if (hasOwn(trigger, path)) return trigger[path]
+        return botOperand(null, path, item)
+      }
+    })
   }
 
   attachAutomation(bot, automation, enabled) {
@@ -365,6 +415,7 @@ class AutomationManager {
       id: dryRun ? `dry-${this.newId()}` : this.newId(),
       bot,
       automation: clone(automation),
+      customNodes: clone(this.state.customNodes || []),
       session,
       trigger: clone(options.trigger || { type: automation.trigger.type }),
       origin: Object.freeze(clone(options.origin || { kind: 'trigger', channel: null, sender: null })),
@@ -398,6 +449,7 @@ class AutomationManager {
     this.emitRun(run)
     Promise.resolve().then(() => this.engine.execute(run, {
       action: (current, node) => this.executeAction(current, node),
+      custom: (current, node) => this.executeCustomNode(current, node),
       botOperand: (current, path, item) => botOperand(current.session && current.session.client, path, item),
       toggleEnter: (current, node) => this.toggleEnter(current, node),
       toggleExit: (current, node) => this.toggleExit(current, node)
@@ -486,7 +538,7 @@ class AutomationManager {
   }
 
   async dryRun(bot, input, triggerData = {}) {
-    const definition = validateAutomation(input)
+    const definition = validateAutomation(input, this.state.customNodes || [])
     const automation = { id: 'dry-run', revision: 0, createdAt: Date.now(), updatedAt: Date.now(), ...definition }
     const trigger = { ...(triggerData && typeof triggerData === 'object' && !Array.isArray(triggerData) ? triggerData : {}), type: automation.trigger.type }
     const run = this.makeRun(bot, automation, {
@@ -498,6 +550,7 @@ class AutomationManager {
     try {
       await this.engine.execute(run, {
         action: (current, node) => this.executeAction(current, node),
+        custom: (current, node) => this.executeCustomNode(current, node),
         botOperand: (current, path, item) => botOperand(current.session && current.session.client, path, item),
         toggleEnter: (current, node) => this.toggleEnter(current, node),
         toggleExit: (current, node) => this.toggleExit(current, node)
@@ -599,6 +652,38 @@ class AutomationManager {
       if (!loaded) client.loadPlugin(plugin.pathfinder || plugin.plugin || plugin.default || plugin)
     }
     return plugin
+  }
+
+  async executeCustomNode(run, node) {
+    const definition = (run.customNodes || []).find((item) => item.id === node.customId)
+    if (!definition) throw new Error(`custom node not found: ${node.customId}`)
+    const params = {}
+    for (const param of definition.params) {
+      let value = node.config.params[param.name]
+      if (typeof value === 'string') value = this.engine.resolveTemplate(run, value)
+      if (param.type === 'number') {
+        value = Number(value)
+        if (!Number.isFinite(value)) throw new Error(`custom parameter ${param.name} must resolve to a finite number`)
+      } else if (param.type === 'boolean') {
+        if (value !== true && value !== false && value !== 'true' && value !== 'false') throw new Error(`custom parameter ${param.name} must resolve to true or false`)
+        value = value === true || value === 'true'
+      } else if (param.type === 'string') {
+        value = String(value)
+      }
+      params[param.name] = value
+    }
+    const result = evaluateCustomGraph(definition, {
+      trigger: run.trigger,
+      params,
+      botOperand: (path, item) => botOperand(run.session && run.session.client, path, item)
+    })
+    this.engine.log(run, `${run.dryRun ? 'Would run' : 'Ran'} custom node: ${definition.name}`, { nodeId: node.id })
+    for (const returned of definition.returns) {
+      const variable = `${node.config.variablePrefix}_${returned.name}`
+      if (!safeVariable(variable)) throw new Error(`invalid custom result variable: ${variable}`)
+      run.locals[variable] = result.values[returned.name]
+      this.engine.log(run, `${variable} = ${JSON.stringify(result.values[returned.name])}`, { nodeId: node.id })
+    }
   }
 
   async executeAction(run, node) {

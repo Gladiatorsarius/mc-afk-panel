@@ -85,7 +85,7 @@ const state = {
   ]
 }
 migrateState(state)
-assert.equal(state.version, 2)
+assert.equal(state.version, 3)
 assert.deepEqual(state.automations, [], 'legacy join commands must not migrate into automations')
 assert.deepEqual(state.settings, { extraCommands: ['/extra-one', '/extra-two'] })
 assert.deepEqual(state.bots[0].variables, {})
@@ -97,7 +97,7 @@ const serialized = JSON.stringify(state)
 migrateState(state)
 assert.equal(JSON.stringify(state), serialized, 'state normalization is not idempotent')
 
-const future = { version: 3, automations: [{ keep: true }], bots: [{ id: 'future', variables: { keep: true } }] }
+const future = { version: 4, automations: [{ keep: true }], bots: [{ id: 'future', variables: { keep: true } }] }
 const futureSnapshot = JSON.stringify(future)
 migrateState(future)
 assert.equal(JSON.stringify(future), futureSnapshot, 'newer state format was rewritten')

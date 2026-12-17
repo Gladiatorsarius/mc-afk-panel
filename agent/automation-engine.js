@@ -110,14 +110,26 @@ class AutomationEngine {
   }
 
   evaluateCondition(run, condition, effects) {
-    const values = condition.rows.map((row) => {
-      const left = this.resolveOperand(run, row.left, effects)
+    let result = null
+    for (let index = 0; index < condition.rows.length; index += 1) {
+      const row = condition.rows[index]
+      let left = this.resolveOperand(run, row.left, effects)
+      if (row.left.math) {
+        left = numberOperand(left)
+        left = row.left.math.operator === 'add' ? left + row.left.math.value : left - row.left.math.value
+        numberOperand(left)
+      }
       const right = row.operator === 'isTrue' || row.operator === 'isFalse'
         ? undefined
         : this.resolveOperand(run, row.right, effects)
-      return compare(row.operator, left, right)
-    })
-    return condition.join === 'or' ? values.some(Boolean) : values.every(Boolean)
+      const value = compare(row.operator, left, right)
+      if (index === 0) result = value
+      else {
+        const join = condition.connectors ? condition.connectors[index - 1] : condition.join
+        result = join === 'or' ? result || value : result && value
+      }
+    }
+    return Boolean(result)
   }
 
   elapsed(run, since) {
@@ -165,6 +177,8 @@ class AutomationEngine {
       run.stepCount += 1
       if (node.kind === 'action') {
         await effects.action(run, node)
+      } else if (node.kind === 'custom') {
+        await effects.custom(run, node)
       } else if (node.kind === 'if') {
         const matched = this.evaluateCondition(run, node.condition, effects)
         this.log(run, `If condition: ${matched ? 'true' : 'false'}`, { nodeId: node.id })
