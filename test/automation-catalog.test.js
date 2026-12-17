@@ -84,6 +84,7 @@ assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'directio
 assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'itemFilter').options.map((option) => option.value), ['all', 'single'])
 assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'amountMode').options.map((option) => option.value), ['all', 'quantity'])
 assert.deepEqual(friendlyTransfer.fields.find((field) => field.key === 'item').visibleIf, { key: 'itemFilter', equals: 'single' })
+assert.equal(friendlyTransfer.fields.find((field) => field.key === 'count').max, 100000)
 const transfer = validateAutomation({
   ...valid(),
   nodes: [{ id: 'transfer', kind: 'action', action: 'transfer_step', config: { direction: 'withdraw', itemFilter: 'single', item: 'stone', amountMode: 'quantity', count: 5 } }]

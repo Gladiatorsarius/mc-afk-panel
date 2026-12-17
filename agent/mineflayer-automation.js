@@ -272,7 +272,7 @@ function customLabels(item) {
 function matchesNamedItem(item, wanted) {
   const target = normalizedItemName(wanted)
   if (!target) return false
-  return [normalizedItemName(item.name), normalizedLabel(item.displayName), ...customLabels(item)].includes(target)
+  return [normalizedItemName(item.name), ...customLabels(item)].includes(target)
 }
 
 function openMenuWindow(client) {
@@ -301,6 +301,7 @@ async function transferStep(client, config, itemName) {
     ? [window.inventoryStart, window.inventoryEnd, 0, window.inventoryStart]
     : [0, window.inventoryStart, window.inventoryStart, window.inventoryEnd]
   const wanted = config.itemFilter === 'single' ? normalizedItemName(itemName) : null
+  if (config.itemFilter === 'single' && !wanted) throw new Error('transfer item must contain a visible item name')
   const sourceLabel = deposit ? 'player inventory' : 'container'
   const matching = []
   for (let slot = sourceStart; slot < sourceEnd; slot += 1) {

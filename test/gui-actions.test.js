@@ -108,6 +108,15 @@ async function main() {
   }
 
   {
+    const window = makeWindow()
+    window.slots[3].count = 64
+    const client = new FakeClient(window)
+    const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'single', item: 'stone', amountMode: 'quantity', count: 70 })])
+    assert.equal(run.status, 'succeeded', run.error)
+    assert.deepEqual(client.transfers.map((transfer) => [transfer.sourceStart, transfer.count]), [[3, 64], [4, 6]], 'explicit quantities can span multiple stacks')
+  }
+
+  {
     const client = new FakeClient(makeWindow())
     const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'withdraw', itemFilter: 'all', amountMode: 'all' })])
     assert.equal(run.status, 'succeeded', run.error)
@@ -123,6 +132,14 @@ async function main() {
     assert.equal(run.status, 'failed')
     assert.match(run.error, /only 4 are available/)
     assert.equal(client.transfers.length, 0, 'insufficient quantity fails before moving anything')
+  }
+
+  {
+    const client = new FakeClient(makeWindow())
+    const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'single', item: '§a', amountMode: 'all' })])
+    assert.equal(run.status, 'failed')
+    assert.match(run.error, /visible item name/)
+    assert.equal(client.transfers.length, 0, 'a filter with no visible item name never falls back to all items')
   }
 
   {
@@ -158,6 +175,16 @@ async function main() {
     const run = await perform(client, [action('click', 'window_click_item', { item: 'Sell Now' })])
     assert.equal(run.status, 'succeeded', `${source}: ${run.error}`)
     assert.deepEqual(client.clicks, [['left', 1]], `${source} decodes the visible custom label`)
+  }
+
+  {
+    const window = makeWindow()
+    window.slots[0].displayName = 'Sell Now'
+    window.slots[1].customName = CUSTOM_LABEL
+    const client = new FakeClient(window)
+    const run = await perform(client, [action('click', 'window_click_item', { item: 'Sell Now' })])
+    assert.equal(run.status, 'succeeded', run.error)
+    assert.deepEqual(client.clicks, [['left', 1]], 'generic registry display names do not collide with custom labels')
   }
 
   {

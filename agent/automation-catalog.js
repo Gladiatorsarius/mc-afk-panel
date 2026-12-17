@@ -171,7 +171,7 @@ const actions = [
     select('itemFilter', 'Item filter', ['all', 'single'], 'all'),
     text('item', 'Item type (single item filter)', { visibleIf: { key: 'itemFilter', equals: 'single' } }),
     select('amountMode', 'Amount', ['all', 'quantity'], 'all'),
-    number('count', 'Quantity', 1, 1, 64, { required: true, visibleIf: { key: 'amountMode', equals: 'quantity' } })
+    number('count', 'Quantity', 1, 1, 100000, { required: true, visibleIf: { key: 'amountMode', equals: 'quantity' } })
   ], SERVER_RULE_WARNING),
   entry('close_window', 'Close GUI/container', 'Core'),
   entry('swing_arm', 'Swing arm', 'Core', [select('hand', 'Hand', ['right', 'left'], 'right')]),
