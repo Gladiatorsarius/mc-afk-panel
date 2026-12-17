@@ -203,7 +203,14 @@
     }
     for (const spec of A.catalog.triggers) if (matches(`${spec.label} ${spec.type} trigger`)) entries.push({ group: 'Triggers', key: `trigger:${spec.type}`, label: spec.label, description: 'Replace the automation trigger' })
     for (const spec of A.catalog.controls) if (matches(`${spec.label} ${spec.kind} condition loop`)) entries.push({ group: 'Conditions and loops', key: spec.kind, label: spec.label, description: spec.coverage })
-    for (const spec of A.catalog.actions) if (matches(`${spec.label} ${spec.type} ${spec.coverage} action`)) entries.push({ group: `Actions · ${spec.coverage}`, key: `action:${spec.type}`, label: spec.label, description: spec.type })
+    for (const type of A.catalog.playerActionTypes) {
+      const spec = A.actionSpec(type)
+      if (matches(`${spec.label} ${spec.type} ${spec.group} player action`)) entries.push({ group: `Actions · ${spec.group}`, key: `action:${spec.type}`, label: spec.label, description: spec.type })
+    }
+    for (const type of A.catalog.logicActionTypes) {
+      const spec = A.actionSpec(type)
+      if (matches(`${spec.label} ${spec.type} logic variable run control`)) entries.push({ group: 'Logic · Variables & run control', key: `action:${spec.type}`, label: spec.label, description: spec.type })
+    }
     for (const definition of A.customLibrary) {
       const accepted = !definition.acceptedTriggers.length || definition.acceptedTriggers.includes(A.editor.trigger.type)
       if (accepted && matches(`${definition.name} ${definition.description} custom node`)) entries.push({ group: 'Custom Nodes', key: `custom:${definition.id}`, label: definition.name, description: definition.description || 'Custom inner graph' })

@@ -441,8 +441,8 @@
     } else {
       if (node.kind === 'while') inspector.append(renderConditionEditor(node.config.condition))
       const fields = node.kind === 'repeat'
-        ? [{ key: 'count', label: 'Iteration count', type: 'number', min: 1, max: 1000, required: true }, { key: 'delayMs', label: 'Delay between iterations (ms)', type: 'number', min: 0, max: 60000, required: true }]
-        : [{ key: 'maxIterations', label: 'Iteration limit', type: 'number', min: 1, max: 1000, required: true }, { key: 'maxDurationMs', label: 'Maximum duration (ms)', type: 'number', min: 10, max: 3600000, required: true }, { key: 'delayMs', label: 'Delay between iterations (ms)', type: 'number', min: 0, max: 60000, required: true }]
+        ? [{ key: 'count', label: 'Iteration count', type: 'number', min: 1, max: 1000, required: true }, { key: 'delayMs', label: 'Delay between iterations (minimum 250 ms)', type: 'number', min: 250, max: 60000, required: true }]
+        : [{ key: 'maxIterations', label: 'Iteration limit', type: 'number', min: 1, max: 1000, required: true }, { key: 'maxDurationMs', label: 'Maximum duration (ms)', type: 'number', min: 10, max: 3600000, required: true }, { key: 'delayMs', label: 'Delay between iterations (minimum 250 ms)', type: 'number', min: 250, max: 60000, required: true }]
       const section = makeEl('div', { class: 'inspector-section' })
       section.append(A.configFields({ fields }, node.config, A.renderAutomationEditor, A.markDirty), makeEl('p', { class: 'inspector-note', text: 'Use + Each on the canvas to build the loop body.' }))
       inspector.append(section)

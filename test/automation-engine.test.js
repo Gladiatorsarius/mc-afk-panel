@@ -74,7 +74,7 @@ async function main() {
   assert.equal(dry.locals.resolved, 'hello world')
   assert.deepEqual(marked, ['hello world'])
   assert.equal(dry.saved.count, 2)
-  assert.equal(dry.elapsed, 25)
+  assert.equal(dry.elapsed, 250, 'repeat dry runs enforce the 250 ms inter-iteration minimum')
 
   const bounded = fixture([
     { id: 'while', kind: 'while', config: {
@@ -94,7 +94,7 @@ async function main() {
     if (node.action === 'increment') run.saved.count += 1
   }))
   assert.equal(bounded.saved.count, 3)
-  assert.equal(bounded.elapsed, 180, '30ms condition loop + 150ms duration-bound loop')
+  assert.equal(bounded.elapsed, 1250, 'while/toggle dry runs clamp 0/10/50 ms delays to 250 ms between iterations')
   assert.ok(bounded.steps.some((step) => step.message.includes('stopped at 2 iterations')))
   assert.ok(bounded.steps.some((step) => step.message.includes('stopped at 120 ms')))
 

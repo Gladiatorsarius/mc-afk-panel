@@ -49,7 +49,9 @@ function attachSession(manager, bot, client) {
     intervals: new Map(),
     lastTime: null,
     actionChain: Promise.resolve(),
-    syntheticSound: false
+    syntheticSound: false,
+    toggleControls: new Set(),
+    togglePhysicsPrevious: null
   }
 
   function on(event, handler) {
@@ -233,7 +235,7 @@ function botOperand(client, path, itemName) {
   if (path === 'heldItem') return client.heldItem && client.heldItem.name ? client.heldItem.name : null
   if (path === 'inventoryOpen') {
     const window = client.currentWindow
-    return Boolean(window === client.inventory || (window && ['inventory', 'minecraft:inventory', 'generic.inventory'].includes(String(window.type || ''))))
+    return Boolean(client.automationInventoryOpen || window === client.inventory || (window && ['inventory', 'minecraft:inventory', 'generic.inventory'].includes(String(window.type || ''))))
   }
   if (path === 'containerOpen') return Boolean(client.currentWindow && client.currentWindow !== client.inventory)
   if (path === 'inventory.freeSlots') {
@@ -323,6 +325,29 @@ async function coreAction(manager, run, node, session) {
     if (!client) throw new Error(`${action} requires an online bot`)
     await session.enqueue(run, operation)
   }
+  const toggleControl = (control) => physical(`toggle ${control}`, async () => {
+    const next = !(client.controlState && client.controlState[control])
+    if (session.toggleControls.size === 0) session.togglePhysicsPrevious = client.physicsEnabled
+    if (next) session.toggleControls.add(control)
+    else session.toggleControls.delete(control)
+    client.setControlState(control, next)
+    client.physicsEnabled = session.toggleControls.size ? true : session.togglePhysicsPrevious
+  })
+  const pulseControl = (control, durationMs) => {
+    const previous = client && client.physicsEnabled
+    const previousControl = client && client.controlState ? Boolean(client.controlState[control]) : false
+    if (run.dryRun) return manager.engine.wait(run, durationMs).then(() => dry(`${control} for ${durationMs} ms`))
+    return physical(`${control} for ${durationMs} ms`, async () => {
+      client.physicsEnabled = true
+      try {
+        client.setControlState(control, true)
+        await manager.engine.wait(run, durationMs)
+      } finally {
+        try { client.setControlState(control, previousControl) } catch {}
+        client.physicsEnabled = previous
+      }
+    })
+  }
 
   switch (action) {
     case 'chat': {
@@ -358,6 +383,37 @@ async function coreAction(manager, run, node, session) {
       })
     case 'random_look':
       return physical('look in a random direction', () => client.look(Math.random() * Math.PI * 2, (Math.random() - 0.5) * Math.PI, true))
+    case 'left_click':
+      return physical('swing right arm', () => client.swingArm('right'))
+    case 'right_click':
+      return physical('activate held item', () => client.activateItem(false))
+    case 'toggle_sneak':
+      return toggleControl('sneak')
+    case 'toggle_sprint':
+      return toggleControl('sprint')
+    case 'jump':
+      return pulseControl('jump', config.durationMs)
+    case 'forward':
+      return pulseControl('forward', config.durationMs)
+    case 'backward':
+      return pulseControl('back', config.durationMs)
+    case 'hold_sneak':
+      return pulseControl('sneak', config.durationMs)
+    case 'ctrl':
+      return pulseControl('sprint', config.durationMs)
+    case 'open_inventory':
+      return physical('open player inventory screen', async () => {
+        // Java has no serverbound open-inventory packet; track the headless screen locally.
+        client.automationInventoryOpen = true
+      })
+    case 'hotbar_slot':
+      return physical(`select hotbar slot ${config.slot}`, () => client.setQuickBarSlot(Number(config.slot) - 1))
+    case 'swap_offhand':
+      return physical('swap held item with off-hand item', async () => {
+        const hand = client.getEquipmentDestSlot('hand')
+        const offhand = client.getEquipmentDestSlot('off-hand')
+        await client.moveSlotItem(hand, offhand)
+      })
     case 'move': {
       const previous = client && client.physicsEnabled
       if (run.dryRun) await manager.engine.wait(run, config.durationMs)
@@ -424,6 +480,7 @@ async function coreAction(manager, run, node, session) {
       })
     case 'close_window':
       return physical('close current container or GUI', async () => {
+        client.automationInventoryOpen = false
         if (client.currentWindow) await client.closeWindow(client.currentWindow)
       })
     case 'swing_arm':

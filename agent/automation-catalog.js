@@ -34,6 +34,10 @@ const securityFields = [
   list('approvedSenders', 'Approved original DM senders')
 ]
 const entry = (type, label, coverage, fields = [], warning = null) => ({ type, label, coverage, warning, fields, defaults: defaultsFor(fields) })
+const playerAction = (type, label, group, fields = []) => ({ ...entry(type, label, 'Core', fields, SERVER_RULE_WARNING), group })
+const PLAYER_ACTION_TYPES = ['left_click', 'right_click', 'toggle_sneak', 'toggle_sprint', 'jump', 'forward', 'backward', 'hold_sneak', 'ctrl', 'open_inventory', 'hotbar_slot', 'swap_offhand']
+const LOGIC_ACTION_TYPES = ['set_variable', 'increment_variable', 'clear_variable', 'cancel_run']
+const controlDuration = () => number('durationMs', 'Duration (ms)', 250, 250, 60000, { required: true })
 
 function defaultsFor(fields) {
   return Object.fromEntries(fields.filter((field) => hasOwn(field, 'default')).map((field) => [field.key,
@@ -100,6 +104,18 @@ const triggers = [
 ]
 
 const actions = [
+  playerAction('left_click', 'Left click', 'Mouse'),
+  playerAction('right_click', 'Right click', 'Mouse'),
+  playerAction('toggle_sneak', 'Toggle sneak', 'Movement'),
+  playerAction('toggle_sprint', 'Toggle sprint', 'Movement'),
+  playerAction('jump', 'Jump', 'Movement', [controlDuration()]),
+  playerAction('forward', 'Forward', 'Movement', [controlDuration()]),
+  playerAction('backward', 'Backward', 'Movement', [controlDuration()]),
+  playerAction('hold_sneak', 'Hold sneak', 'Movement', [controlDuration()]),
+  playerAction('ctrl', 'Ctrl (Strg)', 'Movement', [controlDuration()]),
+  playerAction('open_inventory', 'Open inventory', 'Inventory'),
+  playerAction('hotbar_slot', 'Hotbar slot 1–9', 'Inventory', [select('slot', 'Slot', ['1', '2', '3', '4', '5', '6', '7', '8', '9'], '1', { required: true })]),
+  playerAction('swap_offhand', 'Swap offhand', 'Inventory'),
   entry('chat', 'Chat', 'Core', [text('text', 'Message or command', { required: true, maxLength: 512 }), ...securityFields], SERVER_RULE_WARNING),
   entry('whisper', 'Whisper', 'Core', [text('target', 'Target player', { required: true }), text('text', 'Message', { required: true, maxLength: 512 })]),
   entry('command', 'Command with optional matching reply', 'Core + Panel', [
@@ -252,7 +268,7 @@ const conditionBlocks = [
   { id: 'run', group: 'Values', label: 'Run variable', source: 'run', valueType: 'any' },
   { id: 'constant', group: 'Values', label: 'Constant', source: 'constant', valueType: 'any' }
 ]
-const CATALOG = { triggers, actions, controls, botOperands, operators, conditionBlocks }
+const CATALOG = { triggers, actions, controls, botOperands, operators, conditionBlocks, playerActionTypes: [...PLAYER_ACTION_TYPES], logicActionTypes: [...LOGIC_ACTION_TYPES] }
 const triggerSpecs = new Map(triggers.map((item) => [item.type, item]))
 const actionSpecs = new Map(actions.map((item) => [item.type, item]))
 const botOperandSpecs = new Map(botOperands.map((item) => [item.path, item]))
@@ -363,11 +379,11 @@ function validateCondition(input) {
 
 function validateLoop(node, kind) {
   const config = normalizeConfig({ type: kind, fields: kind === 'repeat'
-    ? [number('count', 'Iteration count', 1, 1, 1000, { required: true }), number('delayMs', 'Delay', 100, 0, 60000)]
+    ? [number('count', 'Iteration count', 1, 1, 1000, { required: true }), number('delayMs', 'Delay (minimum 250 ms)', 250, 0, 60000)]
     : [
         number('maxIterations', 'Iteration limit', 100, 1, 1000, { required: true }),
         number('maxDurationMs', 'Maximum duration', 60000, 10, 3600000, { required: true }),
-        number('delayMs', 'Inter-iteration delay', 1000, 0, 60000, { required: true })
+        number('delayMs', 'Inter-iteration delay (minimum 250 ms)', 1000, 0, 60000, { required: true })
       ] }, node.config)
   if (kind === 'repeat' && !hasOwn(node.config || {}, 'count')) throw new Error('repeat iteration count is mandatory')
   if (kind !== 'repeat') {
@@ -375,6 +391,7 @@ function validateLoop(node, kind) {
       if (!hasOwn(node.config || {}, key)) throw new Error(`${kind} ${key} is mandatory`)
     }
   }
+  config.delayMs = Math.max(250, config.delayMs)
   return config
 }
 

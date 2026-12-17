@@ -2,6 +2,8 @@
 
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
 const BLOCKED_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
+const MIN_LOOP_DELAY_MS = 250
+const loopDelay = (node) => Math.max(MIN_LOOP_DELAY_MS, Number.isFinite(node.config.delayMs) ? node.config.delayMs : MIN_LOOP_DELAY_MS)
 
 class RunCancelled extends Error {
   constructor() {
@@ -200,8 +202,8 @@ class AutomationEngine {
       this.check(run)
       this.log(run, `Repeat ${iteration + 1}/${node.config.count}`, { nodeId: node.id })
       await this.executeNodes(run, node.body, effects)
-      if (iteration + 1 < node.config.count && node.config.delayMs > 0) {
-        await this.wait(run, node.config.delayMs)
+      if (iteration + 1 < node.config.count) {
+        await this.wait(run, loopDelay(node))
       }
     }
   }
@@ -226,8 +228,8 @@ class AutomationEngine {
       iteration += 1
       this.log(run, `While iteration ${iteration}`, { nodeId: node.id })
       await this.executeNodes(run, node.body, effects)
-      if (iteration < node.config.maxIterations && this.elapsed(run, started) < node.config.maxDurationMs && node.config.delayMs > 0) {
-        await this.wait(run, node.config.delayMs)
+      if (iteration < node.config.maxIterations && this.elapsed(run, started) < node.config.maxDurationMs) {
+        await this.wait(run, loopDelay(node))
       }
     }
   }
@@ -250,8 +252,8 @@ class AutomationEngine {
         iteration += 1
         this.log(run, `Toggle iteration ${iteration}`, { nodeId: node.id })
         await this.executeNodes(run, node.body, effects)
-        if (iteration < node.config.maxIterations && this.elapsed(run, started) < node.config.maxDurationMs && node.config.delayMs > 0) {
-          await this.wait(run, node.config.delayMs)
+        if (iteration < node.config.maxIterations && this.elapsed(run, started) < node.config.maxDurationMs) {
+          await this.wait(run, loopDelay(node))
         }
       }
       this.log(run, `Toggle stopped at ${node.config.maxIterations} iterations`, { nodeId: node.id })

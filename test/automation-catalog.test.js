@@ -31,6 +31,9 @@ function valid() {
 const normalized = validateAutomation(valid())
 assert.equal(normalized.nodes.length, 5)
 assert.equal(normalized.trigger.type, 'run')
+for (const kind of ['repeat', 'while', 'toggle']) {
+  assert.equal(normalized.nodes.find((node) => node.kind === kind).config.delayMs, 250, `${kind} clamps previously saved sub-minimum delays`)
+}
 assert.throws(() => validateAutomation({ ...valid(), nodes: [{ id: 'repeat', kind: 'repeat', config: {}, body: [] }] }), /count is mandatory/)
 assert.throws(() => validateAutomation({ ...valid(), nodes: [{ id: 'while', kind: 'while', config: { condition: condition(), maxIterations: 2, maxDurationMs: 1000 }, body: [] }] }), /delayMs is mandatory/)
 assert.throws(() => validateAutomation({ ...valid(), nodes: [logNode('same'), logNode('same')] }), /unique/)
