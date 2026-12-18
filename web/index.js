@@ -130,9 +130,9 @@ function signedSessionId(req) {
   return valid ? sessionId : null
 }
 
-function verifiedSessionId(req) {
+function verifiedSessionId(req, passive = false) {
   const sessionId = signedSessionId(req)
-  if (!sessionId || !sessions.verify(sessionId)) return null
+  if (!sessionId || !(passive ? sessions.verifyPassive(sessionId) : sessions.verify(sessionId))) return null
   return sessionId
 }
 
@@ -194,6 +194,17 @@ function requireJson(req, res, next) {
 
 function requireSession(req, res, next) {
   const sessionId = verifiedSessionId(req)
+  if (!sessionId) return res.status(401).json({ error: 'not signed in' })
+  req.sessionId = sessionId
+  next()
+}
+
+function requirePassiveSession(req, res, next) {
+  res.setHeader('Cache-Control', 'no-store')
+  if (req.headers.origin && !ALLOWED_ORIGINS.has(req.headers.origin)) {
+    return res.status(403).json({ error: 'origin not allowed' })
+  }
+  const sessionId = verifiedSessionId(req, true)
   if (!sessionId) return res.status(401).json({ error: 'not signed in' })
   req.sessionId = sessionId
   next()
@@ -288,6 +299,16 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
   }
   res.setHeader('Set-Cookie', clearSessionCookie())
   res.json({ ok: true })
+})
+
+// Automatic Console reads and browser event reconnects are not user activity.
+app.get(/^\/api\/events$/, requirePassiveSession, (req, res) => proxy(req, res, '/events'))
+app.get(/^\/api\/bots\/[A-Za-z0-9_-]{1,64}\/logs$/, requirePassiveSession, (req, res) => {
+  proxy(req, res, req.originalUrl.slice(4))
+})
+app.get(/^\/api\/(?:health|state)$/, (req, res, next) => {
+  if (req.method !== 'GET' || req.query.passive !== '1') return next()
+  return requirePassiveSession(req, res, () => proxy(req, res, req.path.slice(4)))
 })
 
 app.all('/api/*', requireSession, (req, res) => {

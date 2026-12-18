@@ -107,6 +107,20 @@ async function main() {
     manager.tick()
     await waitFor(() => clients.length === 2 && manager.runtime(bot).status === 'online', 'bot did not reconnect')
     await waitFor(() => clients[1].chats.length === 1, 'on-join command did not repeat after reconnect')
+    assert.equal(manager.runtime(bot).bot, clients[1])
+    bot.settings.detailedLogs = true
+    clients[1].emit('message', 'first replacement message', 'system')
+    clients[0].emit('end', 'stale close from replaced socket')
+    clients[0].emit('message', 'stale chat from replaced socket', 'system')
+    clients[0].emit('kicked', 'stale kick from replaced socket')
+    clients[0].emit('error', new Error('stale error from replaced socket'))
+    clients[0].options.onMsaCode({ user_code: 'SYNTHETIC-CODE-MUST-NOT-LOG' })
+    clients[1].emit('message', 'second replacement message', 'system')
+    assert.equal(manager.runtime(bot).bot, clients[1])
+    assert.equal(manager.runtime(bot).status, 'online')
+    assert.equal(state.accounts[0].needsLogin, false)
+    assert.deepEqual(manager.botLogs(bot, 'chat').map((line) => line.text), ['first replacement message', 'second replacement message'])
+    assert.doesNotMatch(JSON.stringify(manager.botLogs(bot, 'debug')), /stale|SYNTHETIC-CODE-MUST-NOT-LOG/)
     manager.stop(bot)
     manager.tick()
     assert.equal(bot.desiredState, 'stopped')
@@ -163,14 +177,17 @@ async function main() {
     mineflayer.createBot = () => {
       const client = new FakeClient({ physicsEnabled: false })
       setImmediate(() => {
-        client.emit('kicked', 'Please wait before reconnecting')
+        const reason = { type: 'compound', value: { text: { type: 'string', value: 'Please wait before reconnecting' }, color: { type: 'string', value: 'red' } } }
+        client.emit('kicked', reason)
         client.end()
       })
       return client
     }
+    joinState.servers[0].version = '1.21.8'
     joinManager.start(joinState.bots[0])
     joinManager.tick()
     await waitFor(() => joinManager.runtime(joinState.bots[0]).status === 'scheduled', 'join kick did not schedule a retry')
+    assert.ok(joinManager.botLogs(joinState.bots[0], 'debug').some((line) => line.text === 'join rejected: Please wait before reconnecting'))
     const joinRetry = joinManager.runtime(joinState.bots[0]).retryAt - Date.now()
     assert.ok(joinRetry >= 59000 && joinRetry <= 73000, `join retry below its floor or above 72s: ${joinRetry}`)
     console.log(`join-kick retry: ${joinRetry}ms (60s floor, up to +20% jitter)`)

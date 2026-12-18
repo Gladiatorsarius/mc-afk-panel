@@ -16,6 +16,7 @@
   "dependencies": {
     "express": "^4.21.2",
     "minecraft-data": "^3.120.0",
-    "mineflayer": "^4.39.1"
+    "mineflayer": "^4.39.1",
+    "prismarine-chat": "^1.13.0"
   }
 }

@@ -14,6 +14,7 @@ class FakeClient extends EventEmitter {
     super()
     this.options = options
     this.username = 'FakeBot'
+    this.player = { uuid: '01234567-89ab-cdef-0123-456789abcdef' }
     this.physicsEnabled = options.physicsEnabled
     this.chats = []
     this.looks = 0
@@ -138,8 +139,9 @@ async function main() {
     assert.equal(clients[0].physicsEnabled, false)
     assert.equal(clients[1].physicsEnabled, false)
     assert.equal(webhookCalls.length, 0)
-    clients[0].emit('chat', 'Steve', 'hello')
-    assert.equal(logs.some((line) => line.includes('<Steve> hello')), false)
+    clients[0].emit('message', 'not collected', 'system')
+    assert.deepEqual(manager.botLogs(bot, 'chat'), [])
+    assert.ok(manager.botLogs(bot, 'debug').every((line) => line.type === 'activity'))
 
     bot.settings.antiIdle = true
     manager.applySettings(bot)
@@ -174,8 +176,42 @@ async function main() {
     assert.deepEqual(clients[2].chats.map((entry) => entry.command), ['/join', '/extra-one', '/extra-two'])
     assert.equal(webhookCalls.filter((call) => call.payload.event === 'online' && call.payload.botId === bot.id).length, 1)
     assert.equal(webhookCalls.some((call) => call.payload.botId === other.id), false)
-    clients[2].emit('chat', 'Steve', 'details')
-    assert.ok(logs.some((line) => line.includes('<Steve> details')))
+    const active = clients[2]
+    active.emit('chat', 'Steve', 'old regex event')
+    active.emit('message', 'Action bar', 'game_info')
+    active.emit('message', 'Local echo simulation', 'local')
+    active.emit('message', 'Self echo by sender ID', 'chat', '0123456789ABCDEF0123456789ABCDEF')
+    active.emit('message', '  [Plots]  Spacing & <tags>\nkept', 'system')
+    active.emit('message', { toString: () => 'signed', unsigned: 'visible' }, 'chat', 'another-sender')
+    assert.deepEqual(manager.command([bot.id], '/warp  My_Market token=FAKE_COMMAND_VALUE'), [bot.id])
+    active.chat = () => { throw new Error('fake auth header that must not be recorded') }
+    assert.deepEqual(manager.command([bot.id], '/warp failed'), [])
+    active.emit('message', '[Unlabeled server echo] /warp  My_Market', 'system')
+    assert.deepEqual(manager.botLogs(bot, 'chat').map((line) => line.text), [
+      '  [Plots]  Spacing & <tags>\nkept', 'visible', '[Unlabeled server echo] /warp  My_Market'
+    ])
+    assert.deepEqual(manager.botLogs(bot, 'debug').filter((line) => line.type === 'command').map((line) => line.text), [
+      'sent (on join): /join', 'sent (on join): /extra-one', 'sent (on join): /extra-two',
+      'sent (manual): /warp  My_Market token=FAKE_COMMAND_VALUE', 'not sent (manual): /warp failed'
+    ])
+    assert.deepEqual(manager.botLogs(other, 'chat'), [])
+    assert.ok(manager.botLogs(other, 'debug').every((line) => line.type === 'activity'))
+    assert.doesNotMatch(logs.join('\n'), /FAKE_COMMAND_VALUE|Spacing &|fake auth header|\/extra-one/)
+    assert.doesNotMatch(JSON.stringify(manager.botLogs(bot, 'debug')), /fake auth header/)
+
+    for (let i = 0; i < 101; i++) active.emit('message', `line ${i}`, 'system')
+    assert.equal(manager.botLogs(bot, 'chat').length, 100)
+    assert.equal(manager.botLogs(bot, 'chat')[0].text, 'line 1')
+    for (let i = 0; i < 101; i++) manager.logBot(bot, `activity ${i}`)
+    assert.equal(manager.botLogs(bot, 'debug').length, 100)
+    assert.equal(manager.botLogs(bot, 'debug')[0].text, 'activity 1')
+    assert.equal(manager.botLogs(bot, 'chat')[0].text, 'line 1')
+    active.emit('message', 'x'.repeat(5000), 'system')
+    assert.equal(manager.botLogs(bot, 'chat').at(-1).text.length, 4096)
+    assert.ok(manager.botLogs(bot, 'chat').at(-1).text.endsWith('…'))
+    bot.settings.detailedLogs = false
+    active.emit('message', 'disabled', 'system')
+    assert.notEqual(manager.botLogs(bot, 'chat').at(-1).text, 'disabled')
 
     webhooks.send = async () => { throw new Error('expected webhook failure') }
     manager.notify(bot, 'test')

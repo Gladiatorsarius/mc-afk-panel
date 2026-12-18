@@ -40,10 +40,14 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 2. Add a Java server. The panel status-pings it and stores a concrete supported protocol version.
 3. Optionally choose a signed-in account on the server row and run **Check versions**. This on-demand probe makes one real join per supported stable Minecraft release from 1.20 onward, sequentially, and stores the versions that reached spawn with a completion timestamp. Re-run it whenever server or dependency support changes.
 4. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
-5. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
+5. Use the bot controls for start/stop, one/all chat commands, and bulk start/stop. Open a bot’s **Console** for its **Chat** and **Debug** views.
 6. Select a bot and open **Bot settings** to configure only that bot. The version dropdown defaults to **Auto**; an explicit choice is available only after that bot's server accepted it in a completed probe. Its console and overview are in the same workspace.
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
+
+**Chat** shows incoming server chat and plugin chat as plain text, without action bar messages or local command echoes. If the server identifies a message as the bot’s own, it is excluded. Unlabeled server/plugin messages are still incoming messages. **Debug** shows the connection lifecycle, including join attempts and rejection reasons, and includes the same incoming chat when collected. **Detailed chat and command logs** is off by default and controls collection of incoming chat and outgoing manual and on-join command text. A command marked sent was submitted to the local client; it does not mean the server accepted it.
+
+Debug shows commands in full to signed-in panel users. Do not put secrets in commands. Each view retains up to 100 entries in agent memory; long entries are capped, and history is lost when the agent restarts. Chat and the outgoing command feed are not written to the service log or saved as a log file.
 
 ### Rules the panel enforces
 

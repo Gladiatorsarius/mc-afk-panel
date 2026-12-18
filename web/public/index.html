@@ -132,11 +132,16 @@
 
             <section id="bot-tab-console" class="card tab-panel" role="tabpanel" hidden>
               <h3>Console</h3>
+              <div class="tabs console-tabs" role="group" aria-label="Console view">
+                <button type="button" class="tab active" data-console-view="chat" aria-pressed="true" aria-controls="bot-console-output">Chat</button>
+                <button type="button" class="tab" data-console-view="debug" aria-pressed="false" aria-controls="bot-console-output">Debug</button>
+              </div>
+              <p class="muted small console-explainer" id="console-explainer">Messages received from the server.</p>
               <form id="detail-command-form" class="row console-command">
                 <input id="detail-command-text" aria-label="Command for selected bot" placeholder="Send a chat command to this bot" required maxlength="256">
                 <button type="submit">Send</button>
               </form>
-              <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
+              <pre id="bot-console-output" class="console-output" aria-label="Chat history" tabindex="0"></pre>
             </section>
 
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>

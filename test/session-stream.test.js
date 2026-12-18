@@ -37,11 +37,11 @@ function freePort() {
   })
 }
 
-function request({ port, path: requestPath, method = 'GET', cookie, body }) {
+function request({ port, path: requestPath, method = 'GET', cookie, body, origin }) {
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
   const headers = {}
   if (cookie) headers.cookie = cookie
-  if (method !== 'GET') headers.origin = `http://127.0.0.1:${port}`
+  if (origin || method !== 'GET') headers.origin = origin || `http://127.0.0.1:${port}`
   if (payload) {
     headers['content-type'] = 'application/json'
     headers['content-length'] = payload.length
@@ -101,6 +101,9 @@ function startFakeAgent(socketPath) {
   return new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(socketPath, () => resolve({
+      dropStreams() {
+        for (const socket of sockets) socket.destroy()
+      },
       close() {
         for (const socket of sockets) socket.destroy()
         return new Promise((done) => server.close(done))
@@ -187,9 +190,37 @@ async function runCase(label, env) {
     assert.equal(login.status, 200, login.text)
     const cookie = String(login.headers['set-cookie'][0]).split(';')[0]
 
+    const sessionsPath = path.join(dataDir, 'sessions.json')
+    const before = fs.readFileSync(sessionsPath, 'utf8')
+    const initialStat = fs.statSync(sessionsPath)
     stream = await openStream(port, cookie)
     assert.equal(stream.closed, false, `${label}: stream must be open before the session deadline`)
+    agent.dropStreams()
+    await waitFor(() => stream.closed, 'first event stream did not drop')
+    stream = await openStream(port, cookie)
+    assert.equal(stream.closed, false, 'event stream did not reconnect before expiry')
+
+    const reads = ['/api/bots/0123456789abcdef/logs?view=debug', '/api/health?passive=1', '/api/state?passive=1']
+    for (let i = 0; i < 3; i++) {
+      await delay(30)
+      for (const path of reads) {
+        const res = await request({ port, path, cookie })
+        assert.equal(res.status, 200)
+        assert.equal(res.headers['cache-control'], 'no-store')
+      }
+    }
+    for (const path of reads) {
+      const res = await request({ port, path, cookie, origin: 'https://unexpected-origin.invalid' })
+      assert.equal(res.status, 403)
+    }
+    assert.equal(fs.readFileSync(sessionsPath, 'utf8'), before, 'automatic Console requests advanced session activity')
+    const after = fs.statSync(sessionsPath)
+    assert.equal(after.ino, initialStat.ino, 'automatic Console requests replaced the sessions file')
+    assert.equal(after.mtimeMs, initialStat.mtimeMs, 'automatic Console requests rewrote the sessions file')
     await waitFor(() => stream.closed, `${label}: open stream did not close at the session deadline`, 4000)
+    for (const path of [...reads, '/api/events']) {
+      assert.equal((await request({ port, path, cookie })).status, 401, 'expired session can still access Console data')
+    }
     const sessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
     assert.deepEqual(sessions, {}, `${label}: expired session must be deleted from disk`)
   } catch (err) {
@@ -244,7 +275,7 @@ async function runRevocationPersistenceFailure(label, route) {
 }
 
 async function main() {
-  await runCase('idle', { PANEL_TEST_SESSION_IDLE_MS: '300' })
+  await runCase('idle', { PANEL_TEST_SESSION_IDLE_MS: '650' })
   await runCase('absolute', { PANEL_TEST_SESSION_ABSOLUTE_MS: '1200' })
   await runRevocationPersistenceFailure('logout', '/api/logout')
   await runRevocationPersistenceFailure('logout-everywhere', '/api/logout-everywhere')
