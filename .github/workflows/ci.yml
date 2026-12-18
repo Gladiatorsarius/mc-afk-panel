@@ -54,4 +54,5 @@ jobs:
       - if: steps.script-namespaces.outputs.available == 'false'
         name: Verify Chromium flows with the fake bot and VM/RPC fixture only
         run: PANEL_BROWSER_FIXTURE_RUNNER=1 npm run test:browser
+      - run: npm run test:viewer
       - run: npm audit --omit=dev --audit-level=high

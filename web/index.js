@@ -22,6 +22,9 @@ const HOST = '127.0.0.1'
 const PORT = Number(process.env.PANEL_PORT || 3005)
 const SECURE = process.env.PANEL_SECURE === '1'
 const COOKIE = 'panel_session'
+const VIEWER_ASSETS = path.join(__dirname, 'viewer-assets')
+const VIEWER_TYPES = new Map([['renderer.js', 'application/javascript'], ['worker.js', 'application/javascript'],
+  ['models.json', 'application/json'], ['atlas.png', 'image/png'], ['third-party-notices.txt', 'text/plain']])
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
 const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
 const PUBLIC_ORIGIN = process.env.PANEL_PUBLIC_ORIGIN || ''
@@ -197,7 +200,7 @@ app.disable('x-powered-by')
 app.use((req, res, next) => {
   const host = String(req.headers.host || '')
   if (!ALLOWED_HOSTS.has(host)) return res.status(403).json({ error: 'host not allowed' })
-  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'no-referrer')
   res.setHeader('X-Frame-Options', 'DENY')
@@ -224,13 +227,14 @@ function requireSession(req, res, next) {
   next()
 }
 
-function proxy(req, res, agentPath) {
+function proxy(req, res, agentPath, liveView = false) {
   trackResponse(req.sessionId, res)
   const body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : null
   const headers = {
     accept: req.headers.accept || 'application/json',
     'x-panel-session-id': req.sessionId
   }
+  if (liveView) headers['x-panel-live-view'] = '1'
   if (body) {
     headers['content-type'] = 'application/json'
     headers['content-length'] = Buffer.byteLength(body)
@@ -246,6 +250,11 @@ function proxy(req, res, agentPath) {
       if (key === 'connection' || key === 'keep-alive' || key === 'transfer-encoding') continue
       res.setHeader(key, value)
     }
+    upstreamRes.on('error', () => {
+      // A stopped agent should close EventSource cleanly so it can reconnect.
+      if (agentPath.split('?')[0] === '/events') res.end()
+      else res.destroy()
+    })
     upstreamRes.pipe(res)
   })
   upstream.on('error', (err) => {
@@ -313,6 +322,44 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
   }
   res.setHeader('Set-Cookie', clearSessionCookie(req))
   res.json({ ok: true })
+})
+
+function requirePanelFetch(req, res, next) {
+  const fetchSite = req.get('Sec-Fetch-Site')
+  const origin = req.get('Origin')
+  const originMismatch = origin && (publicRequest(req) ? origin !== PUBLIC_ORIGIN : !ALLOWED_ORIGINS.has(origin))
+  if ((fetchSite && fetchSite !== 'same-origin') || originMismatch) {
+    return res.status(403).json({ error: 'same-origin browser request required' })
+  }
+  next()
+}
+
+app.get('/api/bots/:id/live-view', requireSession, requirePanelFetch, (req, res) => {
+  // Express may route HEAD through GET. HEAD must never start a viewer.
+  if (req.method !== 'GET') return res.sendStatus(405)
+  if (!/^[a-zA-Z0-9_-]{1,120}$/.test(req.params.id)) return res.sendStatus(404)
+  proxy(req, res, `/bots/${req.params.id}/live-view`, true)
+})
+
+app.get('/viewer-assets/:name', requireSession, requirePanelFetch, (req, res, next) => {
+  const type = VIEWER_TYPES.get(req.params.name)
+  if (!type) return res.sendStatus(404)
+  res.setHeader('Cache-Control', 'private, no-cache')
+  res.vary('Accept-Encoding')
+  const file = path.join(VIEWER_ASSETS, req.params.name)
+  const gzip = type.startsWith('application/') && req.acceptsEncodings('gzip')
+  // Generated content is immutable while deployed; do not expose any adjacent
+  // file or fall back to an alternate route if the optional build is missing.
+  res.sendFile(gzip ? `${file}.gz` : file, {
+    headers: { 'Content-Type': type, ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) }
+  }, error => {
+    if (!error) return
+    if (res.headersSent) res.destroy()
+    else if (error.code === 'ENOENT') {
+      res.removeHeader('Content-Encoding')
+      res.status(404).json({ error: 'Live View assets not installed' })
+    } else next(error)
+  })
 })
 
 app.all('/api/*', requireSession, (req, res) => {
