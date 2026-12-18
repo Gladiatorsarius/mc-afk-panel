@@ -838,6 +838,10 @@ async function route(req, res) {
       return sendJson(res, 200, { ok: true })
     }
 
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/inventory`) {
+      return sendJson(res, 200, botManager.inventory(bot))
+    }
+
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
       return sendJson(res, 200, { lines: [...botManager.runtime(bot).lines] })
     }

@@ -113,6 +113,43 @@ async function main() {
     assert.equal(manager.runtime(bot).status, 'offline')
     assert.equal(clients.length, 2)
 
+    const swapState = fixture('')
+    swapState.servers[0].version = '1.21.8'
+    const { manager: swap, events: swapEvents } = managerFor(swapState)
+    managers.push(swap)
+    const swapClients = []
+    mineflayer.createBot = (options) => {
+      const client = new FakeClient(options)
+      client.version = options.version
+      client.inventory = Object.assign(new EventEmitter(), { slots: Array(46).fill(null) })
+      client.inventory.slots[9] = { displayName: swapClients.length ? 'Replacement inventory' : 'Old inventory', count: 1 }
+      if (!swapClients.length) client.quit = () => {} // Its end arrives after the replacement starts.
+      swapClients.push(client)
+      setImmediate(() => {
+        client.emit('setWindowItems:0')
+        client.emit('spawn')
+      })
+      return client
+    }
+    const swapBot = swapState.bots[0]
+    swap.start(swapBot)
+    swap.tick()
+    await waitFor(() => swap.describe(swapBot).status === 'online', 'first client did not spawn')
+    assert.equal(swap.inventory(swapBot).slots[9].name, 'Old inventory')
+    swap.stop(swapBot)
+    swap.start(swapBot)
+    swap.tick()
+    await waitFor(() => swapClients.length === 2 && swap.describe(swapBot).status === 'online', 'replacement client did not spawn')
+    const resetsBefore = swapEvents.filter((e) => e.type === 'inventory-reset').length
+    swapClients[0].emit('error', new Error('late old error'))
+    swapClients[0].emit('kicked', 'late old kick')
+    swapClients[0].end()
+    assert.equal(swap.describe(swapBot).status, 'online')
+    assert.equal(swap.describe(swapBot).lastError, null)
+    assert.equal(swap.runtime(swapBot).bot, swapClients[1])
+    assert.equal(swap.inventory(swapBot).slots[9].name, 'Replacement inventory')
+    assert.equal(swapEvents.filter((e) => e.type === 'inventory-reset').length, resetsBefore)
+
     const pinState = fixture('')
     pinState.servers[0].versionCheck = { acceptedVersions: ['1.21.2'], checkedAt: Date.now(), candidates: ['1.21.2'], lastRun: null }
     pinState.bots[0].settings.version = '1.21.2'

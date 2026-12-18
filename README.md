@@ -60,6 +60,7 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
 4. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
 5. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
 6. Select a bot and open **Bot settings** to configure only that bot. The version dropdown defaults to **Auto**; an explicit choice is available only after that bot's server accepted it in a completed probe. Its console and overview are in the same workspace.
+7. Open **Inventory** for a connected Minecraft 1.21.8 bot to see its armor, offhand, backpack, hotbar and personal crafting slots. The tab updates while visible and highlights the selected hotbar slot. It never shows chest contents or changes items or the bot's selection. Other versions are not enabled for this tab.
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
 
