@@ -3,11 +3,11 @@
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const { validatePassword } = require('./password-policy')
 
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(__dirname, '..', 'data')
 const PASSWORD_FILE = path.join(DATA_DIR, 'password.json')
 const SECRET_FILE = path.join(DATA_DIR, 'session-secret')
-const MIN_LENGTH = 8
 
 function readHidden(query) {
   return new Promise((resolve) => {
@@ -69,8 +69,9 @@ async function main() {
       }
     }
   }
-  if (password.length < MIN_LENGTH) {
-    console.error(`Password must be at least ${MIN_LENGTH} characters.`)
+  const policyError = validatePassword(password)
+  if (policyError) {
+    console.error(policyError)
     process.exit(1)
   }
 

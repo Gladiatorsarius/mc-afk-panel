@@ -5,6 +5,13 @@ const http = require('http')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const {
+  SESSION_ABSOLUTE_MS: DEFAULT_SESSION_ABSOLUTE_MS,
+  normalizeIp,
+  createSessionStore,
+  createLoginLimiter,
+  createSecurityLog
+} = require('./security')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -15,11 +22,28 @@ const HOST = '127.0.0.1'
 const PORT = Number(process.env.PANEL_PORT || 3005)
 const SECURE = process.env.PANEL_SECURE === '1'
 const COOKIE = 'panel_session'
-const SESSION_MS = 7 * 24 * 60 * 60 * 1000
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
 const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
 
+function positiveMs(value) {
+  const ms = Number(value)
+  return Number.isFinite(ms) && ms > 0 ? ms : 0
+}
+
+const SESSION_IDLE_MS = positiveMs(process.env.PANEL_TEST_SESSION_IDLE_MS)
+const SESSION_ABSOLUTE_MS = positiveMs(process.env.PANEL_TEST_SESSION_ABSOLUTE_MS) || DEFAULT_SESSION_ABSOLUTE_MS
+
 fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
+// Track proxied responses so revoked or expired sessions close their live streams.
+const activeResponses = new Map()
+const sessions = createSessionStore({
+  file: path.join(DATA_DIR, 'sessions.json'),
+  idleMs: SESSION_IDLE_MS || undefined,
+  absoluteMs: SESSION_ABSOLUTE_MS,
+  onExpire(id) { endResponses([id]) }
+})
+const loginLimiter = createLoginLimiter({ file: path.join(DATA_DIR, 'login-attempts.json') })
+const securityLog = createSecurityLog({ file: path.join(DATA_DIR, 'security.log') })
 
 // ---- credentials -----------------------------------------------------------
 
@@ -69,12 +93,17 @@ function sign(sessionId, exp) {
   return crypto.createHmac('sha256', secret).update(`session:${sessionId}:${exp}`).digest('base64url')
 }
 
-function makeCookie() {
+function createSessionCookie() {
   const sessionId = crypto.randomBytes(18).toString('base64url')
-  const exp = Date.now() + SESSION_MS
+  const exp = Date.now() + SESSION_ABSOLUTE_MS
   const signature = sign(sessionId, exp)
   if (!signature) return null
-  return `${COOKIE}=${sessionId}.${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_MS / 1000)}${SECURE ? '; Secure' : ''}`
+  sessions.create(sessionId)
+  return `${COOKIE}=${sessionId}.${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_ABSOLUTE_MS / 1000)}${SECURE ? '; Secure' : ''}`
+}
+
+function clearSessionCookie() {
+  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${SECURE ? '; Secure' : ''}`
 }
 
 function parseCookies(header) {
@@ -87,7 +116,7 @@ function parseCookies(header) {
   return out
 }
 
-function verifiedSessionId(req) {
+function signedSessionId(req) {
   const value = parseCookies(req.headers.cookie)[COOKIE]
   if (!value) return null
   const [sessionId, expText, signature, extra] = value.split('.')
@@ -101,28 +130,39 @@ function verifiedSessionId(req) {
   return valid ? sessionId : null
 }
 
+function verifiedSessionId(req) {
+  const sessionId = signedSessionId(req)
+  if (!sessionId || !sessions.verify(sessionId)) return null
+  return sessionId
+}
+
 function authenticated(req) {
   return verifiedSessionId(req) !== null
 }
 
-// ---- global login failure limiter ------------------------------------------
-
-const limiter = { failures: 0, firstFailure: 0, lockedUntil: 0 }
-const LIMIT = 5
-const LIMIT_WINDOW_MS = 60 * 1000
-
-function limiterBlocked() {
-  return limiter.lockedUntil > Date.now()
+function clientIp(req) {
+  return normalizeIp(req.socket && req.socket.remoteAddress)
 }
 
-function limiterFail() {
-  const now = Date.now()
-  if (!limiter.firstFailure || now - limiter.firstFailure > LIMIT_WINDOW_MS) {
-    limiter.firstFailure = now
-    limiter.failures = 0
+function trackResponse(sessionId, res) {
+  let set = activeResponses.get(sessionId)
+  if (!set) {
+    set = new Set()
+    activeResponses.set(sessionId, set)
   }
-  limiter.failures += 1
-  if (limiter.failures >= LIMIT) limiter.lockedUntil = now + LIMIT_WINDOW_MS
+  set.add(res)
+  res.on('close', () => {
+    set.delete(res)
+    if (!set.size) activeResponses.delete(sessionId)
+  })
+}
+
+function endResponses(sessionIds) {
+  for (const sessionId of sessionIds) {
+    const set = activeResponses.get(sessionId)
+    if (!set) continue
+    for (const res of [...set]) res.destroy()
+  }
 }
 
 // ---- app -------------------------------------------------------------------
@@ -160,6 +200,7 @@ function requireSession(req, res, next) {
 }
 
 function proxy(req, res, agentPath) {
+  trackResponse(req.sessionId, res)
   const body = req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : null
   const headers = {
     accept: req.headers.accept || 'application/json',
@@ -198,24 +239,54 @@ app.get('/api/session', (req, res) => {
 })
 
 app.post('/api/login', requireJson, (req, res) => {
-  if (limiterBlocked()) {
-    return res.status(429).json({ error: 'too many attempts', retryAfter: Math.ceil((limiter.lockedUntil - Date.now()) / 1000) })
+  const ip = clientIp(req)
+  const lockedUntil = loginLimiter.blockedUntil(ip)
+  if (lockedUntil) {
+    const retryAfter = Math.ceil((lockedUntil - Date.now()) / 1000)
+    res.setHeader('Retry-After', String(retryAfter))
+    return res.status(429).json({ error: 'too many attempts', retryAfter })
   }
   const password = typeof req.body.password === 'string' ? req.body.password : ''
   if (!loadCredentials().secret) return res.status(503).json({ error: 'password not set; run npm run set-password' })
   if (!password || !verifyPassword(password)) {
-    limiterFail()
+    const result = loginLimiter.fail(ip)
+    securityLog.write('login_failed', ip)
+    if (result.locked) securityLog.write('login_locked', ip)
     return res.status(401).json({ error: 'invalid password' })
   }
-  limiter.failures = 0
-  limiter.lockedUntil = 0
-  const cookie = makeCookie()
+  loginLimiter.succeed(ip)
+  securityLog.write('login_success', ip)
+  const cookie = createSessionCookie()
+  if (!cookie) return res.status(503).json({ error: 'password not set; run npm run set-password' })
   res.setHeader('Set-Cookie', cookie)
   res.json({ ok: true })
 })
 
+function revocationFailure(res, action, err) {
+  console.error(`${action} session revocation was not persisted: ${err.message}`)
+  res.setHeader('Set-Cookie', clearSessionCookie())
+  return res.status(500).json({ error: `${action} failed: session revocation could not be persisted` })
+}
+
 app.post('/api/logout', requireJson, requireSession, (req, res) => {
-  res.setHeader('Set-Cookie', `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${SECURE ? '; Secure' : ''}`)
+  endResponses([req.sessionId])
+  try {
+    sessions.delete(req.sessionId)
+  } catch (err) {
+    return revocationFailure(res, 'logout', err)
+  }
+  res.setHeader('Set-Cookie', clearSessionCookie())
+  res.json({ ok: true })
+})
+
+app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
+  endResponses([...activeResponses.keys()])
+  try {
+    sessions.deleteAll()
+  } catch (err) {
+    return revocationFailure(res, 'logout everywhere', err)
+  }
+  res.setHeader('Set-Cookie', clearSessionCookie())
   res.json({ ok: true })
 })
 

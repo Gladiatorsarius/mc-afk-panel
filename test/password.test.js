@@ -1,0 +1,76 @@
+'use strict'
+
+const assert = require('node:assert')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawnSync } = require('node:child_process')
+const { MIN_LENGTH, BLOCKLIST_FILE, loadBlocklist, validatePassword } = require('../scripts/password-policy')
+
+const ROOT = path.join(__dirname, '..')
+const SCRIPT = path.join(ROOT, 'scripts', 'set-password.js')
+const STRONG_PASSWORD = 'k9#Qv2!mN4xP7@zL'
+
+function runSetPassword(password, dataDir) {
+  return spawnSync(process.execPath, [SCRIPT], {
+    cwd: ROOT,
+    env: { ...process.env, PANEL_DATA_DIR: dataDir, PANEL_PASSWORD: password },
+    encoding: 'utf8'
+  })
+}
+
+function testPolicy() {
+  assert.equal(MIN_LENGTH, 12)
+  const blocklist = loadBlocklist()
+  assert.ok(blocklist.size >= 10000, 'blocklist file must contain the full 10k common-password list')
+  assert.ok(fs.existsSync(BLOCKLIST_FILE))
+  assert.ok(fs.existsSync(path.join(path.dirname(BLOCKLIST_FILE), 'common-passwords.LICENSE')), 'blocklist license must be included')
+
+  assert.match(validatePassword('abcdefghijk'), /at least 12/)
+  assert.equal(validatePassword('correct-horse-battery'), null)
+  assert.equal(validatePassword(STRONG_PASSWORD), null)
+
+  assert.match(validatePassword('password1234'), /too common/)
+  assert.match(validatePassword('PASSWORD1234'), /too common/, 'blocklist match must be case-insensitive')
+  assert.match(validatePassword('P@ssw0rd1234'), /too common/)
+  assert.match(validatePassword('123456789012'), /too common/)
+}
+
+function testScript() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-password-'))
+  try {
+    const shortDir = path.join(dir, 'short')
+    let result = runSetPassword('abcdefghijk', shortDir)
+    assert.equal(result.status, 1, '11-character password must be rejected')
+    assert.match(result.stderr, /at least 12/)
+    assert.equal(fs.existsSync(path.join(shortDir, 'password.json')), false)
+
+    const commonDir = path.join(dir, 'common')
+    result = runSetPassword('password1234', commonDir)
+    assert.equal(result.status, 1, 'blocklisted password must be rejected')
+    assert.match(result.stderr, /too common/)
+    assert.equal(fs.existsSync(path.join(commonDir, 'password.json')), false)
+
+    const strongDir = path.join(dir, 'strong')
+    result = runSetPassword(STRONG_PASSWORD, strongDir)
+    assert.equal(result.status, 0, result.stderr)
+    for (const name of ['password.json', 'session-secret']) {
+      assert.equal(fs.statSync(path.join(strongDir, name)).mode & 0o777, 0o600)
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function main() {
+  testPolicy()
+  testScript()
+  console.log('password tests passed; minimum length and blocklist are enforced')
+}
+
+try {
+  main()
+} catch (err) {
+  console.error(err)
+  process.exit(1)
+}

@@ -155,6 +155,7 @@ async function checkSession() {
       $('login-view').hidden = true
       $('app-view').hidden = false
       $('logout').hidden = false
+      $('logout-everywhere').hidden = false
       startEvents()
       await refresh()
     } else {
@@ -169,6 +170,7 @@ function showLogin() {
   $('login-view').hidden = false
   $('app-view').hidden = true
   $('logout').hidden = true
+  $('logout-everywhere').hidden = true
   resetAuth()
   if (sse) { sse.close(); sse = null }
 }
@@ -188,6 +190,11 @@ $('login-form').addEventListener('submit', async (event) => {
 
 $('logout').addEventListener('click', async () => {
   try { await api('/api/logout', { method: 'POST', body: '{}' }) } catch {}
+  showLogin()
+})
+
+$('logout-everywhere').addEventListener('click', async () => {
+  try { await api('/api/logout-everywhere', { method: 'POST', body: '{}' }) } catch {}
   showLogin()
 })
 

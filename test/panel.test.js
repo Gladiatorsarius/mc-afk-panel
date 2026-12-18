@@ -434,7 +434,49 @@ async function testPanel() {
       await movedServer.close()
     }
 
-    console.log('panel integration tests passed; sessions, probes, settings and persistence are isolated and atomic')
+    res = await request({ port, path: '/api/logout', method: 'POST', cookie: cookieA, body: {} })
+    assert.equal(res.status, 200, res.text)
+    assert.equal((await request({ port, path: '/api/state', cookie: cookieA })).status, 401, 'logout must revoke the session')
+    assert.equal((await state(port, cookieB)).bots.length > 0, true, 'logout must not revoke other sessions')
+
+    const cookieC = await login(port)
+    res = await request({ port, path: '/api/logout-everywhere', method: 'POST', cookie: cookieC, body: {} })
+    assert.equal(res.status, 200, res.text)
+    assert.equal((await request({ port, path: '/api/state', cookie: cookieB })).status, 401, 'logout everywhere must revoke other sessions')
+    assert.equal((await request({ port, path: '/api/state', cookie: cookieC })).status, 401, 'logout everywhere must revoke the current session')
+    const storedSessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
+    assert.deepEqual(storedSessions, {}, 'logout everywhere must clear sessions.json')
+
+    for (let i = 0; i < 5; i++) {
+      res = await request({
+        port,
+        path: '/api/login',
+        method: 'POST',
+        headers: { 'x-forwarded-for': `198.51.100.${i + 1}` },
+        body: { password: 'wrong-password' }
+      })
+      assert.equal(res.status, 401, res.text)
+    }
+    res = await request({
+      port,
+      path: '/api/login',
+      method: 'POST',
+      headers: { 'x-forwarded-for': '198.51.100.200' },
+      body: { password: PASSWORD }
+    })
+    assert.equal(res.status, 429, 'forwarded headers must not bypass the per-IP limiter')
+    assert.ok(res.data.retryAfter > 0 && res.data.retryAfter <= 60)
+
+    for (const name of ['sessions.json', 'login-attempts.json', 'security.log']) {
+      assert.equal(fs.statSync(path.join(dataDir, name)).mode & 0o777, 0o600, `${name} must be 0600`)
+    }
+    const logEntries = fs.readFileSync(path.join(dataDir, 'security.log'), 'utf8').trim().split('\n').map(JSON.parse)
+    assert.ok(logEntries.some((entry) => entry.event === 'login_success'), 'successful logins must be logged')
+    assert.equal(logEntries.filter((entry) => entry.event === 'login_failed').length, 5, 'failed logins must be logged')
+    assert.equal(logEntries.filter((entry) => entry.event === 'login_locked').length, 1, 'lockout must be logged once')
+    assert.equal(logEntries.some((entry) => entry.ip === '127.0.0.1'), true, 'logs must record the socket IP')
+
+    console.log('panel integration tests passed; sessions/probes/settings are isolated and atomic, limiter resists header spoofing, security log is private')
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err
