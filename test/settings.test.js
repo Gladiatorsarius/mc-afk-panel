@@ -48,10 +48,11 @@ function testMigration() {
       detailedLogs: true,
       staggerMs: 3456
     },
+    servers: [{ id: 'server', host: '127.0.0.1', port: 25565 }],
     bots: [{ id: 'one' }, { id: 'two' }]
   }
   migrateBotSettings(state)
-  assert.equal(state.version, 2)
+  assert.equal(state.version, 3)
   assert.deepEqual(state.settings, { staggerMs: 3456 })
   for (const bot of state.bots) {
     assert.equal(bot.settings.joinDelayMs, 2500)
@@ -59,7 +60,9 @@ function testMigration() {
     assert.equal(bot.settings.antiIdle, true)
     assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
     assert.equal(bot.settings.detailedLogs, true)
+    assert.equal(bot.settings.version, null)
   }
+  assert.deepEqual(state.servers[0].versionCheck, { acceptedVersions: [], checkedAt: null, candidates: [], lastRun: null })
   assert.notStrictEqual(state.bots[0].settings.extraCommands, state.bots[1].settings.extraCommands)
   const migrated = JSON.stringify(state)
   migrateBotSettings(state)
@@ -69,7 +72,8 @@ function testMigration() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
-    detailedLogs: false
+    detailedLogs: false,
+    version: null
   })
 
   const future = {

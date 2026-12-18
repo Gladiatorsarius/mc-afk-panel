@@ -58,15 +58,29 @@ class FakeClient extends EventEmitter {
     this.username = 'FakeBot'
     this.physicsEnabled = false
     this.chats = []
+    this.ended = false
   }
   chat(command) { this.chats.push(command) }
   look() {}
   quit() { this.end() }
-  end() { this.emit('end', 'stopped') }
+  end() {
+    if (this.ended) return
+    this.ended = true
+    this.emit('end', 'stopped')
+  }
 }
 
 mineflayer.createBot = (options) => {
   const client = new FakeClient(options)
-  setImmediate(() => client.emit('spawn'))
+  if (failing('probe-hold')) {
+    const timer = setInterval(() => {
+      if (failing('probe-hold')) return
+      clearInterval(timer)
+      if (!client.ended) client.emit('spawn')
+    }, 10)
+    client.on('end', () => clearInterval(timer))
+  } else {
+    setImmediate(() => { if (!client.ended) client.emit('spawn') })
+  }
   return client
 }

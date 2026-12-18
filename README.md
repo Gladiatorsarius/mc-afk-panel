@@ -38,9 +38,10 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 
 1. Add a Microsoft account, choose **Sign in**, and approve the displayed device code at microsoft.com/link.
 2. Add a Java server. The panel status-pings it and stores a concrete supported protocol version.
-3. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
-4. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
-5. Select a bot and open **Bot settings** to configure only that bot. Its console and overview are in the same workspace.
+3. Optionally choose a signed-in account on the server row and run **Check versions**. This on-demand probe makes one real join per supported stable Minecraft release from 1.20 onward, sequentially, and stores the versions that reached spawn with a completion timestamp. Re-run it whenever server or dependency support changes.
+4. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
+5. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
+6. Select a bot and open **Bot settings** to configure only that bot. The version dropdown defaults to **Auto**; an explicit choice is available only after that bot's server accepted it in a completed probe. Its console and overview are in the same workspace.
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
 
@@ -50,6 +51,9 @@ Every bot has its own optional settings: 1.5 s join delay, no extra commands, ph
 - Starts for the same account are serialized: token refresh and certificate fetch happen one at a time, so a second bot on that account may wait up to a minute. This is deliberate; parallel refreshes corrupt the token cache.
 - Deleting an account or server that still has bots attached is blocked. Remove the bots first.
 - On-join commands re-run after every reconnect, not just the first join.
+- Version probes run only on demand, never during a bot join. **Auto** keeps the status-ping resolver; an explicit pin is reused on every reconnect. If a rerun, address change, or dependency update invalidates the pin, the bot stops with an error instead of silently falling back to Auto.
+- Stable patch aliases stay separate in probe results. If an alias resolves to the wrong installed dataset, the probe and pinned join use a representative with the alias's advertised protocol instead (for example, `1.21.2` via `1.21.3`).
+- A probe needs a signed-in account that has no desired-running bot on the same host:port. Only a fully conclusive sweep replaces the last accepted-version snapshot; offline, interrupted, and other inconclusive runs leave it intact.
 - The panel remembers which bots should be running. Restarting the agent or rebooting the VPS brings them back, staggered 2 s apart.
 
 ### Retry behaviour
@@ -110,7 +114,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 | Panel says the agent is offline | `systemctl --user status panel-agent` | the web retries on its own once the agent is back; separate from the bots |
 | Device code rejected or expired | codes live ~15 minutes | press **Sign in** again |
 | Account shows "sign in required" after being fine | refresh token died | press **Sign in**. This state is intentional: no codes are shown during automatic retries |
-| Bot stops with "unsupported/outdated/incompatible" | press the server's **Test** button | the server protocol is outside Mineflayer's range; the server needs ViaVersion for older clients |
+| Bot stops with "unsupported/outdated/incompatible" or says its selected version is no longer accepted | press the server's **Test** button; for a stale pin, choose **Auto** or re-run **Check versions** | the server protocol is outside Mineflayer's range, the probe result changed, or the server needs ViaVersion for older clients |
 | Bot joins then is kicked at once | log shows a wait/throttle message | leave it: the 60 s floor is working |
 | Bot stopped with banned / whitelist / duplicate | the card shows the kick reason | whitelist: add the account name on the server. Duplicate: another bot already runs that account on that host:port |
 | `/afk` had no effect | the log shows the command was sent | the server may have no AFK plugin, or a lobby is intercepting; set a different on-join command or raise the join delay in that bot's **Bot settings** |
