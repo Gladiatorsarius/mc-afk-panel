@@ -64,6 +64,11 @@ class BotManager {
     this.probes = probes || null
     this.runtimes = new Map()
     this.shuttingDown = false
+    this.scripts = null
+  }
+
+  setScripts(manager) {
+    this.scripts = manager
   }
 
   runtime(bot) {
@@ -81,7 +86,12 @@ class BotManager {
         spawnedThisAttempt: false,
         kickReason: '',
         joinTimer: null,
-        resetTimer: null
+        resetTimer: null,
+        connectionGeneration: 0,
+        windowBinding: null,
+        windowToken: 0,
+        scriptRun: null,
+        scriptReservation: null
       })
     }
     return this.runtimes.get(bot.id)
@@ -182,6 +192,8 @@ class BotManager {
     rt.needsLogin = false
     const client = rt.bot
     rt.bot = null
+    rt.windowBinding = null
+    if (this.scripts) this.scripts.onBotStopped(bot, rt)
     if (client) {
       try { client.quit('stopped from panel') } catch { try { client.end() } catch {} }
     }
@@ -276,8 +288,15 @@ class BotManager {
     return new Promise((resolve, reject) => {
       let settled = false
       let client = null
+      let generation = 0
       let connectTimer = null
       let joinTimer = null
+
+      const connectionEnded = () => {
+        if (!client) return
+        if (rt.windowBinding && rt.windowBinding.generation === generation) rt.windowBinding = null
+        if (rt.connectionGeneration === generation && this.scripts) this.scripts.onConnectionEnd(bot, rt, generation)
+      }
 
       const finish = (err) => {
         if (settled) return
@@ -286,6 +305,7 @@ class BotManager {
         if (err) {
           clearTimeout(joinTimer)
           if (rt.bot === client) rt.bot = null
+          connectionEnded()
           try { client.end() } catch {}
           reject(err)
         } else {
@@ -322,7 +342,25 @@ class BotManager {
       } catch (err) {
         return finish(err)
       }
+      generation = ++rt.connectionGeneration
+      rt.windowBinding = null
       rt.bot = client
+      if (this.scripts) this.scripts.onNewConnection(bot, rt, generation)
+
+      const invalidateWindow = () => {
+        if (rt.windowBinding && rt.windowBinding.generation === generation) rt.windowBinding = null
+      }
+      client.on('windowOpen', (window) => {
+        if (rt.bot !== client || rt.connectionGeneration !== generation) return
+        if (!window || typeof window !== 'object' || !Number.isInteger(window.id)) {
+          invalidateWindow()
+          return
+        }
+        rt.windowBinding = { token: ++rt.windowToken, generation, window, id: window.id }
+      })
+      client.on('windowClose', invalidateWindow)
+      client.on('respawn', invalidateWindow)
+      client.on('login', invalidateWindow)
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
@@ -371,7 +409,10 @@ class BotManager {
       client.on('end', (reason) => {
         clearTimeout(connectTimer)
         clearTimeout(joinTimer)
-        if (rt.bot === client) rt.bot = null
+        if (rt.bot === client) {
+          rt.bot = null
+          connectionEnded()
+        }
         if (settled) {
           if (rt.status === 'online' && !this.shuttingDown && bot.desiredState === 'running' && !rt.needsLogin) {
             const detail = rt.kickReason || reasonText(reason) || 'connection ended'
@@ -402,6 +443,10 @@ class BotManager {
 
   runJoin(bot, rt, client) {
     if (rt.status !== 'online' || rt.bot !== client) return
+    if (rt.scriptRun || rt.scriptReservation) {
+      this.logBot(bot, 'on-join commands skipped: script run is active or settling')
+      return
+    }
     const commands = [bot.joinCommand, ...bot.settings.extraCommands]
       .map((command) => String(command || '').trim())
       .filter(Boolean)
@@ -464,9 +509,18 @@ class BotManager {
     if (!command || command.length > 256 || /[\r\n]/.test(command)) {
       throw new Error('invalid command')
     }
+    const targets = botIds ? this.state.bots.filter((bot) => botIds.includes(bot.id)) : this.state.bots
+    for (const bot of targets) {
+      const rt = this.runtime(bot)
+      if (rt.scriptRun || rt.scriptReservation) {
+        const err = new Error(`bot ${bot.name} is busy with a script run; wait for it or cancel it first`)
+        err.status = 409
+        err.code = 'SCRIPT_BUSY'
+        throw err
+      }
+    }
     const sent = []
-    for (const bot of this.state.bots) {
-      if (botIds && !botIds.includes(bot.id)) continue
+    for (const bot of targets) {
       const rt = this.runtime(bot)
       if (rt.status !== 'online' || !rt.bot) continue
       try {
@@ -491,7 +545,7 @@ class BotManager {
       const rt = this.runtime(bot)
       if (bot.desiredState !== 'running') continue
       if (rt.status === 'scheduled' && now >= rt.retryAt) this.connect(bot)
-      if (rt.status === 'online' && rt.bot && bot.settings.antiIdle && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
+      if (rt.status === 'online' && rt.bot && bot.settings.antiIdle && !rt.scriptRun && !rt.scriptReservation && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
         rt.lastLook = now
         try { rt.bot.look(Math.random() * Math.PI * 2, 0, false) } catch {}
       }
@@ -507,6 +561,8 @@ class BotManager {
       rt.retryAt = 0
       const client = rt.bot
       rt.bot = null
+      rt.windowBinding = null
+      if (this.scripts) this.scripts.onBotStopped(bot, rt)
       rt.status = 'offline'
       if (client) {
         try { client.quit('panel shutting down') } catch { try { client.end() } catch {} }

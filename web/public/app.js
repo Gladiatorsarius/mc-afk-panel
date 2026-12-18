@@ -19,6 +19,18 @@ let displayedAuth = null
 let authExpiryTimer = null
 const logLines = new Map()
 const probeAccountSelections = new Map()
+let scriptSummaries = []
+let selectedScriptId = null
+let scriptDetail = null
+let scriptEditorBaseVersion = 0
+let scriptDraftDirty = false
+let scriptDetailLoadRevision = 0
+let scriptRuns = []
+let selectedRunId = null
+let selectedRun = null
+let selectedRunLogs = []
+let scriptRunLoadRevision = 0
+let scriptRunBotId = ''
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -91,6 +103,7 @@ function showPanel(name) {
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
+  if (name === 'scripts') loadScriptsPanel()
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -282,6 +295,23 @@ function startEvents() {
       sse = null
       setTimeout(startEvents, 3000)
     }
+  })
+  sse.addEventListener('script-run', (event) => {
+    let data = {}
+    try { data = JSON.parse(event.data) } catch { return }
+    upsertScriptRun(data)
+    if (activePanel !== 'scripts' || data.scriptId !== selectedScriptId) return
+    if (selectedRun && selectedRun.id === data.id) selectedRun = { ...selectedRun, ...data }
+    renderScriptRuns()
+    if (selectedRunId === data.id && data.status !== 'running') loadScriptRun(data.id, true)
+  })
+  sse.addEventListener('script-log', (event) => {
+    let data = {}
+    try { data = JSON.parse(event.data) } catch { return }
+    if (data.runId !== selectedRunId || typeof data.line !== 'string') return
+    selectedRunLogs.push(data.line)
+    if (selectedRunLogs.length > 200) selectedRunLogs.shift()
+    renderScriptLogs()
   })
 }
 
@@ -555,6 +585,10 @@ async function refresh() {
     renderServers(servers)
     renderBots(bots)
     renderBotDetail()
+    if (activePanel === 'scripts') {
+      renderScriptRunBots()
+      renderScriptRuns()
+    }
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
@@ -907,6 +941,502 @@ $('bot-form').addEventListener('submit', async (event) => {
   } catch (err) {
     showError($('bot-error'), err.message)
   }
+})
+
+// ---- scripts ---------------------------------------------------------------
+
+function scriptBotName(id) {
+  const bot = bots.find((item) => item.id === id)
+  return bot ? bot.name : id
+}
+
+function upsertScriptRun(meta) {
+  if (!meta || !meta.id) return
+  const index = scriptRuns.findIndex((run) => run.id === meta.id)
+  if (index >= 0) scriptRuns[index] = { ...scriptRuns[index], ...meta }
+  else scriptRuns.unshift(meta)
+  scriptRuns.sort((a, b) => b.startedAt - a.startedAt)
+}
+
+function renderScriptsList() {
+  $('nav-script-count').textContent = scriptSummaries.length
+  const container = $('scripts-list')
+  container.replaceChildren()
+  if (!scriptSummaries.length) {
+    container.append(el('p', { class: 'muted small', text: 'No scripts yet.' }))
+    return
+  }
+  for (const script of scriptSummaries) {
+    const button = el('button', {
+      type: 'button',
+      class: 'script-library-item' + (script.id === selectedScriptId ? ' selected' : ''),
+      'aria-label': 'Open script ' + script.name
+    }, [
+      el('strong', { text: script.name }),
+      el('div', {
+        class: 'muted small',
+        text: `Draft v${script.draftVersion} · ${script.publishedRevision ? 'Published r' + script.publishedRevision : 'Not published'} · ${formatAge(script.updatedAt)}`
+      })
+    ])
+    button.addEventListener('click', () => openScript(script.id))
+    container.append(button)
+  }
+}
+
+function renderScriptEditorChrome() {
+  const has = !!(selectedScriptId && scriptDetail)
+  $('script-empty').hidden = has
+  $('script-editor-view').hidden = !has
+  if (!has) return
+  const detail = scriptDetail
+  const published = detail.published ? 'Published r' + detail.published.revision : 'Not published'
+  $('script-editor-name').textContent = detail.script.name
+  $('script-editor-meta').textContent = `Draft v${scriptEditorBaseVersion} · ${published} · ${detail.revisions.length} revision${detail.revisions.length === 1 ? '' : 's'}`
+  const badge = $('script-draft-status')
+  if (scriptDraftDirty) {
+    badge.textContent = 'Unsaved changes'
+    badge.className = 'badge warn'
+  } else {
+    badge.textContent = 'Draft saved'
+    badge.className = 'badge ok'
+  }
+  $('script-save').disabled = !scriptDraftDirty
+  $('script-publish').disabled = scriptDraftDirty
+  const source = $('script-source').value
+  const bytes = new TextEncoder().encode(source).length
+  let jsonBytes = bytes
+  try { jsonBytes = new TextEncoder().encode(JSON.stringify(source)).length } catch { jsonBytes = Infinity }
+  const help = $('script-source-help')
+  help.textContent = `${bytes} / 8192 bytes · JSON ${Number.isFinite(jsonBytes) ? jsonBytes : '—'} / 12288`
+  help.classList.toggle('error', bytes > 8192 || jsonBytes > 12288)
+}
+
+function renderScriptRevisions() {
+  const container = $('script-revisions')
+  container.replaceChildren()
+  if (!selectedScriptId || !scriptDetail) return
+  const revisions = scriptDetail.revisions || []
+  if (!revisions.length) {
+    container.append(el('p', { class: 'muted small', text: 'No revisions yet. Publish a draft to create the first revision.' }))
+    return
+  }
+  const publishedRevision = scriptDetail.published ? scriptDetail.published.revision : null
+  for (const revision of revisions) {
+    const label = el('div', { class: 'script-revision-label' }, [
+      el('strong', { text: `Revision r${revision.revision}` + (revision.revision === publishedRevision ? ' (published)' : '') }),
+      el('div', { class: 'muted small', text: `${formatAge(revision.createdAt)} · ${revision.bytes} bytes` })
+    ])
+    const load = el('button', { type: 'button', class: 'ghost', text: 'Load' })
+    load.addEventListener('click', () => loadScriptRevision(revision.revision))
+    const rollback = el('button', { type: 'button', class: 'ghost', text: 'Rollback' })
+    rollback.disabled = revision.revision === publishedRevision
+    rollback.addEventListener('click', () => rollbackScriptRevision(revision.revision))
+    container.append(el('div', { class: 'row item script-revision-item' }, [
+      label,
+      el('div', { class: 'script-revision-actions' }, [load, rollback])
+    ]))
+  }
+}
+
+function renderScriptRunBots() {
+  const select = $('script-run-bot')
+  const online = bots.filter((bot) => bot.status === 'online')
+  select.replaceChildren()
+  if (!online.length) {
+    select.append(el('option', { value: '', text: 'No online bots' }))
+    select.disabled = true
+    scriptRunBotId = ''
+  } else {
+    select.disabled = false
+    for (const bot of online) select.append(el('option', { value: bot.id, text: bot.name }))
+    if (!online.some((bot) => bot.id === scriptRunBotId)) scriptRunBotId = online[0].id
+    select.value = scriptRunBotId
+  }
+  $('script-run').disabled = !online.length || !scriptDetail || !scriptDetail.published
+}
+
+function renderScriptLogs() {
+  const output = $('script-log-output')
+  output.textContent = selectedRunLogs.join('\n')
+  output.scrollTop = output.scrollHeight
+}
+
+function renderScriptRuns() {
+  const has = !!(selectedScriptId && scriptDetail)
+  const list = $('script-run-list')
+  list.replaceChildren()
+  const cancel = $('script-cancel')
+  cancel.disabled = !(has && selectedRun && selectedRun.scriptId === selectedScriptId && selectedRun.status === 'running')
+  if (!has) {
+    $('script-run-status').textContent = ''
+    selectedRunLogs = []
+    renderScriptLogs()
+    return
+  }
+  const runs = scriptRuns
+    .filter((run) => run.scriptId === selectedScriptId)
+    .sort((a, b) => b.startedAt - a.startedAt)
+    .slice(0, 20)
+  for (const run of runs) {
+    const open = el('button', {
+      type: 'button',
+      class: 'script-run-open' + (run.id === selectedRunId ? ' selected' : ''),
+      'aria-label': 'Open run ' + run.id
+    }, [
+      el('strong', { text: `Run ${run.id.slice(0, 8)}${run.id === selectedRunId ? ' (selected)' : ''}` }),
+      el('div', {
+        class: 'muted small',
+        text: `${run.status}${run.reserved ? ' · settling' : ''} · r${run.revision} · ${scriptBotName(run.botId)} · ${formatAge(run.startedAt)}`
+      }),
+      ...(run.error ? [el('div', { class: 'error small', text: `${run.error.code}: ${run.error.message}` })] : [])
+    ])
+    open.addEventListener('click', () => loadScriptRun(run.id))
+    const row = el('div', { class: 'item script-run-item' }, [open])
+    if (run.status === 'running') {
+      const stop = el('button', { type: 'button', class: 'danger', text: 'Cancel' })
+      stop.addEventListener('click', () => cancelScriptRun(run.id))
+      row.append(stop)
+    }
+    list.append(row)
+  }
+  const status = $('script-run-status')
+  if (selectedRun && selectedRun.scriptId === selectedScriptId) {
+    let text = `Run ${selectedRun.id.slice(0, 8)} · ${selectedRun.status} · revision r${selectedRun.revision} · ${scriptBotName(selectedRun.botId)}`
+    if (selectedRun.reserved) text += ' · waiting for cancelled action to settle (bot reserved)'
+    if (selectedRun.error) text += ` · ${selectedRun.error.code}: ${selectedRun.error.message}`
+    status.textContent = text
+  } else {
+    status.textContent = scriptDetail && !scriptDetail.published ? 'Publish this draft before running it.' : 'No runs for this script yet.'
+  }
+  renderScriptLogs()
+}
+
+function applyScriptDetail(data, resetEditor) {
+  scriptDetail = data
+  if (resetEditor || !scriptDraftDirty) {
+    const source = data.draft.source
+    const input = $('script-source')
+    if (resetEditor || input.value !== source) input.value = source
+    scriptEditorBaseVersion = data.draft.version
+    scriptDraftDirty = false
+  }
+  renderScriptEditorChrome()
+  renderScriptRevisions()
+  renderScriptRunBots()
+}
+
+async function selectDefaultRunForScript() {
+  if (!selectedScriptId) return
+  const runs = scriptRuns
+    .filter((run) => run.scriptId === selectedScriptId)
+    .sort((a, b) => b.startedAt - a.startedAt)
+  if (selectedRunId && runs.some((run) => run.id === selectedRunId)) {
+    const meta = runs.find((run) => run.id === selectedRunId)
+    if (selectedRun && selectedRun.id === selectedRunId) selectedRun = { ...selectedRun, ...meta }
+    renderScriptRuns()
+    return
+  }
+  if (runs.length) {
+    await loadScriptRun(runs[0].id)
+    return
+  }
+  selectedRunId = null
+  selectedRun = null
+  selectedRunLogs = []
+  scriptRunLoadRevision += 1
+  renderScriptRuns()
+}
+
+async function loadScriptRun(runId, quiet = false) {
+  if (!runId) return
+  const revision = ++scriptRunLoadRevision
+  selectedRunId = runId
+  if (!quiet) showError($('script-run-error'), '')
+  try {
+    const data = await api('/api/runs/' + encodeURIComponent(runId))
+    if (revision !== scriptRunLoadRevision || selectedRunId !== runId) return
+    selectedRun = data.run
+    selectedRunLogs = Array.isArray(data.run.logs) ? [...data.run.logs] : []
+    const meta = { ...data.run }
+    delete meta.logs
+    upsertScriptRun(meta)
+    renderScriptRuns()
+  } catch (err) {
+    if (revision !== scriptRunLoadRevision || selectedRunId !== runId) return
+    if (!quiet) showError($('script-run-error'), err.message)
+  }
+}
+
+async function refreshScriptsListAndRuns() {
+  const [listData, runsData] = await Promise.all([api('/api/scripts'), api('/api/runs')])
+  scriptSummaries = listData.scripts || []
+  scriptRuns = runsData.runs || []
+  if (selectedRunId && selectedRun) {
+    const meta = scriptRuns.find((run) => run.id === selectedRunId)
+    if (meta) selectedRun = { ...selectedRun, ...meta }
+  }
+  if (selectedScriptId && scriptDetail) {
+    const summary = scriptSummaries.find((script) => script.id === selectedScriptId)
+    if (summary) scriptDetail.script = summary
+  }
+  renderScriptsList()
+  renderScriptRunBots()
+  renderScriptRuns()
+}
+
+async function openScript(id) {
+  if (!id) return
+  if (id === selectedScriptId && scriptDetail) return
+  if (scriptDraftDirty && selectedScriptId && !confirm('Discard unsaved draft changes?')) return
+  selectedScriptId = id
+  scriptDetail = null
+  scriptEditorBaseVersion = 0
+  scriptDraftDirty = false
+  selectedRunId = null
+  selectedRun = null
+  selectedRunLogs = []
+  scriptRunLoadRevision += 1
+  const detailRevision = ++scriptDetailLoadRevision
+  showError($('scripts-error'), '')
+  showError($('script-editor-error'), '')
+  showError($('script-run-error'), '')
+  showError($('script-revision-error'), '')
+  $('script-editor-status').textContent = ''
+  renderScriptsList()
+  renderScriptEditorChrome()
+  try {
+    const data = await api('/api/scripts/' + encodeURIComponent(id))
+    if (detailRevision !== scriptDetailLoadRevision || selectedScriptId !== id) return
+    applyScriptDetail(data, true)
+    await selectDefaultRunForScript()
+  } catch (err) {
+    if (detailRevision !== scriptDetailLoadRevision || selectedScriptId !== id) return
+    showError($('scripts-error'), err.message)
+  }
+}
+
+async function loadScriptsPanel() {
+  try {
+    await refreshScriptsListAndRuns()
+    if (!selectedScriptId && scriptSummaries.length) {
+      await openScript(scriptSummaries[0].id)
+    } else if (selectedScriptId && !scriptDetail) {
+      await openScript(selectedScriptId)
+    } else if (selectedScriptId && scriptDetail) {
+      renderScriptEditorChrome()
+      renderScriptRevisions()
+      renderScriptRunBots()
+      renderScriptRuns()
+    } else {
+      renderScriptEditorChrome()
+      renderScriptRuns()
+    }
+  } catch (err) {
+    if (err.status === 401) return showLogin()
+    showError($('scripts-error'), err.message)
+  }
+}
+
+async function saveScriptDraft() {
+  const id = selectedScriptId
+  if (!id || !scriptDetail) return
+  showError($('script-editor-error'), '')
+  $('script-editor-status').textContent = ''
+  const source = $('script-source').value
+  try {
+    const data = await api('/api/scripts/' + encodeURIComponent(id) + '/draft', {
+      method: 'PUT',
+      body: JSON.stringify({ baseVersion: scriptEditorBaseVersion, source })
+    })
+    if (id !== selectedScriptId) return
+    scriptEditorBaseVersion = data.version
+    scriptDetail.draft = { version: data.version, source, updatedAt: data.updatedAt }
+    const summary = scriptSummaries.find((script) => script.id === id)
+    if (summary) {
+      summary.draftVersion = data.version
+      summary.updatedAt = data.updatedAt
+    }
+    scriptDraftDirty = false
+    renderScriptsList()
+    renderScriptEditorChrome()
+    $('script-editor-status').textContent = `Draft saved as v${data.version}.`
+  } catch (err) {
+    if (id !== selectedScriptId) return
+    showError($('script-editor-error'), err.status === 409 ?
+      'Draft changed in another tab. Reload the script before saving again.' : err.message)
+  }
+}
+
+async function publishScriptDraft() {
+  const id = selectedScriptId
+  if (!id || !scriptDetail || scriptDraftDirty) return
+  showError($('script-editor-error'), '')
+  $('script-editor-status').textContent = ''
+  try {
+    await api('/api/scripts/' + encodeURIComponent(id) + '/publish', {
+      method: 'POST',
+      body: JSON.stringify({
+        draftVersion: scriptEditorBaseVersion,
+        basePublished: scriptDetail.published ? scriptDetail.published.revision : 0
+      })
+    })
+    if (id !== selectedScriptId) return
+    const detail = await api('/api/scripts/' + encodeURIComponent(id))
+    if (id !== selectedScriptId) return
+    applyScriptDetail(detail, false)
+    await refreshScriptsListAndRuns()
+    $('script-editor-status').textContent = `Published revision r${detail.published.revision}. Active runs keep their revision.`
+  } catch (err) {
+    if (id !== selectedScriptId) return
+    showError($('script-editor-error'), err.status === 409 ?
+      'Draft or published revision changed in another tab. Reload before publishing.' : err.message)
+  }
+}
+
+async function reloadScriptDraft() {
+  const id = selectedScriptId
+  if (!id) return
+  if (scriptDraftDirty && !confirm('Discard unsaved draft changes and reload?')) return
+  showError($('script-editor-error'), '')
+  $('script-editor-status').textContent = ''
+  try {
+    const data = await api('/api/scripts/' + encodeURIComponent(id))
+    if (id !== selectedScriptId) return
+    applyScriptDetail(data, true)
+    $('script-editor-status').textContent = 'Draft reloaded.'
+  } catch (err) {
+    if (id !== selectedScriptId) return
+    showError($('script-editor-error'), err.message)
+  }
+}
+
+async function loadScriptRevision(revisionNumber) {
+  const id = selectedScriptId
+  if (!id) return
+  showError($('script-revision-error'), '')
+  try {
+    const data = await api('/api/scripts/' + encodeURIComponent(id) + '/revisions/' + revisionNumber)
+    if (id !== selectedScriptId) return
+    $('script-source').value = data.revision.source
+    scriptDraftDirty = true
+    $('script-editor-status').textContent = `Loaded revision r${revisionNumber} into the editor. Save draft to keep it.`
+    renderScriptEditorChrome()
+  } catch (err) {
+    if (id !== selectedScriptId) return
+    showError($('script-revision-error'), err.message)
+  }
+}
+
+async function rollbackScriptRevision(revisionNumber) {
+  const id = selectedScriptId
+  if (!id || !scriptDetail) return
+  showError($('script-revision-error'), '')
+  $('script-editor-status').textContent = ''
+  try {
+    await api('/api/scripts/' + encodeURIComponent(id) + '/rollback', {
+      method: 'POST',
+      body: JSON.stringify({
+        revision: revisionNumber,
+        basePublished: scriptDetail.published ? scriptDetail.published.revision : 0
+      })
+    })
+    if (id !== selectedScriptId) return
+    const detail = await api('/api/scripts/' + encodeURIComponent(id))
+    if (id !== selectedScriptId) return
+    applyScriptDetail(detail, false)
+    await refreshScriptsListAndRuns()
+    $('script-editor-status').textContent = `Published revision r${revisionNumber} rolled back. The next run uses r${revisionNumber}.`
+  } catch (err) {
+    if (id !== selectedScriptId) return
+    showError($('script-revision-error'), err.status === 409 ?
+      'Published revision changed in another tab. Reload the script before rolling back.' : err.message)
+  }
+}
+
+async function startScriptRun() {
+  const id = selectedScriptId
+  if (!id) return
+  const botId = $('script-run-bot').value
+  showError($('script-run-error'), '')
+  if (!botId) {
+    showError($('script-run-error'), 'Choose an online bot.')
+    return
+  }
+  try {
+    const data = await api('/api/scripts/' + encodeURIComponent(id) + '/run', {
+      method: 'POST',
+      body: JSON.stringify({ botId })
+    })
+    upsertScriptRun(data.run)
+    if (id !== selectedScriptId) {
+      renderScriptRuns()
+      return
+    }
+    await loadScriptRun(data.runId)
+  } catch (err) {
+    if (id === selectedScriptId) showError($('script-run-error'), err.message)
+  }
+}
+
+async function cancelScriptRun(runId) {
+  const id = runId || (selectedRun && selectedRun.status === 'running' ? selectedRun.id : null)
+  if (!id) return
+  showError($('script-run-error'), '')
+  try {
+    const data = await api('/api/runs/' + encodeURIComponent(id) + '/cancel', { method: 'POST', body: '{}' })
+    const meta = { ...data.run }
+    delete meta.logs
+    upsertScriptRun(meta)
+    if (selectedRunId === id && selectedRun) selectedRun = { ...selectedRun, ...meta }
+    renderScriptRuns()
+  } catch (err) {
+    showError($('script-run-error'), err.message)
+  }
+}
+
+$('script-create-form').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  showError($('scripts-error'), '')
+  try {
+    const data = await api('/api/scripts', {
+      method: 'POST',
+      body: JSON.stringify({ name: $('script-name').value })
+    })
+    $('script-name').value = ''
+    await refreshScriptsListAndRuns()
+    await openScript(data.script.id)
+  } catch (err) {
+    showError($('scripts-error'), err.message)
+  }
+})
+
+$('script-source').addEventListener('input', () => {
+  scriptDraftDirty = true
+  $('script-editor-status').textContent = ''
+  renderScriptEditorChrome()
+})
+
+$('script-save').addEventListener('click', saveScriptDraft)
+$('script-publish').addEventListener('click', publishScriptDraft)
+$('script-reload').addEventListener('click', reloadScriptDraft)
+$('script-run-form').addEventListener('submit', (event) => {
+  event.preventDefault()
+  startScriptRun()
+})
+$('script-run-bot').addEventListener('change', () => {
+  scriptRunBotId = $('script-run-bot').value
+})
+$('script-cancel').addEventListener('click', () => cancelScriptRun())
+$('script-source').addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return
+  event.preventDefault()
+  const input = event.target
+  const start = input.selectionStart
+  const end = input.selectionEnd
+  input.setRangeText('  ', start, end, 'end')
+  scriptDraftDirty = true
+  $('script-editor-status').textContent = ''
+  renderScriptEditorChrome()
 })
 
 // ---- boot ------------------------------------------------------------------

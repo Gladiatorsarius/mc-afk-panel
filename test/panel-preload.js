@@ -58,14 +58,71 @@ class FakeClient extends EventEmitter {
     this.username = 'FakeBot'
     this.physicsEnabled = false
     this.chats = []
+    this.clicks = []
     this.ended = false
+    this.currentWindow = null
+    this.windowCounter = 0
+    this.inventory = { items: () => [] }
+    this.entity = { position: { x: 1, y: 64, z: 2 } }
+    this.health = 20
+    this.food = 20
+    this.pendingClicks = new Set()
   }
-  chat(command) { this.chats.push(command) }
+  openWindow(id) {
+    const window = {
+      id: id === undefined ? ++this.windowCounter : id,
+      title: 'Test Chest',
+      slots: Array.from({ length: 9 }, (_, slot) => ({ slot, name: `slot_${slot}`, count: 1, displayName: `Slot ${slot}` }))
+    }
+    this.currentWindow = window
+    this.emit('windowOpen', window)
+    return window
+  }
+  closeWindow() {
+    if (!this.currentWindow) return
+    const window = this.currentWindow
+    this.currentWindow = null
+    this.emit('windowClose', window)
+  }
+  chat(command) {
+    this.chats.push(command)
+    if (command === '/open') this.openWindow()
+    else if (command === '/swap') this.openWindow(1)
+    else if (command === '/close') this.closeWindow()
+    else if (command === '/respawn') {
+      this.currentWindow = null
+      this.emit('respawn')
+    } else if (command === '/emit-chat') {
+      this.emit('chat', 'Tester', 'hello from fake')
+    }
+  }
+  clickWindow(slot, button, mode) {
+    this.clicks.push({ slot, button, mode })
+    if (control) fs.appendFileSync(path.join(control, 'clicks.log'), JSON.stringify({ slot, button, mode }) + '\n')
+    if (failing('hold-click')) {
+      return new Promise((resolve) => {
+        const timer = setInterval(() => {
+          if (failing('hold-click')) return
+          clearInterval(timer)
+          this.pendingClicks.delete(entry)
+          resolve()
+        }, 20)
+        const entry = { timer, resolve }
+        this.pendingClicks.add(entry)
+        this.once('end', () => clearInterval(timer))
+      })
+    }
+    if (failing('reject-click')) return Promise.reject(new Error('fake click rejected'))
+    return Promise.resolve()
+  }
   look() {}
   quit() { this.end() }
   end() {
     if (this.ended) return
     this.ended = true
+    for (const entry of this.pendingClicks) clearInterval(entry.timer)
+    this.pendingClicks.clear()
+    this.currentWindow = null
     this.emit('end', 'stopped')
   }
 }
