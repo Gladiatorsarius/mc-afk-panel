@@ -165,6 +165,24 @@ async function main() {
   {
     const client = new FakeClient(makeWindow())
     client.failTransferAt = 2
+    const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'single', item: 'stone', amountMode: 'all' })], false, 2)
+    assert.equal(run.status, 'cancelled', run.error)
+    assert.equal(client.transfers.length, 2)
+    assert.ok(run.steps.some((step) => step.message === 'deposit cancelled after moving 5/15 items (stone ×5); slot 4 (stone) was in flight and its effects are unknown'), 'a rejected in-flight call is reported as unknown, not counted')
+  }
+
+  {
+    const client = new FakeClient(makeWindow())
+    const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'single', item: 'stone', amountMode: 'all' })], false, 2)
+    assert.equal(run.status, 'cancelled', run.error)
+    assert.equal(client.transfers.length, 2)
+    assert.deepEqual(client.transfers.map((transfer) => [transfer.sourceStart, transfer.count]), [[3, 5], [4, 10]])
+    assert.ok(run.steps.some((step) => step.message === 'deposit cancelled after moving 15/15 items (stone ×15)'), 'a resolved final slot is included in the cancellation report')
+  }
+
+  {
+    const client = new FakeClient(makeWindow())
+    client.failTransferAt = 2
     const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'single', item: 'stone', amountMode: 'all' })])
     assert.equal(run.status, 'failed')
     assert.match(run.error, /deposit failed after moving 5\/15 items \(stone ×5\): slot 4 \(stone\): boom/)

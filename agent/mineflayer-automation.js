@@ -322,13 +322,15 @@ async function transferStep(client, config, itemName, run, log) {
     const details = [...moved].map(([name, count]) => `${name} ×${count}`).join(', ') || 'nothing'
     return new Error(`${config.direction} failed after moving ${movedTotal}/${total} items (${details}): ${reason}`)
   }
+  const cancellationError = (inFlight) => {
+    const details = [...moved].map(([name, count]) => `${name} ×${count}`).join(', ') || 'nothing'
+    const unknown = inFlight ? `; slot ${inFlight.slot} (${inFlight.item.name}) was in flight and its effects are unknown` : ''
+    log(`${config.direction} cancelled after moving ${movedTotal}/${total} items (${details})${unknown}`)
+    return new RunCancelled()
+  }
   for (const entry of matching) {
     if (!remaining) break
-    if (run.cancelled) {
-      const details = [...moved].map(([name, count]) => `${name} ×${count}`).join(', ') || 'nothing'
-      log(`${config.direction} cancelled after moving ${movedTotal}/${total} items (${details})`)
-      throw new RunCancelled()
-    }
+    if (run.cancelled) throw cancellationError()
     const count = Math.min(remaining, entry.count)
     try {
       await client.transfer({
@@ -342,7 +344,7 @@ async function transferStep(client, config, itemName, run, log) {
         destEnd
       })
     } catch (err) {
-      if (run.cancelled) throw new RunCancelled()
+      if (run.cancelled) throw cancellationError(entry)
       throw progressError(`slot ${entry.slot} (${entry.item.name}): ${err.message || err}`)
     }
     remaining -= count
@@ -351,6 +353,7 @@ async function transferStep(client, config, itemName, run, log) {
     moved.set(name, (moved.get(name) || 0) + count)
     if (client.currentWindow !== window) throw progressError('the window closed during transfer')
   }
+  if (run.cancelled) throw cancellationError()
 }
 
 function botOperand(client, path, itemName) {
