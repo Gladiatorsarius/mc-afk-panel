@@ -12,13 +12,47 @@
   let wire = null
   let canvasPan = null
 
+  const isFlowHandle = (handle) => typeof handle === 'string' && handle.startsWith('flow:')
+  const flowBranch = (handle) => typeof handle === 'string' ? handle.replace(/^flow:/, '') : ''
+
+  function flowBranchClass(branch) {
+    return ['true', 'false', 'each'].includes(branch) ? branch : ''
+  }
+
+  function customVisual(node) {
+    if (node.kind === 'action') return A.actionVisual(node.action)
+    if (node.kind === 'custom') return { icon: 'puzzle', tone: 'violet', kind: 'Custom' }
+    if (['if', 'repeat', 'while', 'toggle'].includes(node.kind)) return A.controlVisual(node.kind)
+    return A.customVisual(node.kind)
+  }
+
   function customTitle(node) {
+    if (node.kind === 'action') {
+      const spec = A.actionSpec(node.action)
+      return spec ? spec.label : node.action
+    }
+    if (node.kind === 'custom') {
+      const definition = A.customById(node.customId)
+      return definition ? definition.name : 'Missing custom node'
+    }
+    if (node.kind === 'if') return 'If / else'
+    if (node.kind === 'repeat') return 'Repeat (bounded)'
+    if (node.kind === 'while') return 'While condition (bounded)'
+    if (node.kind === 'toggle') return 'Toggle repeat loop (bounded)'
     return ({ input: 'Input', output: 'Output', constant: 'Constant', bot: 'Read bot values', add: 'Add (+)', subtract: 'Subtract (−)', compare: 'Compare', concat: 'Concat text' })[node.kind] || node.kind
   }
 
   function portPosition(node, handle, direction) {
-    const ports = A.customPorts(A.customEditor, node)[direction === 'out' ? 'outputs' : 'inputs']
-    const index = Math.max(0, ports.findIndex((item) => item.handle === handle))
+    const ports = A.customPorts(A.customEditor, node)
+    const flowRows = Math.max(ports.flowInputs.length, ports.flowOutputs.length)
+    let index
+    if (isFlowHandle(handle)) {
+      const list = direction === 'out' ? ports.flowOutputs : ports.flowInputs
+      index = Math.max(0, list.findIndex((item) => item.handle === handle))
+    } else {
+      const list = direction === 'out' ? ports.outputs : ports.inputs
+      index = flowRows + Math.max(0, list.findIndex((item) => item.handle === handle))
+    }
     return { x: node.x + (direction === 'out' ? NODE_WIDTH : 0), y: node.y + 76 + index * 22 }
   }
 
@@ -34,6 +68,16 @@
     if (node.kind === 'subtract') return 'A − B'
     if (node.kind === 'concat') return 'A + B text'
     if (node.kind === 'bot') return 'Read live bot values'
+    if (node.kind === 'action') return A.actionVisual(node.action).description || customTitle(node)
+    if (node.kind === 'custom') {
+      const definition = A.customById(node.customId)
+      if (!definition) return 'Missing custom node'
+      return definition.description || `${definition.params.length} param${definition.params.length === 1 ? '' : 's'} · ${definition.returns.length} return${definition.returns.length === 1 ? '' : 's'}`
+    }
+    if (node.kind === 'if') return A.describeCondition(node.condition)
+    if (node.kind === 'while') return `${A.describeCondition(node.config.condition)} · max ${node.config.maxIterations}`
+    if (node.kind === 'repeat') return `${node.config.count} iterations · ${node.config.delayMs} ms`
+    if (node.kind === 'toggle') return `max ${node.config.maxIterations} · ${node.config.maxDurationMs} ms`
     return ''
   }
 
@@ -52,7 +96,7 @@
     const rect = byId('custom-canvas').getBoundingClientRect()
     if (!rect.width || !rect.height) return
     const maxX = Math.max(...A.customEditor.graph.nodes.map((node) => node.x + NODE_WIDTH + 50), 500)
-    const maxY = Math.max(...A.customEditor.graph.nodes.map((node) => node.y + 260), 500)
+    const maxY = Math.max(...A.customEditor.graph.nodes.map((node) => node.y + 300), 500)
     const scale = Math.max(0.35, Math.min(1, (rect.width - 30) / maxX, (rect.height - 30) / maxY))
     A.customView = { x: 15, y: 64, scale }
     A.applyCustomView()
@@ -73,10 +117,16 @@
       const fromPoint = portPosition(from, edge.fromPort, 'out')
       const toPoint = portPosition(to, edge.toPort, 'in')
       const d = path(fromPoint, toPoint)
-      const type = edge.dataType || 'any'
+      const flow = isFlowHandle(edge.fromPort)
       const visible = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       visible.setAttribute('d', d)
-      visible.setAttribute('class', `automation-edge data type-${type}`)
+      if (flow) {
+        const branch = flowBranchClass(flowBranch(edge.fromPort))
+        visible.setAttribute('class', `automation-edge exec${branch ? ` ${branch}` : ''}`)
+      } else {
+        const type = edge.dataType || 'any'
+        visible.setAttribute('class', `automation-edge data type-${type}`)
+      }
       const hit = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       hit.setAttribute('d', d)
       hit.setAttribute('class', 'automation-edge-hit')
@@ -86,7 +136,25 @@
         A.markCustomDirty(); A.renderCustomEditor()
       })
       svg.append(visible, hit)
-      if (type) {
+      if (flow && flowBranchClass(flowBranch(edge.fromPort))) {
+        const label = flowBranch(edge.fromPort)
+        const tag = document.createElementNS('http://www.w3.org/2000/svg', 'g')
+        tag.setAttribute('class', `edge-tag ${label}`)
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+        rect.setAttribute('x', fromPoint.x + 6)
+        rect.setAttribute('y', fromPoint.y + 9)
+        rect.setAttribute('width', '38')
+        rect.setAttribute('height', '18')
+        rect.setAttribute('rx', '5')
+        const text = document.createElementNS('http://www.w3.org/2000/svg', 'text')
+        text.setAttribute('x', fromPoint.x + 25)
+        text.setAttribute('y', fromPoint.y + 22)
+        text.setAttribute('text-anchor', 'middle')
+        text.textContent = label.charAt(0).toUpperCase() + label.slice(1)
+        tag.append(rect, text)
+        svg.append(tag)
+      } else if (!flow) {
+        const type = edge.dataType || 'any'
         const tag = document.createElementNS('http://www.w3.org/2000/svg', 'g')
         tag.setAttribute('class', `edge-tag type-${type}`)
         const midX = (fromPoint.x + toPoint.x) / 2
@@ -110,15 +178,22 @@
     if (wire) {
       const temp = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       temp.setAttribute('d', path(wire.from, wire.to))
-      temp.setAttribute('class', `automation-edge data type-${wire.type || 'any'} selected`)
+      if (isFlowHandle(wire.handle)) {
+        const branch = flowBranchClass(flowBranch(wire.handle))
+        temp.setAttribute('class', `automation-edge exec${branch ? ` ${branch}` : ''} selected`)
+      } else {
+        temp.setAttribute('class', `automation-edge data type-${wire.type || 'any'} selected`)
+      }
       svg.append(temp)
     }
     for (const node of definition.graph.nodes) {
       const ports = A.customPorts(definition, node)
-      const visual = A.customVisual(node.kind)
-      const rows = Math.max(ports.inputs.length, ports.outputs.length, 1)
+      const visual = customVisual(node)
+      const flowRows = Math.max(ports.flowInputs.length, ports.flowOutputs.length)
+      const dataRows = Math.max(ports.inputs.length, ports.outputs.length)
+      const rows = Math.max(flowRows + dataRows, 1)
       const height = 74 + rows * 22
-      const card = makeEl('div', { class: `automation-node node custom ${A.selectedCustomNodeId === node.id ? ' selected' : ''}`, 'data-custom-node-id': node.id })
+      const card = makeEl('div', { class: `automation-node node custom ${node.kind} ${A.selectedCustomNodeId === node.id ? 'selected' : ''}`, 'data-custom-node-id': node.id })
       card.style.left = `${node.x}px`
       card.style.top = `${node.y}px`
       card.style.width = `${NODE_WIDTH}px`
@@ -131,7 +206,15 @@
       const sub = makeEl('div', { class: 'node-sub automation-node-subtitle', text: customSubtitle(node, ports) })
       sub.title = sub.textContent
       const portHost = makeEl('div', { class: 'node-ports custom-port-list' })
-      for (let index = 0; index < rows; index += 1) {
+      for (let index = 0; index < flowRows; index += 1) {
+        const line = makeEl('div', { class: 'port-row custom-port-line' })
+        const input = ports.flowInputs[index]
+        const output = ports.flowOutputs[index]
+        if (input) line.append(makeEl('span', { class: `port-label in ${flowBranchClass(input.branch) ? `branch-${input.branch}` : ''}`, text: input.name }))
+        if (output) line.append(makeEl('span', { class: `port-label out ${flowBranchClass(output.branch) ? `branch-${output.branch}` : ''}`, text: output.name }))
+        portHost.append(line)
+      }
+      for (let index = 0; index < dataRows; index += 1) {
         const line = makeEl('div', { class: 'port-row custom-port-line' })
         const input = ports.inputs[index]
         const output = ports.outputs[index]
@@ -148,15 +231,27 @@
         portHost.append(line)
       }
       card.append(head, sub, portHost)
+      ports.flowInputs.forEach((port, index) => {
+        const dot = makeEl('span', { class: `custom-port-dot port exec${flowBranchClass(port.branch) ? ` ${port.branch}` : ''}`, 'data-direction': 'in', 'data-node': node.id, 'data-handle': port.handle, 'data-type': 'flow', title: `${port.name} (execution input)` })
+        dot.style.top = `${76 + index * 22 - 7}px`
+        dot.style.left = '-7px'
+        card.append(dot)
+      })
+      ports.flowOutputs.forEach((port, index) => {
+        const dot = makeEl('span', { class: `custom-port-dot port exec${flowBranchClass(port.branch) ? ` ${port.branch}` : ''}`, 'data-direction': 'out', 'data-node': node.id, 'data-handle': port.handle, 'data-type': 'flow', title: `${port.name} (execution output)` })
+        dot.style.top = `${76 + index * 22 - 7}px`
+        dot.style.right = '-7px'
+        card.append(dot)
+      })
       ports.inputs.forEach((port, index) => {
         const dot = makeEl('span', { class: `custom-port-dot port data type-${port.type}`, 'data-direction': 'in', 'data-node': node.id, 'data-handle': port.handle, 'data-type': port.type, title: `${port.name} · ${port.type}` })
-        dot.style.top = `${76 + index * 22 - 7}px`
+        dot.style.top = `${76 + (flowRows + index) * 22 - 7}px`
         dot.style.left = '-7px'
         card.append(dot)
       })
       ports.outputs.forEach((port, index) => {
         const dot = makeEl('span', { class: `custom-port-dot port data type-${port.type}`, 'data-direction': 'out', 'data-node': node.id, 'data-handle': port.handle, 'data-type': port.type, title: `${port.name} · ${port.type}` })
-        dot.style.top = `${76 + index * 22 - 7}px`
+        dot.style.top = `${76 + (flowRows + index) * 22 - 7}px`
         dot.style.right = '-7px'
         card.append(dot)
       })
@@ -173,7 +268,10 @@
       nodesHost.append(card)
     }
     const stats = byId('custom-canvas-stats')
-    if (stats) stats.textContent = `${definition.graph.nodes.length} nodes · 0 execution · ${definition.graph.edges.length} data wires`
+    if (stats) {
+      const execution = definition.graph.edges.filter((edge) => isFlowHandle(edge.fromPort)).length
+      stats.textContent = `${definition.graph.nodes.length} nodes · ${execution} execution · ${definition.graph.edges.length - execution} data wires`
+    }
     A.applyCustomView()
   }
 
@@ -189,7 +287,7 @@
       return
     }
     const ports = A.customPorts(A.customEditor, node)
-    const visual = A.customVisual(node.kind)
+    const visual = customVisual(node)
     const footer = []
     if (['input', 'output'].includes(node.kind)) {
       const edit = makeEl('button', { class: 'ghost', type: 'button', text: `Edit ${customTitle(node)} settings` })
@@ -197,12 +295,7 @@
       footer.push(edit)
     } else {
       const remove = makeEl('button', { class: 'danger', type: 'button', text: 'Remove block' })
-      remove.addEventListener('click', () => {
-        A.customEditor.graph.nodes = A.customEditor.graph.nodes.filter((item) => item.id !== node.id)
-        A.customEditor.graph.edges = A.customEditor.graph.edges.filter((edge) => edge.from !== node.id && edge.to !== node.id)
-        A.selectedCustomNodeId = null
-        A.markCustomDirty(); A.renderCustomEditor()
-      })
+      remove.addEventListener('click', () => A.removeCustomBlock(node.id))
       footer.push(remove)
     }
     const body = A.inspectorShell(host, {
@@ -236,7 +329,7 @@
     } else if (node.kind === 'output') {
       section.append(
         makeEl('div', { class: 'inspector-title', text: 'Output block' }),
-        makeEl('p', { class: 'inspector-note', text: 'Wire graph values into the typed returns. Test results are evaluated by the agent from this graph.' }),
+        makeEl('p', { class: 'inspector-note', text: 'Wire graph values into the typed returns. Flow wiring can end here after actions.' }),
         portList(ports.inputs, 'in')
       )
     } else if (node.kind === 'constant') {
@@ -269,6 +362,38 @@
       operator.value = node.config.operator
       operator.addEventListener('change', () => { node.config.operator = operator.value; A.markCustomDirty() })
       section.append(field('Comparison', operator), makeEl('p', { class: 'inspector-note', text: 'Wire A and B. The result is one Boolean value.' }))
+    } else if (node.kind === 'action') {
+      const spec = A.actionSpec(node.action)
+      const actionSection = makeEl('div', { class: 'inspector-section' })
+      actionSection.append(makeEl('div', { class: 'inspector-title', text: 'Action settings' }), A.coverage(spec), A.configFields(spec, node.config, A.renderCustomEditor, A.markCustomDirty))
+      if (!(spec.fields || []).length) actionSection.append(makeEl('p', { class: 'inspector-note', text: 'This action has no extra settings. Wire its execution output to the next node.' }))
+      body.append(actionSection)
+      return
+    } else if (node.kind === 'custom') {
+      body.append(A.renderCustomInspector(node, {
+        markDirty: A.markCustomDirty,
+        onOpen: (definition) => {
+          A.selectCustomNode(definition.id)
+          if (A.selectedCustomId === definition.id) {
+            showPanel('custom')
+            A.fitCustomView()
+          }
+        }
+      }))
+      return
+    } else if (node.kind === 'if') {
+      body.append(A.renderConditionEditor(node.condition, { rerender: A.renderCustomEditor, markDirty: A.markCustomDirty }))
+      body.append(makeEl('p', { class: 'inspector-note', text: 'Wire Run to start, True/False to branch, and Next to continue after the branch.' }))
+      return
+    } else if (['repeat', 'while', 'toggle'].includes(node.kind)) {
+      if (node.kind === 'while') body.append(A.renderConditionEditor(node.config.condition, { rerender: A.renderCustomEditor, markDirty: A.markCustomDirty }))
+      const fields = node.kind === 'repeat'
+        ? [{ key: 'count', label: 'Iteration count', type: 'number', min: 1, max: 1000, required: true }, { key: 'delayMs', label: 'Delay between iterations (minimum 250 ms)', type: 'number', min: 250, max: 60000, required: true }]
+        : [{ key: 'maxIterations', label: 'Iteration limit', type: 'number', min: 1, max: 1000, required: true }, { key: 'maxDurationMs', label: 'Maximum duration (ms)', type: 'number', min: 10, max: 3600000, required: true }, { key: 'delayMs', label: 'Delay between iterations (minimum 250 ms)', type: 'number', min: 250, max: 60000, required: true }]
+      const loopSection = makeEl('div', { class: 'inspector-section' })
+      loopSection.append(makeEl('div', { class: 'inspector-title', text: 'Loop settings' }), A.configFields({ fields }, node.config, A.renderCustomEditor, A.markCustomDirty), makeEl('p', { class: 'inspector-note', text: 'Wire Run to start, Each for the loop body, and Next to continue after the loop.' }))
+      body.append(loopSection)
+      return
     } else {
       section.append(makeEl('div', { class: 'inspector-title', text: 'Inner graph block' }))
       section.append(makeEl('p', { class: 'inspector-note', text: node.kind === 'bot' ? 'Reads live Mineflayer values when the selected bot is online.' : 'Connect typed inputs and wire the result to another block.' }))
@@ -279,35 +404,77 @@
   A.renderCustomEditor = () => {
     if (!A.customEditor || !A.catalog) return
     byId('custom-node-name').value = A.customEditor.name
-    byId('custom-node-revision').textContent = A.selectedCustomId ? `rev ${A.customById(A.selectedCustomId).revision || 1}` : 'New'
+    byId('custom-node-revision').textContent = 'Custom node'
     byId('custom-node-delete').hidden = !A.selectedCustomId
-    byId('custom-node-dirty').textContent = A.customDirty ? 'Unsaved changes' : A.selectedCustomId ? 'Saved' : 'New custom node'
+    const dirty = byId('custom-node-dirty')
+    dirty.textContent = A.customDirty ? 'Unsaved changes' : A.selectedCustomId ? 'Saved' : 'New custom node'
+    dirty.classList.toggle('dirty', A.customDirty)
     const triggerLabels = A.customEditor.acceptedTriggers.length ? A.customEditor.acceptedTriggers.map((type) => A.triggerSpec(type).label).join(', ') : 'Any trigger'
     byId('custom-node-meta').textContent = `${triggerLabels} · ${A.customEditor.params.length} param${A.customEditor.params.length === 1 ? '' : 's'} · ${A.customEditor.returns.length} return${A.customEditor.returns.length === 1 ? '' : 's'}`
     const palette = byId('custom-block-palette')
     palette.replaceChildren(makeEl('span', { class: 'custom-palette-label', text: 'Snap a block' }))
     const tiles = makeEl('div', { class: 'custom-palette-tiles' })
-    for (const [kind, label] of CUSTOM_KINDS) {
-      const visual = A.customVisual(kind)
-      const button = makeEl('button', { class: 'custom-block', type: 'button', 'data-custom-block': kind, title: label })
+    const addTile = (key, label, visual) => {
+      const button = makeEl('button', { class: 'custom-block', type: 'button', 'data-custom-block': key, title: label })
       const icon = makeEl('span', { class: 'custom-block-icon' })
       icon.innerHTML = A.iconSvg(visual.icon)
       button.append(icon, makeEl('span', { text: label }))
-      button.disabled = ['input', 'output'].includes(kind) && A.customEditor.graph.nodes.some((node) => node.kind === kind)
-      button.addEventListener('click', () => A.addCustomBlock(kind))
+      button.disabled = ['input', 'output'].includes(key) && A.customEditor.graph.nodes.some((node) => node.kind === key)
+      button.addEventListener('click', () => A.addCustomBlock(key))
       tiles.append(button)
+    }
+    for (const [kind, label] of CUSTOM_KINDS) addTile(kind, label, A.customVisual(kind))
+    for (const spec of A.catalog.controls) addTile(spec.kind, spec.label, A.controlVisual(spec.kind))
+    for (const type of A.catalog.playerActionTypes) addTile(`action:${type}`, A.actionSpec(type).label, A.actionVisual(type))
+    for (const type of ['command', 'transfer_step', 'window_click_item']) addTile(`action:${type}`, A.actionSpec(type).label, A.actionVisual(type))
+    for (const type of A.catalog.logicActionTypes) addTile(`action:${type}`, A.actionSpec(type).label, A.actionVisual(type))
+    for (const definition of A.customLibrary) {
+      if (definition.id !== A.selectedCustomId) addTile(`custom:${definition.id}`, definition.name, { icon: 'puzzle', tone: 'violet' })
     }
     palette.append(tiles)
     renderCustomGraph()
     customInspector()
   }
 
-  A.addCustomBlock = (kind) => {
-    const node = A.makeCustomBlock(kind)
+  function customGraphCenter() {
+    const rect = byId('custom-canvas').getBoundingClientRect()
+    const scale = A.customView.scale || 1
+    if (!rect.width || !rect.height) return { x: 360, y: 200 }
+    return {
+      x: (rect.width / 2 - A.customView.x) / scale - NODE_WIDTH / 2,
+      y: (rect.height / 2 - A.customView.y) / scale - 80
+    }
+  }
+
+  A.revealCustomNode = (id) => {
+    const card = byId('custom-nodes').querySelector(`[data-custom-node-id="${CSS.escape(id)}"]`)
+    A.revealCard(card, 'custom-canvas', A.customView, A.applyCustomView)
+  }
+
+  A.removeCustomBlock = (id) => {
+    const node = A.customEditor.graph.nodes.find((item) => item.id === id)
+    if (!node || ['input', 'output'].includes(node.kind)) return
+    A.customEditor.graph.nodes = A.customEditor.graph.nodes.filter((item) => item.id !== id)
+    A.customEditor.graph.edges = A.customEditor.graph.edges.filter((edge) => edge.from !== id && edge.to !== id)
+    if (A.selectedCustomNodeId === id) A.selectedCustomNodeId = null
+    A.markCustomDirty()
+    A.renderCustomEditor()
+  }
+
+  A.addCustomBlock = (key) => {
+    if (['input', 'output'].includes(key) && A.customEditor.graph.nodes.some((node) => node.kind === key)) {
+      A.customStatus(`Only one ${key === 'input' ? 'Input' : 'Output'} block is allowed per custom node.`)
+      return
+    }
+    A.customError(''); A.customStatus('')
+    const center = customGraphCenter()
+    const spot = A.freeSpot(A.customEditor.graph.nodes, center.x, center.y)
+    const node = A.makeCustomBlock(key, spot.x, spot.y)
     A.customEditor.graph.nodes.push(node)
     A.selectedCustomNodeId = node.id
     A.markCustomDirty()
     A.renderCustomEditor()
+    A.revealCustomNode(node.id)
   }
 
   function compatible(from, to) {
@@ -338,6 +505,7 @@
   })
   document.addEventListener('pointerup', (event) => {
     canvasPan = null
+    byId('custom-canvas').classList.remove('panning')
     if (drag) {
       const moved = drag.moved
       drag = null
@@ -351,12 +519,19 @@
       if (target) {
         const fromNode = A.customEditor.graph.nodes.find((node) => node.id === current.nodeId)
         const toNode = A.customEditor.graph.nodes.find((node) => node.id === target.dataset.node)
-        if (fromNode && toNode && fromNode !== toNode && compatible(current.type, target.dataset.type)) {
-          A.customEditor.graph.edges = A.customEditor.graph.edges.filter((edge) => !(edge.to === toNode.id && edge.toPort === target.dataset.handle))
-          A.customEditor.graph.edges.push({ id: A.nodeId('edge'), from: fromNode.id, fromPort: current.handle, to: toNode.id, toPort: target.dataset.handle, dataType: current.type })
+        const sourceFlow = isFlowHandle(current.handle)
+        const targetFlow = target.dataset.type === 'flow'
+        const ok = fromNode && toNode && fromNode !== toNode && (sourceFlow ? targetFlow : !targetFlow && compatible(current.type, target.dataset.type))
+        if (ok) {
+          let edges = A.customEditor.graph.edges.filter((edge) => !(edge.to === toNode.id && edge.toPort === target.dataset.handle))
+          if (sourceFlow) edges = edges.filter((edge) => !(edge.from === fromNode.id && edge.fromPort === current.handle))
+          const edge = { id: A.nodeId('edge'), from: fromNode.id, fromPort: current.handle, to: toNode.id, toPort: target.dataset.handle }
+          if (!sourceFlow) edge.dataType = current.type
+          edges.push(edge)
+          A.customEditor.graph.edges = edges
           A.markCustomDirty()
         } else {
-          A.customStatus('Connection rejected: ports must have compatible types and cannot connect a block to itself.')
+          A.customStatus('Connection rejected: wire execution to execution and matching typed data to data.')
         }
       }
       A.renderCustomEditor()
@@ -371,12 +546,45 @@
       event.stopPropagation()
       return
     }
-    if (event.target.closest('.automation-node, button')) return
+    if (event.target.closest('.automation-node, button, .custom-port-dot')) return
+    if (A.selectedCustomNodeId !== null) {
+      A.selectedCustomNodeId = null
+      A.renderCustomEditor()
+    }
     canvasPan = { x: event.clientX, y: event.clientY, viewX: A.customView.x, viewY: A.customView.y }
+    byId('custom-canvas').classList.add('panning')
   })
   byId('custom-zoom-in').addEventListener('click', () => { A.customView.scale = Math.min(1.6, A.customView.scale + 0.1); A.applyCustomView() })
   byId('custom-zoom-out').addEventListener('click', () => { A.customView.scale = Math.max(0.45, A.customView.scale - 0.1); A.applyCustomView() })
   byId('custom-fit').addEventListener('click', A.fitCustomView)
+  byId('custom-canvas').addEventListener('wheel', (event) => {
+    event.preventDefault()
+    const view = A.customView
+    const rect = byId('custom-canvas').getBoundingClientRect()
+    const px = (event.clientX - rect.left - view.x) / view.scale
+    const py = (event.clientY - rect.top - view.y) / view.scale
+    const scale = Math.max(0.45, Math.min(1.6, view.scale * Math.exp(-event.deltaY * 0.0015)))
+    view.x = event.clientX - rect.left - px * scale
+    view.y = event.clientY - rect.top - py * scale
+    view.scale = scale
+    A.applyCustomView()
+  }, { passive: false })
+
+  document.addEventListener('keydown', (event) => {
+    if (byId('panel-custom').hidden) return
+    if (!byId('node-picker').hidden || !byId('custom-settings-modal').hidden) return
+    if (event.target.closest && event.target.closest('input, textarea, select, [contenteditable="true"]')) return
+    if (event.key === 'n' || event.key === 'N') {
+      event.preventDefault()
+      A.openNodePicker({ customGraph: true })
+    } else if (event.key === 'Delete' || event.key === 'Backspace') {
+      const node = A.customEditor.graph.nodes.find((item) => item.id === A.selectedCustomNodeId)
+      if (node && !['input', 'output'].includes(node.kind)) {
+        event.preventDefault()
+        A.removeCustomBlock(node.id)
+      }
+    }
+  })
 
   function renderSettingRows() {
     const modal = A.customModal

@@ -483,7 +483,7 @@ async function route(req, res) {
         const body = await readJson(req)
         const bot = state.bots.find((item) => item.id === body.botId)
         if (!bot) return sendJson(res, 404, { error: 'bot not found' })
-        const result = automationManager.testCustomNode(bot, body.customNode, body.triggerData, body.params)
+        const result = await automationManager.testCustomNode(bot, body.customNode, body.triggerData, body.params)
         return sendJson(res, 200, result)
       }
       if (method === 'POST' && parts.length === 1) {

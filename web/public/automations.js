@@ -8,6 +8,7 @@
   let pickerTarget = null
   let pickerActiveKey = null
   let catalogReady = null
+  let shownAutomationId
 
   function confirmDiscard(dirty) {
     return !dirty || confirm('Discard unsaved changes?')
@@ -20,6 +21,7 @@
     A.editor = automation ? clone(automation) : A.blankAutomation()
     A.editorDirty = false
     A.selectedNodeId = 'trigger'
+    A.restoreAutomationView(A.editor)
     A.error(''); A.status('')
     A.renderAutomationEditor()
     renderNavigation()
@@ -93,6 +95,10 @@
         const selected = A.automationById(A.selectedAutomationId)
         A.editor = selected ? clone(selected) : A.blankAutomation()
       }
+      if (shownAutomationId !== A.selectedAutomationId) {
+        shownAutomationId = A.selectedAutomationId
+        A.restoreAutomationView(A.editor)
+      }
       if (!A.customDirty) {
         const selected = A.customById(A.selectedCustomId)
         A.customEditor = selected ? clone(selected) : A.blankCustom()
@@ -123,6 +129,8 @@
     A.editor = A.blankAutomation()
     A.editorDirty = false
     A.selectedNodeId = 'trigger'
+    shownAutomationId = null
+    A.restoreAutomationView(A.editor)
     showPanel('automations')
     A.renderAutomationEditor()
     renderNavigation()
@@ -139,7 +147,7 @@
     if (!A.editor) return
     A.error(''); A.status('')
     try {
-      const body = { name: A.editor.name, trigger: A.editor.trigger, nodes: A.editor.nodes }
+      const body = { name: A.editor.name, trigger: A.editor.trigger, nodes: A.editor.nodes, layout: A.editor.layout }
       const data = await api(A.selectedAutomationId ? `/api/automations/${encodeURIComponent(A.selectedAutomationId)}` : '/api/automations', {
         method: A.selectedAutomationId ? 'PATCH' : 'POST', body: JSON.stringify(body)
       })
@@ -149,6 +157,26 @@
       await refresh()
       A.status('Automation saved. New runs use this revision; existing runs keep their snapshot.')
     } catch (err) { A.error(err.message) }
+  })
+  byId('automation-export').addEventListener('click', () => {
+    if (!A.editor) return
+    const exported = {
+      format: 'mc-panel-automation',
+      version: 1,
+      name: A.editor.name,
+      trigger: A.editor.trigger,
+      nodes: A.editor.nodes,
+      layout: { ...(A.editor.layout || {}), viewport: { ...A.automationView } }
+    }
+    const blob = new Blob([JSON.stringify(exported, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const slug = (A.editor.name || 'automation').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'automation'
+    const anchor = makeEl('a', { href: url, download: `${slug}.automation.json` })
+    document.body.append(anchor)
+    anchor.click()
+    anchor.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    A.status(`Exported ${anchor.download}`)
   })
   byId('automation-delete').addEventListener('click', async () => {
     if (!A.selectedAutomationId || !confirm('Delete this shared automation? Detach it from every bot first.')) return
@@ -199,47 +227,53 @@
     const add = (group, order, key, label, description, icon, tone, badge) => {
       if (matches(`${label} ${description} ${key} ${group}`)) entries.push({ group, order, key, label, description, icon, tone, badge })
     }
+    const addControlsAndActions = () => {
+      for (const spec of A.catalog.controls) {
+        const visual = A.controlVisual(spec.kind)
+        const group = spec.kind === 'if' ? 'Logic · Branching' : 'Logic · Loops'
+        const description = spec.kind === 'if' ? 'Branch flow with True/False outputs and one Boolean condition.' : 'Bounded loop · minimum 250 ms between iterations.'
+        add(group, spec.kind === 'if' ? 10 : 12, spec.kind, spec.label, description, visual.icon, visual.tone, spec.coverage || 'Panel')
+      }
+      const actionGroups = ['Mouse', 'Movement', 'Inventory']
+      for (const type of A.catalog.playerActionTypes) {
+        const spec = A.actionSpec(type)
+        const info = A.playerActionInfo(type)
+        add(`Actions · ${spec.group || 'Player'}`, 20 + Math.max(0, actionGroups.indexOf(spec.group || 'Mouse')), `action:${spec.type}`, spec.label, info.description || spec.label, info.icon, info.tone, spec.coverage || 'Core')
+      }
+      for (const [type, group, order] of [['command', 'Actions · Chat', 23], ['transfer_step', 'Actions · Inventory', 22], ['window_click_item', 'Actions · GUI', 24]]) {
+        const spec = A.actionSpec(type)
+        const visual = A.actionVisual(type)
+        add(group, order, `action:${type}`, spec.label, visual.description, visual.icon, visual.tone, spec.coverage || 'Core')
+      }
+      for (const type of A.catalog.logicActionTypes) {
+        const spec = A.actionSpec(type)
+        const visual = A.actionVisual(type)
+        const fields = (spec.fields || []).map((field) => field.label).join(', ') || 'run control'
+        add('Logic · Variables & run control', 11, `action:${spec.type}`, spec.label, `Panel action · ${fields}`, visual.icon, visual.tone, spec.coverage || 'Panel')
+      }
+    }
+    const addCustomLibrary = (customGraph) => {
+      const selfId = customGraph ? A.selectedCustomId : null
+      for (const definition of A.customLibrary) {
+        if (definition.id === selfId) continue
+        if (!customGraph) {
+          const accepted = !definition.acceptedTriggers.length || definition.acceptedTriggers.includes(A.editor.trigger.type)
+          if (!accepted) continue
+        }
+        add('Custom Nodes', 30, `custom:${definition.id}`, definition.name, definition.description || 'Custom inner graph', 'puzzle', 'violet', 'Custom')
+      }
+    }
     if (pickerTarget && pickerTarget.customGraph) {
       for (const [kind, label] of [['input', 'Input'], ['output', 'Output'], ['constant', 'Constant'], ['bot', 'Read bot values'], ['add', 'Add (+)'], ['subtract', 'Subtract (−)'], ['compare', 'Compare'], ['concat', 'Concat text']]) {
         const visual = A.customVisual(kind)
         add('Custom graph blocks', 0, kind, label, 'Typed inner-graph block', visual.icon, visual.tone, visual.kind)
       }
+      addControlsAndActions()
+      addCustomLibrary(true)
       return entries.sort((a, b) => a.order - b.order)
     }
-    const triggerGroups = ['Manual run', 'Bot lifecycle', 'Chat / DM', 'Time', 'Health', 'Inventory', 'Nearby events']
-    for (const spec of A.catalog.triggers) {
-      const group = A.triggerGroup(spec.type)
-      const visual = A.triggerVisual(spec.type)
-      const fields = (spec.fields || []).slice(0, 3).map((field) => field.label).join(', ')
-      add(`Triggers · ${group}`, triggerGroups.indexOf(group), `trigger:${spec.type}`, spec.label, `${spec.coverage || 'Core'} trigger${fields ? ' · ' + fields : ''}`, visual.icon, visual.tone, spec.coverage || 'Core')
-    }
-    for (const spec of A.catalog.controls) {
-      const visual = A.controlVisual(spec.kind)
-      const group = spec.kind === 'if' ? 'Logic · Branching' : 'Logic · Loops'
-      const description = spec.kind === 'if' ? 'Branch flow with Then/Else outputs and one Boolean condition.' : 'Bounded loop · minimum 250 ms between iterations.'
-      add(group, spec.kind === 'if' ? 10 : 12, spec.kind, spec.label, description, visual.icon, visual.tone, spec.coverage || 'Panel')
-    }
-    const actionGroups = ['Mouse', 'Movement', 'Inventory']
-    for (const type of A.catalog.playerActionTypes) {
-      const spec = A.actionSpec(type)
-      const info = A.playerActionInfo(type)
-      add(`Actions · ${spec.group || 'Player'}`, 20 + Math.max(0, actionGroups.indexOf(spec.group || 'Mouse')), `action:${spec.type}`, spec.label, info.description || spec.label, info.icon, info.tone, spec.coverage || 'Core')
-    }
-    for (const [type, group, order] of [['command', 'Actions · Chat', 23], ['transfer_step', 'Actions · Inventory', 22], ['window_click_item', 'Actions · GUI', 24]]) {
-      const spec = A.actionSpec(type)
-      const visual = A.actionVisual(type)
-      add(group, order, `action:${type}`, spec.label, visual.description, visual.icon, visual.tone, spec.coverage || 'Core')
-    }
-    for (const type of A.catalog.logicActionTypes) {
-      const spec = A.actionSpec(type)
-      const visual = A.actionVisual(type)
-      const fields = (spec.fields || []).map((field) => field.label).join(', ') || 'run control'
-      add('Logic · Variables & run control', 11, `action:${spec.type}`, spec.label, `Panel action · ${fields}`, visual.icon, visual.tone, spec.coverage || 'Panel')
-    }
-    for (const definition of A.customLibrary) {
-      const accepted = !definition.acceptedTriggers.length || definition.acceptedTriggers.includes(A.editor.trigger.type)
-      if (accepted) add('Custom Nodes', 30, `custom:${definition.id}`, definition.name, definition.description || 'Custom inner graph', 'puzzle', 'violet', 'Custom')
-    }
+    addControlsAndActions()
+    addCustomLibrary(false)
     return entries.sort((a, b) => a.order - b.order)
   }
 
@@ -307,17 +341,12 @@
     const target = pickerTarget
     closePicker()
     if (target.customGraph) { A.addCustomBlock(key); return }
-    if (key.startsWith('trigger:')) {
-      const spec = A.triggerSpec(key.slice(8))
-      A.editor.trigger = { type: spec.type, config: clone(spec.defaults) }
-      A.selectedNodeId = 'trigger'
-    } else {
-      const node = A.makeAutomationNode(key)
-      target.list.splice(target.index, 0, node)
-      A.selectedNodeId = node.id
-    }
+    const node = A.makeAutomationNode(key)
+    target.list.splice(target.index, 0, node)
+    A.selectedNodeId = node.id
     A.markDirty()
     A.renderAutomationEditor()
+    A.revealAutomationNode(node.id)
   }
 
   A.openNodePicker = (target) => {
@@ -335,6 +364,10 @@
   byId('automation-zoom-in').innerHTML = A.iconSvg('plus')
   byId('automation-fit').innerHTML = A.iconSvg('fit')
   byId('automation-fit').setAttribute('aria-label', 'Fit workflow to view')
+  byId('automation-run-close').innerHTML = A.iconSvg('close')
+  byId('automation-run-close').addEventListener('click', () => { byId('automation-run-panel').hidden = true })
+  byId('custom-run-close').innerHTML = A.iconSvg('close')
+  byId('custom-run-close').addEventListener('click', () => { byId('custom-run-panel').hidden = true })
   byId('automation-add-node').addEventListener('click', () => A.openNodePicker({ list: A.editor.nodes, index: A.editor.nodes.length }))
   byId('custom-node-add-block').addEventListener('click', () => A.openNodePicker({ customGraph: true }))
   byId('node-picker-search').addEventListener('input', renderPicker)
@@ -351,11 +384,27 @@
   })
 
   // ---- dry runs, variables, and run history --------------------------------
+  function renderRunOverlay(panelId, statusId, logId, status, lines) {
+    const panel = byId(panelId)
+    if (!panel) return
+    panel.hidden = false
+    byId(statusId).textContent = status
+    const log = byId(logId)
+    log.replaceChildren()
+    const items = lines.length ? lines : ['No steps recorded.']
+    for (const line of items) {
+      const text = typeof line === 'string' ? line : line.text
+      const tone = typeof line === 'string' ? (/^(Error|Connection rejected)|failed/i.test(line) ? 'err' : '') : line.tone
+      log.append(makeEl('div', { class: `run-line${tone ? ` ${tone}` : ''}`.trim(), text: String(text) }))
+    }
+  }
+
   async function dryRun() {
     const bot = A.currentTestBot()
     if (!bot) { A.error('Add and select a bot for the dry run.'); return }
     A.error('')
     byId('automation-test-output').textContent = 'Simulating on the agent…'
+    renderRunOverlay('automation-run-panel', 'automation-run-status', 'automation-run-log', 'Running…', ['Simulating on the agent…'])
     showPanel('automations')
     try {
       const data = await api(`/api/bots/${encodeURIComponent(bot.id)}/automation-dry-run`, {
@@ -363,8 +412,12 @@
         body: JSON.stringify({ automation: { name: A.editor.name, trigger: A.editor.trigger, nodes: A.editor.nodes }, triggerData: A.parseJson('automation-test-sample') })
       })
       byId('automation-test-output').textContent = JSON.stringify({ status: data.run.status, error: data.run.error, steps: data.run.steps }, null, 2)
+      const lines = (data.run.steps || []).map((step) => step.message)
+      if (data.run.error) lines.push({ text: `Error: ${data.run.error}`, tone: 'err' })
+      renderRunOverlay('automation-run-panel', 'automation-run-status', 'automation-run-log', data.run.status === 'failed' ? 'Failed' : data.run.status.charAt(0).toUpperCase() + data.run.status.slice(1), lines)
     } catch (err) {
       byId('automation-test-output').textContent = ''
+      renderRunOverlay('automation-run-panel', 'automation-run-status', 'automation-run-log', 'Failed', [{ text: err.message, tone: 'err' }])
       A.error(err.message)
     }
   }
@@ -531,15 +584,18 @@
     if (!bot) { A.customError('Add and select a bot for the custom node test.'); return }
     A.customError(''); A.customStatus('')
     byId('custom-test-output').textContent = 'Evaluating inner graph on the agent…'
+    renderRunOverlay('custom-run-panel', 'custom-run-status', 'custom-run-log', 'Running…', ['Evaluating inner graph on the agent…'])
     try {
       const data = await api('/api/custom-nodes/test', {
         method: 'POST',
         body: JSON.stringify({ botId: bot.id, customNode: A.customEditor, triggerData: A.parseJson('custom-test-sample'), params: A.parseJson('custom-test-params') })
       })
       byId('custom-test-output').textContent = [...data.logs, '', JSON.stringify(data.values, null, 2)].join('\n')
+      renderRunOverlay('custom-run-panel', 'custom-run-status', 'custom-run-log', 'Completed', data.logs)
       A.customStatus('Values computed from the inner graph by the agent, not placeholders.')
     } catch (err) {
       byId('custom-test-output').textContent = ''
+      renderRunOverlay('custom-run-panel', 'custom-run-status', 'custom-run-log', 'Failed', [{ text: err.message, tone: 'err' }])
       A.customError(err.message)
     }
   })

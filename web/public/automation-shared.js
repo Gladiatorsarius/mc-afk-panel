@@ -208,10 +208,12 @@ window.MCAutomation = window.MCAutomation || {}
   A.markDirty = () => {
     A.editorDirty = true
     byId('automation-dirty').textContent = 'Unsaved changes'
+    byId('automation-dirty').classList.add('dirty')
   }
   A.markCustomDirty = () => {
     A.customDirty = true
     byId('custom-node-dirty').textContent = 'Unsaved changes'
+    byId('custom-node-dirty').classList.add('dirty')
   }
 
   A.defaultCondition = () => ({
@@ -226,10 +228,20 @@ window.MCAutomation = window.MCAutomation || {}
     return { name: 'Untitled automation', trigger: { type: trigger.type, config: clone(trigger.defaults) }, nodes: [] }
   }
 
+  A.restoreAutomationView = (editor) => {
+    const view = editor && editor.layout && editor.layout.viewport
+    A.automationView = view && [view.x, view.y, view.scale].every(Number.isFinite)
+      ? { x: view.x, y: view.y, scale: Math.max(0.45, Math.min(1.6, view.scale)) }
+      : { x: 20, y: 64, scale: 1 }
+  }
+
   A.customPorts = (definition, node) => {
     const inputs = []
     const outputs = []
+    const flowInputs = []
+    const flowOutputs = []
     const add = (list, name, type) => list.push({ handle: `data:${name}`, name, type })
+    const flow = (list, branch, name) => list.push({ handle: `flow:${branch}`, name, branch })
     if (node.kind === 'input') {
       for (const [name, type] of [['message', 'string'], ['sender', 'string'], ['player', 'string'], ['channel', 'string'], ['health', 'number'], ['food', 'number']]) add(outputs, name, type)
       const fixed = new Set(outputs.map((item) => item.handle))
@@ -247,7 +259,61 @@ window.MCAutomation = window.MCAutomation || {}
     } else if (node.kind === 'concat') {
       add(inputs, 'A', 'string'); add(inputs, 'B', 'string'); add(outputs, 'result', 'string')
     }
-    return { inputs, outputs }
+    if (node.kind === 'input') flow(flowOutputs, 'out', 'Run')
+    else if (node.kind === 'output') flow(flowInputs, 'in', 'Run')
+    else if (node.kind === 'action' || node.kind === 'custom') {
+      flow(flowInputs, 'in', 'Run')
+      flow(flowOutputs, 'out', 'Next')
+    } else if (node.kind === 'if') {
+      flow(flowInputs, 'in', 'Run')
+      flow(flowOutputs, 'true', 'True')
+      flow(flowOutputs, 'false', 'False')
+      flow(flowOutputs, 'out', 'Next')
+    } else if (['repeat', 'while', 'toggle'].includes(node.kind)) {
+      flow(flowInputs, 'in', 'Run')
+      flow(flowOutputs, 'each', 'Each')
+      flow(flowOutputs, 'out', 'Next')
+    }
+    return { inputs, outputs, flowInputs, flowOutputs }
+  }
+
+  A.freeSpot = (nodes, x, y) => {
+    const overlaps = (nx, ny) => nodes.some((node) => Math.abs((node.x || 0) - nx) < 240 && Math.abs((node.y || 0) - ny) < 180)
+    if (!overlaps(x, y)) return { x: Math.round(x), y: Math.round(y) }
+    const step = 36
+    for (let ring = 1; ring <= 24; ring += 1) {
+      const candidates = []
+      for (let dx = -ring; dx <= ring; dx += 1) {
+        for (let dy = -ring; dy <= ring; dy += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) === ring) candidates.push({ dx, dy })
+        }
+      }
+      candidates.sort((a, b) => (a.dx * a.dx + a.dy * a.dy) - (b.dx * b.dx + b.dy * b.dy))
+      for (const { dx, dy } of candidates) {
+        const nx = x + dx * step
+        const ny = y + dy * step
+        if (!overlaps(nx, ny)) return { x: Math.round(nx), y: Math.round(ny) }
+      }
+    }
+    return { x: Math.round(x), y: Math.round(y) }
+  }
+
+  A.revealCard = (card, canvasId, view, apply) => {
+    if (!card) return
+    const cr = card.getBoundingClientRect()
+    const cv = byId(canvasId).getBoundingClientRect()
+    const margin = 18
+    let dx = 0
+    let dy = 0
+    if (cr.right > cv.right - margin) dx = (cv.right - margin) - cr.right
+    if (cr.left + dx < cv.left + margin) dx = (cv.left + margin) - cr.left
+    if (cr.bottom > cv.bottom - margin) dy = (cv.bottom - margin) - cr.bottom
+    if (cr.top + dy < cv.top + margin) dy = (cv.top + margin) - cr.top
+    if (dx || dy) {
+      view.x += dx
+      view.y += dy
+      apply()
+    }
   }
 
   A.makeCustomSkeleton = (definition) => {
@@ -286,11 +352,28 @@ window.MCAutomation = window.MCAutomation || {}
     return definition
   }
 
-  A.makeCustomBlock = (kind) => {
-    const positions = { input: [30, 160], output: [800, 180], constant: [300, 60], bot: [300, 300], add: [560, 60], subtract: [560, 120], compare: [560, 200], concat: [560, 300] }
-    const [x, y] = positions[kind] || [400, 300]
-    const config = kind === 'constant' ? { valueType: 'string', value: '' } : kind === 'compare' ? { operator: 'gt' } : {}
-    return { id: nodeId(kind), kind, x, y, config }
+  A.makeCustomBlock = (key, x = 60, y = 160) => {
+    const id = nodeId(key.replace(/[:]/g, '-'))
+    if (key.startsWith('action:')) {
+      const action = key.slice(7)
+      return { id, kind: 'action', x, y, action, config: clone(A.actionSpec(action).defaults) }
+    }
+    if (key.startsWith('custom:')) {
+      const customId = key.slice(7)
+      const definition = A.customById(customId)
+      const params = {}
+      for (const param of (definition && definition.params) || []) if (param.default !== undefined) params[param.name] = param.default
+      const used = new Set(((A.customEditor && A.customEditor.graph && A.customEditor.graph.nodes) || []).filter((node) => node.kind === 'custom').map((node) => node.config.variablePrefix))
+      let index = used.size + 1
+      while (used.has(`custom${index}`)) index += 1
+      return { id, kind: 'custom', x, y, customId, config: { params, variablePrefix: `custom${index}` } }
+    }
+    if (key === 'if') return { id, kind: 'if', x, y, condition: A.defaultCondition(), config: {} }
+    if (key === 'repeat') return { id, kind: 'repeat', x, y, config: { count: 2, delayMs: 250 } }
+    if (key === 'while') return { id, kind: 'while', x, y, config: { condition: A.defaultCondition(), maxIterations: 100, maxDurationMs: 60000, delayMs: 1000 } }
+    if (key === 'toggle') return { id, kind: 'toggle', x, y, config: { maxIterations: 100, maxDurationMs: 60000, delayMs: 1000 } }
+    const config = key === 'constant' ? { valueType: 'string', value: '' } : key === 'compare' ? { operator: 'gt' } : {}
+    return { id, kind: key, x, y, config }
   }
 
   A.makeAutomationNode = (choice) => {

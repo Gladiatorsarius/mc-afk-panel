@@ -176,6 +176,7 @@ class AutomationEngine {
   async executeNodes(run, nodes, effects) {
     for (const node of nodes) {
       this.check(run)
+      if (node.disabled) continue
       run.stepCount += 1
       if (node.kind === 'action') {
         await effects.action(run, node)

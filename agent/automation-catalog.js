@@ -1,6 +1,6 @@
 'use strict'
 
-const { validateCustomNode, validateCustomReference } = require('./custom-nodes')
+const { validateCustomNode, validateCustomReference, assertCustomGraphsAcyclic } = require('./custom-nodes')
 
 const SERVER_RULE_WARNING = 'Server-rule warning: API support does not mean the server permits this behavior. Check server rules and anti-cheat restrictions.'
 const LIMITS = Object.freeze({ maxNodes: 200, maxDepth: 8, maxSteps: 500, maxActiveRuns: 32, maxRunHistory: 50 })
@@ -418,6 +418,42 @@ function validateActionSemantics(action, config) {
   }
 }
 
+function validateActionConfig(action, input) {
+  const spec = actionSpecs.get(action)
+  if (!spec) throw new Error(`unknown action: ${action}`)
+  const config = normalizeConfig(spec, input)
+  validateActionSemantics(action, config)
+  return config
+}
+
+function validateLayout(input) {
+  if (input === undefined) return undefined
+  const layout = plainObject(input, 'automation layout')
+  const serialized = JSON.stringify(layout)
+  if (serialized.length > 512 * 1024) throw new Error('automation layout is too large')
+  const clean = JSON.parse(serialized)
+  if (clean.view !== undefined) {
+    const view = plainObject(clean.view, 'layout view')
+    if (![view.x, view.y, view.scale].every(Number.isFinite)) throw new Error('layout view must contain finite x, y, and scale')
+  }
+  if (clean.nodes !== undefined) {
+    if (!Array.isArray(clean.nodes) || clean.nodes.length > LIMITS.maxNodes + 1) throw new Error('layout nodes must be a bounded array')
+    for (const node of clean.nodes) {
+      plainObject(node, 'layout node')
+      if (typeof node.id !== 'string' || !Number.isFinite(node.x) || !Number.isFinite(node.y)) throw new Error('layout node requires a safe id and finite x/y')
+      if (node.title !== undefined && (typeof node.title !== 'string' || node.title.length > 80)) throw new Error('layout node title is invalid')
+    }
+  }
+  if (clean.edges !== undefined) {
+    if (!Array.isArray(clean.edges) || clean.edges.length > 500) throw new Error('layout edges must be a bounded array')
+    for (const edge of clean.edges) {
+      plainObject(edge, 'layout edge')
+      if (![edge.id, edge.from, edge.to, edge.fromPort, edge.toPort].every((value) => typeof value === 'string' && value.length <= 80)) throw new Error('layout edge is invalid')
+    }
+  }
+  return clean
+}
+
 function validateAutomation(input, customNodes = []) {
   const automation = plainObject(input, 'automation')
   if (typeof automation.name !== 'string' || !automation.name.trim() || automation.name.trim().length > 80) throw new Error('automation name is required (maximum 80 characters)')
@@ -427,6 +463,10 @@ function validateAutomation(input, customNodes = []) {
   if (!Array.isArray(automation.nodes)) throw new Error('automation nodes must be an array')
   const ids = new Set()
   let count = 0
+  const flags = (node, result) => {
+    if (node.disabled === true) result.disabled = true
+    return result
+  }
 
   function nodes(list, depth) {
     if (!Array.isArray(list) || depth > LIMITS.maxDepth) throw new Error('invalid node list or excessive nesting')
@@ -437,25 +477,21 @@ function validateAutomation(input, customNodes = []) {
       if (typeof node.id !== 'string' || !SAFE_ID.test(node.id) || ids.has(node.id)) throw new Error('node IDs must be safe and unique')
       ids.add(node.id)
       if (node.kind === 'action') {
-        const spec = actionSpecs.get(node.action)
-        if (!spec) throw new Error(`unknown action: ${node.action}`)
-        const config = normalizeConfig(spec, node.config)
-        validateActionSemantics(node.action, config)
-        return { id: node.id, kind: 'action', action: node.action, config }
+        return flags(node, { id: node.id, kind: 'action', action: node.action, config: validateActionConfig(node.action, node.config) })
       }
       if (node.kind === 'if') {
-        return { id: node.id, kind: 'if', condition: validateCondition(node.condition), thenNodes: nodes(node.thenNodes || [], depth + 1), elseNodes: nodes(node.elseNodes || [], depth + 1) }
+        return flags(node, { id: node.id, kind: 'if', condition: validateCondition(node.condition), thenNodes: nodes(node.thenNodes || [], depth + 1), elseNodes: nodes(node.elseNodes || [], depth + 1) })
       }
       if (node.kind === 'custom') {
         if (typeof node.customId !== 'string' || !SAFE_ID.test(node.customId)) throw new Error('invalid custom node reference')
         const definition = customNodes.find((item) => item.id === node.customId)
         if (!definition) throw new Error(`unknown custom node: ${node.customId}`)
-        return { id: node.id, kind: 'custom', customId: node.customId, config: validateCustomReference(definition, node.config, triggerInput.type) }
+        return flags(node, { id: node.id, kind: 'custom', customId: node.customId, config: validateCustomReference(definition, node.config, triggerInput.type) })
       }
       if (['repeat', 'while', 'toggle'].includes(node.kind)) {
         const result = { id: node.id, kind: node.kind, config: validateLoop(node, node.kind), body: nodes(node.body || [], depth + 1) }
         if (node.kind === 'while') result.config.condition = validateCondition(node.config.condition)
-        return result
+        return flags(node, result)
       }
       throw new Error(`unknown node kind: ${node.kind}`)
     })
@@ -470,11 +506,13 @@ function validateAutomation(input, customNodes = []) {
     if (triggerConfig.volumeMin !== null && triggerConfig.volumeMax !== null && triggerConfig.volumeMin > triggerConfig.volumeMax) throw new Error('minimum volume cannot exceed maximum volume')
     if (triggerConfig.pitchMin !== null && triggerConfig.pitchMax !== null && triggerConfig.pitchMin > triggerConfig.pitchMax) throw new Error('minimum pitch cannot exceed maximum pitch')
   }
-  return {
+  const result = {
     name: automation.name.trim(),
     trigger: { type: triggerInput.type, config: triggerConfig },
     nodes: nodes(automation.nodes, 0)
   }
+  if (automation.layout !== undefined) result.layout = validateLayout(automation.layout)
+  return result
 }
 
 function validateVariables(input) {
@@ -498,7 +536,11 @@ function migrateState(state) {
   if (Number(state.version) > 3) return state
   if (state.customNodes === undefined) state.customNodes = []
   if (!Array.isArray(state.customNodes)) throw new Error('state customNodes must be an array')
-  state.customNodes = state.customNodes.map((definition) => ({ ...definition, ...validateCustomNode(definition, new Set(triggers.map((trigger) => trigger.type))) }))
+  state.customNodes = state.customNodes.map((definition) => ({ ...definition, ...validateCustomNode(definition, {
+    validTriggers: new Set(triggers.map((trigger) => trigger.type)),
+    customNodes: state.customNodes
+  }) }))
+  assertCustomGraphsAcyclic(state.customNodes)
   if (state.automations === undefined) state.automations = []
   if (!Array.isArray(state.automations)) throw new Error('state automations must be an array')
   state.automations = state.automations.map((automation) => {
@@ -526,6 +568,8 @@ module.exports = {
   SERVER_RULE_WARNING,
   LIMITS,
   validateAutomation,
+  validateActionConfig,
+  validateLoop,
   validateVariables,
   validateCondition,
   migrateState

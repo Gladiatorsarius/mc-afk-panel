@@ -6,9 +6,14 @@ const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/
 const SAFE_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const BLOCKED_NAMES = new Set(['__proto__', 'prototype', 'constructor'])
 const TYPES = new Set(['string', 'number', 'boolean', 'any'])
-const NODE_KINDS = new Set(['input', 'output', 'constant', 'bot', 'add', 'subtract', 'compare', 'concat'])
+const DATA_KINDS = new Set(['input', 'output', 'constant', 'bot', 'add', 'subtract', 'compare', 'concat'])
+const CONTROL_KINDS = new Set(['if', 'repeat', 'while', 'toggle'])
+const NODE_KINDS = new Set([...DATA_KINDS, ...CONTROL_KINDS, 'action', 'custom'])
 const OPERATORS = new Set(['eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'contains', 'startsWith', 'endsWith', 'isTrue', 'isFalse'])
+const MAX_CUSTOM_DEPTH = 8
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
+// Loaded lazily because automation-catalog requires this module at load time.
+const catalog = () => require('./automation-catalog')
 
 function object(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`)
@@ -35,13 +40,16 @@ function primitive(value, type, label) {
 }
 
 function port(node, direction, handle) {
-  return `${direction}:${handle}`
+  return `${node}:${direction}:${handle}`
 }
 
 function graphPorts(definition, node) {
   const inputs = []
   const outputs = []
+  const flowInputs = []
+  const flowOutputs = []
   const add = (list, handle, type) => list.push({ handle: `data:${handle}`, type })
+  const flow = (list, branch, name) => list.push({ handle: `flow:${branch}`, name, branch })
   if (node.kind === 'input') {
     for (const [handle, type] of [['message', 'string'], ['sender', 'string'], ['player', 'string'], ['channel', 'string'], ['health', 'number'], ['food', 'number']]) add(outputs, handle, type)
     const fixed = new Set(outputs.map((item) => item.handle))
@@ -59,14 +67,32 @@ function graphPorts(definition, node) {
   } else if (node.kind === 'concat') {
     add(inputs, 'A', 'string'); add(inputs, 'B', 'string'); add(outputs, 'result', 'string')
   }
-  return { inputs, outputs }
+  if (node.kind === 'input') flow(flowOutputs, 'out', 'Run')
+  else if (node.kind === 'output') flow(flowInputs, 'in', 'Run')
+  else if (node.kind === 'action' || node.kind === 'custom') {
+    flow(flowInputs, 'in', 'Run')
+    flow(flowOutputs, 'out', 'Next')
+  } else if (node.kind === 'if') {
+    flow(flowInputs, 'in', 'Run')
+    flow(flowOutputs, 'true', 'True')
+    flow(flowOutputs, 'false', 'False')
+    flow(flowOutputs, 'out', 'Next')
+  } else if (CONTROL_KINDS.has(node.kind)) {
+    flow(flowInputs, 'in', 'Run')
+    flow(flowOutputs, 'each', 'Each')
+    flow(flowOutputs, 'out', 'Next')
+  }
+  return { inputs, outputs, flowInputs, flowOutputs }
 }
 
 function compatible(from, to) {
   return from === 'any' || to === 'any' || from === to
 }
 
-function validateCustomNode(input, validTriggers = null) {
+function validateCustomNode(input, options = {}) {
+  const context = options instanceof Set ? { validTriggers: options } : options
+  const validTriggers = context.validTriggers || null
+  const customNodes = context.customNodes || []
   const source = object(input, 'custom node')
   if (typeof source.id !== 'string' || !SAFE_ID.test(source.id)) throw new Error('invalid custom node ID')
   if (typeof source.name !== 'string' || !source.name.trim() || source.name.trim().length > 80) throw new Error('custom node name is required (maximum 80 characters)')
@@ -121,6 +147,21 @@ function validateCustomNode(input, validTriggers = null) {
     } else if (node.kind === 'compare') {
       if (!OPERATORS.has(config.operator)) throw new Error('invalid custom comparison operator')
       normalizedConfig = { operator: config.operator }
+    } else if (node.kind === 'action') {
+      if (typeof node.action !== 'string') throw new Error('custom action node requires an action type')
+      normalizedConfig = catalog().validateActionConfig(node.action, config)
+      return { id: node.id, kind: 'action', x: node.x, y: node.y, action: node.action, config: normalizedConfig }
+    } else if (node.kind === 'if') {
+      return { id: node.id, kind: 'if', x: node.x, y: node.y, condition: catalog().validateCondition(node.condition), config: {} }
+    } else if (CONTROL_KINDS.has(node.kind)) {
+      normalizedConfig = catalog().validateLoop(node, node.kind)
+      if (node.kind === 'while') normalizedConfig.condition = catalog().validateCondition(node.config && node.config.condition)
+      return { id: node.id, kind: node.kind, x: node.x, y: node.y, config: normalizedConfig }
+    } else if (node.kind === 'custom') {
+      if (typeof node.customId !== 'string' || !SAFE_ID.test(node.customId)) throw new Error('invalid custom node reference')
+      const referenced = customNodes.find((item) => item.id === node.customId)
+      if (!referenced) throw new Error(`unknown custom node: ${node.customId}`)
+      return { id: node.id, kind: 'custom', x: node.x, y: node.y, customId: node.customId, config: validateCustomReference(referenced, config, null) }
     }
     return { id: node.id, kind: node.kind, x: node.x, y: node.y, config: normalizedConfig }
   })
@@ -131,6 +172,7 @@ function validateCustomNode(input, validTriggers = null) {
   }
   const ports = new Map(nodes.map((node) => [node.id, graphPorts(definition, node)]))
   const incoming = new Set()
+  const flowOutgoing = new Set()
   const adjacency = new Map(nodes.map((node) => [node.id, []]))
   const edgeIds = new Set()
   const edges = graph.edges.map((edge) => {
@@ -140,8 +182,24 @@ function validateCustomNode(input, validTriggers = null) {
     const from = nodeMap.get(edge.from)
     const to = nodeMap.get(edge.to)
     if (!from || !to || from === to) throw new Error('custom graph edge has invalid endpoints')
-    const output = ports.get(from.id).outputs.find((item) => item.handle === edge.fromPort)
-    const input = ports.get(to.id).inputs.find((item) => item.handle === edge.toPort)
+    const fromPorts = ports.get(from.id)
+    const toPorts = ports.get(to.id)
+    const isFlow = (typeof edge.fromPort === 'string' && edge.fromPort.startsWith('flow:')) || (typeof edge.toPort === 'string' && edge.toPort.startsWith('flow:'))
+    if (isFlow) {
+      const output = fromPorts.flowOutputs.find((item) => item.handle === edge.fromPort)
+      const input = toPorts.flowInputs.find((item) => item.handle === edge.toPort)
+      if (!output || !input) throw new Error('custom graph edge references an unknown flow port')
+      const sourceKey = port(from.id, 'out', edge.fromPort)
+      if (flowOutgoing.has(sourceKey)) throw new Error('custom graph flow outputs accept only one connection')
+      flowOutgoing.add(sourceKey)
+      const targetKey = port(to.id, 'in', edge.toPort)
+      if (incoming.has(targetKey)) throw new Error('custom graph inputs accept only one connection')
+      incoming.add(targetKey)
+      adjacency.get(from.id).push(to.id)
+      return { id: edge.id, from: from.id, fromPort: output.handle, to: to.id, toPort: input.handle }
+    }
+    const output = fromPorts.outputs.find((item) => item.handle === edge.fromPort)
+    const input = toPorts.inputs.find((item) => item.handle === edge.toPort)
     if (!output || !input) throw new Error('custom graph edge references an unknown port')
     if (!compatible(output.type, input.type)) throw new Error(`cannot connect ${output.type} to ${input.type}`)
     const targetKey = port(to.id, 'in', edge.toPort)
@@ -166,7 +224,7 @@ function validateCustomNode(input, validTriggers = null) {
 }
 
 function validateCustomReference(definition, input, triggerType) {
-  if (definition.acceptedTriggers.length && !definition.acceptedTriggers.includes(triggerType)) {
+  if (triggerType && definition.acceptedTriggers.length && !definition.acceptedTriggers.includes(triggerType)) {
     throw new Error(`custom node ${definition.name} does not accept trigger ${triggerType}`)
   }
   const config = object(input || {}, 'custom node config')
@@ -266,6 +324,74 @@ function evaluateCustomGraph(definition, options = {}) {
   return { values, logs }
 }
 
+function compileCustomFlow(definition) {
+  const nodes = new Map(definition.graph.nodes.map((node) => [node.id, node]))
+  const flow = new Map()
+  for (const edge of definition.graph.edges) {
+    if (typeof edge.fromPort === 'string' && edge.fromPort.startsWith('flow:')) flow.set(`${edge.from}|${edge.fromPort}`, edge.to)
+  }
+  const next = (node, handle) => {
+    const id = flow.get(`${node.id}|${handle}`)
+    return id ? nodes.get(id) : null
+  }
+  function chain(node, seen = new Set()) {
+    const list = []
+    while (node && node.kind !== 'output') {
+      if (seen.has(node.id)) throw new Error('custom graph execution cycle detected')
+      seen.add(node.id)
+      if (node.kind === 'action' || node.kind === 'custom') {
+        list.push(node)
+        node = next(node, 'flow:out')
+      } else if (node.kind === 'if') {
+        list.push({
+          ...node,
+          thenNodes: chain(next(node, 'flow:true'), new Set(seen)),
+          elseNodes: chain(next(node, 'flow:false'), new Set(seen))
+        })
+        node = next(node, 'flow:out')
+      } else if (CONTROL_KINDS.has(node.kind)) {
+        list.push({ ...node, body: chain(next(node, 'flow:each'), new Set(seen)) })
+        node = next(node, 'flow:out')
+      } else {
+        node = null
+      }
+    }
+    return list
+  }
+  const input = definition.graph.nodes.find((node) => node.kind === 'input')
+  return input ? chain(next(input, 'flow:out')) : []
+}
+
+async function runCustomGraph(manager, definition, options) {
+  const flow = compileCustomFlow(definition)
+  if (flow.length) await manager.engine.executeNodes(options.run, flow, manager.effects())
+  return evaluateCustomGraph(definition, {
+    trigger: options.trigger,
+    params: options.params,
+    botOperand: options.botOperand
+  })
+}
+
+function customNodeReferences(definition) {
+  return ((definition && definition.graph && definition.graph.nodes) || [])
+    .filter((node) => node.kind === 'custom')
+    .map((node) => node.customId)
+}
+
+function assertCustomGraphsAcyclic(definitions) {
+  const byId = new Map(definitions.map((definition) => [definition.id, definition]))
+  const state = new Map()
+  function visit(id, depth) {
+    if (state.get(id) === 1) throw new Error('custom node graphs must not reference each other in a cycle')
+    if (depth >= MAX_CUSTOM_DEPTH) throw new Error(`custom node nesting exceeds ${MAX_CUSTOM_DEPTH} levels`)
+    if (state.get(id) === 2) return
+    state.set(id, 1)
+    for (const ref of customNodeReferences(byId.get(id))) if (byId.has(ref)) visit(ref, depth + 1)
+    state.set(id, 2)
+  }
+  for (const definition of definitions) visit(definition.id, 0)
+}
+
 function automationUsesCustomNode(nodes, customId) {
   return nodes.some((node) => node.kind === 'custom' && node.customId === customId ||
     ['thenNodes', 'elseNodes', 'body'].some((key) => Array.isArray(node[key]) && automationUsesCustomNode(node[key], customId)))
@@ -277,5 +403,10 @@ module.exports = {
   validateCustomReference,
   sampleCustomParams,
   evaluateCustomGraph,
+  compileCustomFlow,
+  runCustomGraph,
+  customNodeReferences,
+  assertCustomGraphsAcyclic,
+  MAX_CUSTOM_DEPTH,
   automationUsesCustomNode
 }

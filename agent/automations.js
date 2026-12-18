@@ -2,7 +2,7 @@
 
 const { AutomationEngine, RunCancelled, ownValue } = require('./automation-engine')
 const { CATALOG, LIMITS, validateAutomation, validateVariables } = require('./automation-catalog')
-const { validateCustomNode, sampleCustomParams, evaluateCustomGraph, automationUsesCustomNode } = require('./custom-nodes')
+const { validateCustomNode, sampleCustomParams, runCustomGraph, customNodeReferences, assertCustomGraphsAcyclic, MAX_CUSTOM_DEPTH, automationUsesCustomNode } = require('./custom-nodes')
 const { attachSession, botOperand, coreAction, position } = require('./mineflayer-automation')
 const webhooks = require('./webhooks')
 
@@ -88,8 +88,13 @@ class AutomationManager {
     this.changed()
   }
 
+  customContext(customNodes = this.state.customNodes) {
+    return { validTriggers: CUSTOM_TRIGGER_TYPES, customNodes }
+  }
+
   createCustomNode(input) {
-    const definition = validateCustomNode({ ...input, id: 'pending' }, CUSTOM_TRIGGER_TYPES)
+    const definition = validateCustomNode({ ...input, id: 'pending' }, this.customContext())
+    assertCustomGraphsAcyclic([...this.state.customNodes, { ...definition, id: 'pending' }])
     const now = Date.now()
     const customNode = { ...definition, id: this.newId(), revision: 1, createdAt: now, updatedAt: now }
     this.state.customNodes.push(customNode)
@@ -99,8 +104,9 @@ class AutomationManager {
   }
 
   updateCustomNode(customNode, input) {
-    const definition = validateCustomNode({ ...input, id: customNode.id }, CUSTOM_TRIGGER_TYPES)
+    const definition = validateCustomNode({ ...input, id: customNode.id }, this.customContext())
     const candidates = this.state.customNodes.map((item) => item.id === customNode.id ? definition : item)
+    assertCustomGraphsAcyclic(candidates)
     for (const automation of this.state.automations) validateAutomation(automation, candidates)
     Object.assign(customNode, definition, { revision: (customNode.revision || 0) + 1, updatedAt: Date.now() })
     this.saveNow()
@@ -114,25 +120,46 @@ class AutomationManager {
       err.code = 'ATTACHED'
       throw err
     }
+    if (this.state.customNodes.some((item) => item.id !== customNode.id && customNodeReferences(item).includes(customNode.id))) {
+      const err = new Error('custom node is used by another custom node; remove those references first')
+      err.code = 'ATTACHED'
+      throw err
+    }
     this.state.customNodes = this.state.customNodes.filter((item) => item.id !== customNode.id)
     this.saveNow()
     this.changed()
   }
 
-  testCustomNode(bot, input, triggerData, params) {
-    const definition = validateCustomNode({ ...input, id: 'test' }, CUSTOM_TRIGGER_TYPES)
+  async testCustomNode(bot, input, triggerData, params) {
+    const definition = validateCustomNode({ ...input, id: 'test' }, this.customContext())
     const values = sampleCustomParams(definition, params)
     const trigger = triggerData && typeof triggerData === 'object' && !Array.isArray(triggerData) ? triggerData : {}
-    return evaluateCustomGraph(definition, {
-      trigger,
-      params: values,
-      botOperand: (path, item) => {
-        const session = this.sessions.get(bot.id)
-        if (session && session.client) return botOperand(session.client, path, item)
-        if (hasOwn(trigger, path)) return trigger[path]
-        return botOperand(null, path, item)
-      }
+    const automation = { id: 'custom-test', name: definition.name || 'Custom node test', revision: 0, trigger: { type: 'run', config: {} }, nodes: [] }
+    const run = this.makeRun(bot, automation, {
+      dryRun: true,
+      trigger: { ...trigger, type: trigger.type || 'run' },
+      origin: { kind: 'dry-run', channel: trigger.channel || 'panel', sender: trigger.sender || 'panel' },
+      locals: {}
     })
+    run.customNodes.push(definition)
+    let result
+    try {
+      result = await runCustomGraph(this, definition, {
+        run,
+        trigger,
+        params: values,
+        botOperand: (path, item) => {
+          const session = this.sessions.get(bot.id)
+          if (session && session.client) return botOperand(session.client, path, item)
+          if (hasOwn(trigger, path)) return trigger[path]
+          return botOperand(null, path, item)
+        }
+      })
+    } catch (err) {
+      if (!(err instanceof RunCancelled) && !run.cancelled) throw err
+      result = { values: {}, logs: [] }
+    }
+    return { values: result.values, logs: [...run.steps.map((step) => step.message), ...result.logs] }
   }
 
   attachAutomation(bot, automation, enabled) {
@@ -426,11 +453,24 @@ class AutomationManager {
       cleanup: new Set(),
       dryToggles: dryRun ? new Map() : null,
       dryRun,
+      customDepth: 0,
+      stepCount: 0,
+      elapsed: 0,
       cancelled: false,
       status: 'running',
       startedAt: Date.now(),
       endedAt: null,
       error: null
+    }
+  }
+
+  effects() {
+    return {
+      action: (current, node) => this.executeAction(current, node),
+      custom: (current, node) => this.executeCustomNode(current, node),
+      botOperand: (current, path, item) => botOperand(current.session && current.session.client, path, item),
+      toggleEnter: (current, node) => this.toggleEnter(current, node),
+      toggleExit: (current, node) => this.toggleExit(current, node)
     }
   }
 
@@ -447,13 +487,7 @@ class AutomationManager {
     }
     this.active.set(run.id, run)
     this.emitRun(run)
-    Promise.resolve().then(() => this.engine.execute(run, {
-      action: (current, node) => this.executeAction(current, node),
-      custom: (current, node) => this.executeCustomNode(current, node),
-      botOperand: (current, path, item) => botOperand(current.session && current.session.client, path, item),
-      toggleEnter: (current, node) => this.toggleEnter(current, node),
-      toggleExit: (current, node) => this.toggleExit(current, node)
-    })).then(() => {
+    Promise.resolve().then(() => this.engine.execute(run, this.effects())).then(() => {
       run.status = run.cancelled ? 'cancelled' : 'succeeded'
     }).catch((err) => {
       if (err instanceof RunCancelled || run.cancelled) {
@@ -548,13 +582,7 @@ class AutomationManager {
       locals: {}
     })
     try {
-      await this.engine.execute(run, {
-        action: (current, node) => this.executeAction(current, node),
-        custom: (current, node) => this.executeCustomNode(current, node),
-        botOperand: (current, path, item) => botOperand(current.session && current.session.client, path, item),
-        toggleEnter: (current, node) => this.toggleEnter(current, node),
-        toggleExit: (current, node) => this.toggleExit(current, node)
-      })
+      await this.engine.execute(run, this.effects())
       run.status = run.cancelled ? 'cancelled' : 'succeeded'
     } catch (err) {
       run.status = err instanceof RunCancelled || run.cancelled ? 'cancelled' : 'failed'
@@ -657,32 +685,43 @@ class AutomationManager {
   async executeCustomNode(run, node) {
     const definition = (run.customNodes || []).find((item) => item.id === node.customId)
     if (!definition) throw new Error(`custom node not found: ${node.customId}`)
-    const params = {}
-    for (const param of definition.params) {
-      let value = node.config.params[param.name]
-      if (typeof value === 'string') value = this.engine.resolveTemplate(run, value)
-      if (param.type === 'number') {
-        value = Number(value)
-        if (!Number.isFinite(value)) throw new Error(`custom parameter ${param.name} must resolve to a finite number`)
-      } else if (param.type === 'boolean') {
-        if (value !== true && value !== false && value !== 'true' && value !== 'false') throw new Error(`custom parameter ${param.name} must resolve to true or false`)
-        value = value === true || value === 'true'
-      } else if (param.type === 'string') {
-        value = String(value)
-      }
-      params[param.name] = value
+    if (definition.acceptedTriggers.length && !definition.acceptedTriggers.includes(run.trigger && run.trigger.type)) {
+      throw new Error(`custom node ${definition.name} does not accept trigger ${run.trigger && run.trigger.type}`)
     }
-    const result = evaluateCustomGraph(definition, {
-      trigger: run.trigger,
-      params,
-      botOperand: (path, item) => botOperand(run.session && run.session.client, path, item)
-    })
-    this.engine.log(run, `${run.dryRun ? 'Would run' : 'Ran'} custom node: ${definition.name}`, { nodeId: node.id })
-    for (const returned of definition.returns) {
-      const variable = `${node.config.variablePrefix}_${returned.name}`
-      if (!safeVariable(variable)) throw new Error(`invalid custom result variable: ${variable}`)
-      run.locals[variable] = result.values[returned.name]
-      this.engine.log(run, `${variable} = ${JSON.stringify(result.values[returned.name])}`, { nodeId: node.id })
+    const depth = (run.customDepth || 0) + 1
+    if (depth > MAX_CUSTOM_DEPTH) throw new Error(`custom node nesting exceeds ${MAX_CUSTOM_DEPTH} levels`)
+    run.customDepth = depth
+    try {
+      const params = {}
+      for (const param of definition.params) {
+        let value = node.config.params[param.name]
+        if (typeof value === 'string') value = this.engine.resolveTemplate(run, value)
+        if (param.type === 'number') {
+          value = Number(value)
+          if (!Number.isFinite(value)) throw new Error(`custom parameter ${param.name} must resolve to a finite number`)
+        } else if (param.type === 'boolean') {
+          if (value !== true && value !== false && value !== 'true' && value !== 'false') throw new Error(`custom parameter ${param.name} must resolve to true or false`)
+          value = value === true || value === 'true'
+        } else if (param.type === 'string') {
+          value = String(value)
+        }
+        params[param.name] = value
+      }
+      const result = await runCustomGraph(this, definition, {
+        run,
+        trigger: run.trigger,
+        params,
+        botOperand: (path, item) => botOperand(run.session && run.session.client, path, item)
+      })
+      this.engine.log(run, `${run.dryRun ? 'Would run' : 'Ran'} custom node: ${definition.name}`, { nodeId: node.id })
+      for (const returned of definition.returns) {
+        const variable = `${node.config.variablePrefix}_${returned.name}`
+        if (!safeVariable(variable)) throw new Error(`invalid custom result variable: ${variable}`)
+        run.locals[variable] = result.values[returned.name]
+        this.engine.log(run, `${variable} = ${JSON.stringify(result.values[returned.name])}`, { nodeId: node.id })
+      }
+    } finally {
+      run.customDepth = depth - 1
     }
   }
 

@@ -4,12 +4,36 @@
   const A = window.MCAutomation
   const { byId, makeEl, clone } = A
   const NODE_WIDTH = 216
-  const NODE_HEIGHT = 112
+  let drag = null
+  let wire = null
+  let pan = null
+
+  function nodePorts(node, isTrigger = false) {
+    if (isTrigger || node.id === 'trigger') {
+      return { inputs: [], outputs: [{ name: 'Next', branch: '', handle: 'out' }] }
+    }
+    if (node.kind === 'if') {
+      return {
+        inputs: [{ name: 'Run', handle: 'in' }],
+        outputs: [
+          { name: 'True', branch: 'true', handle: 'true' },
+          { name: 'False', branch: 'false', handle: 'false' },
+          { name: 'Next', branch: '', handle: 'out' }
+        ]
+      }
+    }
+    if (['repeat', 'while', 'toggle'].includes(node.kind)) {
+      return {
+        inputs: [{ name: 'Run', handle: 'in' }],
+        outputs: [{ name: 'Each', branch: 'each', handle: 'each' }, { name: 'Next', branch: '', handle: 'out' }]
+      }
+    }
+    return { inputs: [{ name: 'Run', handle: 'in' }], outputs: [{ name: 'Next', branch: '', handle: 'out' }] }
+  }
 
   function nodeRows(node, isTrigger = false) {
-    if (isTrigger || node.id === 'trigger') return 1
-    if (node.kind === 'if' || ['repeat', 'while', 'toggle'].includes(node.kind)) return 2
-    return 1
+    const ports = nodePorts(node, isTrigger)
+    return Math.max(ports.inputs.length, ports.outputs.length, 1)
   }
 
   function nodeHeight(node, isTrigger = false) {
@@ -63,6 +87,7 @@
   }
 
   function layoutAutomation() {
+    const stored = new Map(((A.editor.layout && A.editor.layout.nodes) || []).map((item) => [item.id, item]))
     const triggerVisual = { id: 'trigger', ref: null, x: 40, y: 35, width: NODE_WIDTH, height: nodeHeight({ id: 'trigger' }, true) }
     const visuals = [triggerVisual]
     const edges = []
@@ -77,19 +102,19 @@
         const visual = { id: node.id, ref: node, x, y, width: NODE_WIDTH, height }
         visuals.push(visual)
         byIdMap.set(visual.id, visual)
-        if (previous) edges.push({ from: previous.node.id, fromPort: previous.port || 'out', to: node.id, label: previous.label || '' })
-        adders.push({ list: nodes, index: index + 1, x: x + NODE_WIDTH + 10, y: y + 64, label: '＋', small: true })
+        if (previous) edges.push({ from: previous.node.id, fromPort: previous.port || 'out', to: node.id, toPort: 'in', label: previous.label || '' })
+        adders.push({ list: nodes, index: index + 1, ownerId: node.id, dx: NODE_WIDTH + 10, dy: 64, label: '+', small: true })
         let bottom = y + height
         if (node.kind === 'if') {
           const thenStart = y
-          adders.push({ list: node.thenNodes, index: node.thenNodes.length, x: x + 265, y: thenStart - 30, label: '＋ Then', branch: true, tone: 'true' })
+          adders.push({ list: node.thenNodes, index: node.thenNodes.length, ownerId: node.id, dx: 265, dy: -30, label: '+ Then', branch: true, tone: 'true' })
           const thenResult = sequence(node.thenNodes, x + 285, thenStart, { node, port: 'true', label: 'true' })
           const elseY = Math.max(y + 100, thenResult.y + 15)
-          adders.push({ list: node.elseNodes, index: node.elseNodes.length, x: x + 265, y: elseY - 30, label: '＋ Else', branch: true, tone: 'false' })
+          adders.push({ list: node.elseNodes, index: node.elseNodes.length, ownerId: node.id, dx: 265, dy: (elseY - y) - 30, label: '+ Else', branch: true, tone: 'false' })
           const elseResult = sequence(node.elseNodes, x + 285, elseY, { node, port: 'false', label: 'false' })
           bottom = Math.max(bottom, thenResult.y, elseResult.y)
         } else if (['repeat', 'while', 'toggle'].includes(node.kind)) {
-          adders.push({ list: node.body, index: node.body.length, x: x + 265, y: y - 30, label: '＋ Each', branch: true, tone: 'each' })
+          adders.push({ list: node.body, index: node.body.length, ownerId: node.id, dx: 265, dy: -30, label: '+ Each', branch: true, tone: 'each' })
           const bodyResult = sequence(node.body, x + 285, y, { node, port: 'each', label: 'each' })
           bottom = Math.max(bottom, bodyResult.y)
         }
@@ -99,17 +124,40 @@
       return { y, previous }
     }
     sequence(A.editor.nodes, 40, 225, { node: visuals[0], port: 'out' })
+    for (const visual of visuals) {
+      const saved = stored.get(visual.id)
+      if (saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+        visual.x = saved.x
+        visual.y = saved.y
+      }
+    }
+    for (const adder of adders) {
+      const owner = byIdMap.get(adder.ownerId)
+      adder.x = owner.x + adder.dx
+      adder.y = owner.y + adder.dy
+    }
+    if (!A.editor.layout || typeof A.editor.layout !== 'object') A.editor.layout = {}
+    A.editor.layout.nodes = visuals.map((visual) => ({ id: visual.id, x: Math.round(visual.x), y: Math.round(visual.y) }))
+    A.editor.layout.viewport = { x: Math.round(A.automationView.x), y: Math.round(A.automationView.y), scale: Number(A.automationView.scale.toFixed(4)) }
     return { visuals, edges, adders, byIdMap }
   }
 
-  function automationPoint(visual, target) {
-    if (target) return { x: visual.x + visual.width / 2, y: visual.y }
-    return { x: visual.x + visual.width / 2, y: visual.y + visual.height }
+  function portPoint(visual, direction, handle) {
+    const isTrigger = visual.id === 'trigger'
+    const node = isTrigger ? { id: 'trigger' } : visual.ref
+    const ports = nodePorts(node, isTrigger)
+    const list = direction === 'out' ? ports.outputs : ports.inputs
+    let index = list.findIndex((port) => port.handle === handle)
+    if (index < 0) index = 0
+    return {
+      x: visual.x + (direction === 'out' ? visual.width : 0),
+      y: visual.y + 76 + index * 22
+    }
   }
 
   function svgPath(from, to) {
-    const middle = Math.max(35, Math.abs(to.y - from.y) / 2)
-    return `M ${from.x} ${from.y} C ${from.x} ${from.y + middle}, ${to.x} ${to.y - middle}, ${to.x} ${to.y}`
+    const middle = Math.max(40, Math.abs(to.x - from.x) / 2)
+    return `M ${from.x} ${from.y} C ${from.x + middle} ${from.y}, ${to.x - middle} ${to.y}, ${to.x} ${to.y}`
   }
 
   A.applyAutomationView = () => {
@@ -119,16 +167,14 @@
     byId('automation-zoom-label').textContent = `${Math.round(view.scale * 100)}%`
     canvas.style.backgroundPosition = `${view.x}px ${view.y}px`
     canvas.style.backgroundSize = `${24 * view.scale}px ${24 * view.scale}px`
+    if (A.editor) {
+      if (!A.editor.layout || typeof A.editor.layout !== 'object') A.editor.layout = {}
+      A.editor.layout.viewport = { x: Math.round(view.x), y: Math.round(view.y), scale: Number(view.scale.toFixed(4)) }
+    }
   }
 
-  function nodePorts(node, isTrigger) {
-    if (isTrigger || node.id === 'trigger') return { inputs: [], outputs: [{ name: 'Next', branch: '' }] }
-    if (node.kind === 'if') return { inputs: [{ name: 'Run' }], outputs: [{ name: 'True', branch: 'true' }, { name: 'False', branch: 'false' }] }
-    if (['repeat', 'while', 'toggle'].includes(node.kind)) return { inputs: [{ name: 'Run' }], outputs: [{ name: 'Each', branch: 'each' }, { name: 'Next', branch: '' }] }
-    return { inputs: [{ name: 'Run' }], outputs: [{ name: 'Next', branch: '' }] }
-  }
-
-  function renderAutomationCanvas(layout) {
+  function renderAutomationCanvas() {
+    const layout = layoutAutomation()
     const nodesHost = byId('automation-nodes')
     const svg = byId('automation-edges')
     nodesHost.replaceChildren()
@@ -138,8 +184,8 @@
       const fromVisual = layout.byIdMap.get(edge.from)
       const toVisual = layout.byIdMap.get(edge.to)
       if (!fromVisual || !toVisual) continue
-      const from = automationPoint(fromVisual, false)
-      const to = automationPoint(toVisual, true)
+      const from = portPoint(fromVisual, 'out', edge.fromPort)
+      const to = portPoint(toVisual, 'in', edge.toPort)
       const labelClass = edge.label === 'true' ? ' true' : edge.label === 'false' ? ' false' : edge.label === 'each' ? ' each' : ''
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
       path.setAttribute('d', svgPath(from, to))
@@ -163,6 +209,12 @@
         svg.append(tag)
       }
     }
+    if (wire) {
+      const temp = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      temp.setAttribute('d', svgPath(wire.from, wire.to))
+      temp.setAttribute('class', 'automation-edge exec selected')
+      svg.append(temp)
+    }
     for (const visual of layout.visuals) {
       const isTrigger = visual.id === 'trigger'
       const node = isTrigger ? { id: 'trigger' } : visual.ref
@@ -172,7 +224,8 @@
       const subtitle = nodeSubtitle(isTrigger ? { id: 'trigger' } : node)
       const ports = nodePorts(node, isTrigger)
       const rows = Math.max(ports.inputs.length, ports.outputs.length, 1)
-      const card = makeEl('div', { class: `automation-node node ${kind}${A.selectedNodeId === visual.id ? ' selected' : ''}`, 'data-node-id': visual.id })
+      const dragging = drag && drag.moved && drag.id === visual.id
+      const card = makeEl('div', { class: `automation-node node ${kind}${A.selectedNodeId === visual.id ? ' selected' : ''}${dragging ? ' dragging' : ''}`, 'data-node-id': visual.id })
       card.style.left = `${visual.x}px`
       card.style.top = `${visual.y}px`
       card.style.width = `${visual.width}px`
@@ -195,22 +248,43 @@
       }
       card.append(head, sub, portHost)
       ports.inputs.forEach((port, index) => {
-        const pin = makeEl('span', { class: 'port in exec' })
+        const hover = wire && wire.target && wire.target.node === visual.id && wire.target.handle === port.handle
+        const pin = makeEl('span', { class: `port automation-port-dot in exec${wire ? ' compatible' : ''}${hover ? ' wire-hover' : ''}`, 'data-direction': 'in', 'data-node': visual.id, 'data-handle': port.handle })
         pin.style.top = `${76 + index * 22 - 7}px`
         pin.style.left = '-7px'
         pin.title = `Input · ${port.name} (execution)`
+        pin.addEventListener('pointerdown', (event) => {
+          if (event.button !== 0) return
+          const from = portPoint(visual, 'in', port.handle)
+          wire = { nodeId: visual.id, handle: port.handle, direction: 'in', from, to: from }
+          byId('automation-canvas').classList.add('wire-dragging')
+          event.preventDefault(); event.stopPropagation()
+        })
         card.append(pin)
       })
       ports.outputs.forEach((port, index) => {
-        const pin = makeEl('span', { class: `port out exec${port.branch ? ' ' + port.branch : ''}` })
+        const pin = makeEl('span', { class: `port automation-port-dot out exec${port.branch ? ` ${port.branch}` : ''}`, 'data-direction': 'out', 'data-node': visual.id, 'data-handle': port.handle })
         pin.style.top = `${76 + index * 22 - 7}px`
         pin.style.right = '-7px'
         pin.title = `Output · ${port.name} (execution)`
+        pin.addEventListener('pointerdown', (event) => {
+          if (event.button !== 0) return
+          const from = portPoint(visual, 'out', port.handle)
+          wire = { nodeId: visual.id, handle: port.handle, direction: 'out', from, to: from }
+          byId('automation-canvas').classList.add('wire-dragging')
+          event.preventDefault(); event.stopPropagation()
+        })
         card.append(pin)
       })
-      card.addEventListener('click', () => {
-        A.selectedNodeId = visual.id
-        A.renderAutomationEditor()
+      card.addEventListener('pointerdown', (event) => {
+        if (event.button !== 0 || event.target.closest('.port, button')) return
+        const stored = (A.editor.layout.nodes || []).find((item) => item.id === visual.id) || { x: visual.x, y: visual.y }
+        drag = { id: visual.id, startX: event.clientX, startY: event.clientY, x: stored.x, y: stored.y, moved: false }
+        event.preventDefault()
+        if (A.selectedNodeId !== visual.id) {
+          A.selectedNodeId = visual.id
+          A.renderAutomationEditor()
+        }
       })
       nodesHost.append(card)
     }
@@ -219,8 +293,8 @@
         class: adder.branch ? `ghost automation-branch-add node-plus ${adder.tone || ''}` : 'automation-node-add node-plus',
         type: 'button',
         text: adder.label,
-        'aria-label': adder.branch ? `Add ${adder.label.replace('＋ ', '')} node` : 'Add node after',
-        title: adder.branch ? `Add ${adder.label.replace('＋ ', '')} node` : 'Add node after'
+        'aria-label': adder.branch ? `Add ${adder.label.replace('+ ', '')} node` : 'Add node after',
+        title: adder.branch ? `Add ${adder.label.replace('+ ', '')} node` : 'Add node after'
       })
       button.style.left = `${adder.x}px`
       button.style.top = `${adder.y}px`
@@ -230,6 +304,52 @@
     const stats = byId('automation-canvas-stats')
     if (stats) stats.textContent = `${layout.visuals.length} nodes · ${layout.edges.length} execution · 0 data wires`
     A.applyAutomationView()
+  }
+
+  function connectAutomationPorts(source, target) {
+    if (source.direction !== 'out') return
+    const toId = target.dataset.node
+    const fromId = source.nodeId
+    if (!toId || toId === 'trigger' || toId === fromId) return
+    const sourceContext = A.nodeContext(fromId)
+    const targetContext = A.nodeContext(toId)
+    if (!targetContext) return
+    if (sourceContext) {
+      let ancestor = sourceContext.parent ? sourceContext.parent.node : null
+      while (ancestor) {
+        if (ancestor.id === toId) { A.error('A node cannot be moved into its own branch.'); return }
+        const parentContext = A.nodeContext(ancestor.id)
+        ancestor = parentContext && parentContext.parent ? parentContext.parent.node : null
+      }
+    }
+    let destList
+    if (fromId === 'trigger') {
+      destList = A.editor.nodes
+    } else if (!sourceContext) return
+    else if (sourceContext.node.kind === 'if' && (source.handle === 'true' || source.handle === 'false')) {
+      destList = source.handle === 'true' ? sourceContext.node.thenNodes : sourceContext.node.elseNodes
+    } else if (['repeat', 'while', 'toggle'].includes(sourceContext.node.kind) && source.handle === 'each') {
+      destList = sourceContext.node.body
+    } else {
+      destList = sourceContext.list
+    }
+    targetContext.list.splice(targetContext.index, 1)
+    let insertIndex
+    if (fromId === 'trigger') insertIndex = 0
+    else {
+      const freshSource = A.nodeContext(fromId)
+      if (!freshSource) { targetContext.list.splice(Math.min(targetContext.index, targetContext.list.length), 0, targetContext.node); return }
+      if (destList === freshSource.list) insertIndex = freshSource.index + 1
+      else {
+        // Branch lists belong to the source node itself; append after any existing branch nodes.
+        insertIndex = destList.length
+      }
+    }
+    destList.splice(Math.min(insertIndex, destList.length), 0, targetContext.node)
+    A.selectedNodeId = toId
+    A.markDirty()
+    A.renderAutomationEditor()
+    A.revealAutomationNode(toId)
   }
 
   function fieldRow(labelText, input) {
@@ -243,7 +363,7 @@
     return result
   }
 
-  function renderOperand(operand, row, rerender) {
+  function renderOperand(operand, row, rerender, markDirty) {
     const wrap = makeEl('span', { class: 'operand-editor' })
     const source = makeEl('select', { 'aria-label': 'Comparison value source' })
     for (const value of ['constant', 'saved', 'run', 'trigger', 'bot']) source.append(makeEl('option', { value, text: value }))
@@ -255,7 +375,7 @@
       if (source.value === 'trigger') replacement.path = 'text'
       if (source.value === 'bot') replacement.path = 'health'
       row.right = replacement
-      A.markDirty()
+      markDirty()
       rerender()
     })
     wrap.append(source)
@@ -265,22 +385,22 @@
       type.value = typeof operand.value
       type.addEventListener('change', () => {
         operand.value = type.value === 'number' ? 0 : type.value === 'boolean' ? false : ''
-        A.markDirty(); rerender()
+        markDirty(); rerender()
       })
       wrap.append(type)
       if (typeof operand.value === 'boolean') {
         const bool = makeEl('select', { 'aria-label': 'Comparison boolean value' })
         bool.append(makeEl('option', { value: 'true', text: 'true' }), makeEl('option', { value: 'false', text: 'false' }))
         bool.value = String(operand.value)
-        bool.addEventListener('change', () => { operand.value = bool.value === 'true'; A.markDirty() })
+        bool.addEventListener('change', () => { operand.value = bool.value === 'true'; markDirty() })
         wrap.append(bool)
       } else {
-        wrap.append(input(operand.value, (value) => { operand.value = typeof operand.value === 'number' ? Number(value) : value; A.markDirty() }, typeof operand.value === 'number' ? 'number' : 'text'))
+        wrap.append(input(operand.value, (value) => { operand.value = typeof operand.value === 'number' ? Number(value) : value; markDirty() }, typeof operand.value === 'number' ? 'number' : 'text'))
       }
     } else if (operand.source === 'saved' || operand.source === 'run') {
-      wrap.append(input(operand.name, (value) => { operand.name = value; A.markDirty() }))
+      wrap.append(input(operand.name, (value) => { operand.name = value; markDirty() }))
     } else if (operand.source === 'trigger') {
-      wrap.append(input(operand.path, (value) => { operand.path = value; A.markDirty() }))
+      wrap.append(input(operand.path, (value) => { operand.path = value; markDirty() }))
     } else if (operand.source === 'bot') {
       const select = makeEl('select', { 'aria-label': 'Comparison bot value' })
       for (const item of A.catalog.botOperands) select.append(makeEl('option', { value: item.path, text: item.label }))
@@ -290,11 +410,11 @@
         const spec = A.catalog.botOperands.find((item) => item.path === operand.path)
         if (spec.item) operand.item = operand.item || 'stone'
         else delete operand.item
-        A.markDirty(); rerender()
+        markDirty(); rerender()
       })
       wrap.append(select)
       const spec = A.catalog.botOperands.find((item) => item.path === operand.path)
-      if (spec && spec.item) wrap.append(input(operand.item || 'stone', (value) => { operand.item = value; A.markDirty() }))
+      if (spec && spec.item) wrap.append(input(operand.item || 'stone', (value) => { operand.item = value; markDirty() }))
     }
     return wrap
   }
@@ -305,7 +425,7 @@
     return 'contains  ='
   }
 
-  function renderConditionBlock(row, index, condition, rerender) {
+  function renderConditionBlock(row, index, condition, rerender, markDirty) {
     const block = A.conditionBlockForRow(row)
     const type = A.conditionValueType(row)
     const card = makeEl('div', { class: `cond-block ${type}`, 'data-condition-index': index })
@@ -319,19 +439,19 @@
       condition.rows.splice(index, 1)
       condition.connectors.splice(Math.max(0, index - 1), 1)
       A.normalizeCondition(condition)
-      A.markDirty(); rerender()
+      markDirty(); rerender()
     })
     head.append(remove)
     card.append(head)
     const body = makeEl('div', { class: 'cond-block-body' })
     if (block.customPath) {
-      const path = input(row.left.path, (value) => { row.left.path = value; A.markDirty() })
+      const path = input(row.left.path, (value) => { row.left.path = value; markDirty() })
       path.classList.add('cond-path')
       body.append(path)
     }
-    if (block.item) body.append(input(row.left.item || 'stone', (value) => { row.left.item = value; A.markDirty() }))
+    if (block.item) body.append(input(row.left.item || 'stone', (value) => { row.left.item = value; markDirty() }))
     if (block.source === 'saved' || block.source === 'run') {
-      const name = input(row.left.name, (value) => { row.left.name = value; A.markDirty() })
+      const name = input(row.left.name, (value) => { row.left.name = value; markDirty() })
       name.classList.add('cond-name')
       body.append(name)
     }
@@ -344,17 +464,17 @@
         row.operator = constantType.value === 'boolean' ? 'isTrue' : 'eq'
         if (constantType.value === 'boolean') delete row.right
         else if (!row.right) row.right = { source: 'constant', value: '' }
-        A.markDirty(); rerender()
+        markDirty(); rerender()
       })
       body.append(constantType)
       if (typeof row.left.value === 'boolean') {
         const bool = makeEl('select', { 'aria-label': 'Constant boolean value' })
         bool.append(makeEl('option', { value: 'true', text: 'true' }), makeEl('option', { value: 'false', text: 'false' }))
         bool.value = String(row.left.value)
-        bool.addEventListener('change', () => { row.left.value = bool.value === 'true'; A.markDirty() })
+        bool.addEventListener('change', () => { row.left.value = bool.value === 'true'; markDirty() })
         body.append(bool)
       } else {
-        body.append(input(row.left.value, (value) => { row.left.value = typeof row.left.value === 'number' ? Number(value) : value; A.markDirty() }, typeof row.left.value === 'number' ? 'number' : 'text'))
+        body.append(input(row.left.value, (value) => { row.left.value = typeof row.left.value === 'number' ? Number(value) : value; markDirty() }, typeof row.left.value === 'number' ? 'number' : 'text'))
       }
     }
     if (block.math) {
@@ -364,10 +484,10 @@
       math.addEventListener('change', () => {
         if (math.value) row.left.math = { operator: math.value, value: row.left.math ? row.left.math.value : 1 }
         else delete row.left.math
-        A.markDirty(); rerender()
+        markDirty(); rerender()
       })
       body.append(math)
-      if (row.left.math) body.append(input(row.left.math.value, (value) => { row.left.math.value = Number(value); A.markDirty() }, 'number'))
+      if (row.left.math) body.append(input(row.left.math.value, (value) => { row.left.math.value = Number(value); markDirty() }, 'number'))
     }
     const operator = makeEl('select', { class: 'cond-op', 'aria-label': 'Comparison operator' })
     for (const [value, label] of A.conditionOperators(type)) operator.append(makeEl('option', { value, text: label }))
@@ -377,15 +497,15 @@
       row.operator = operator.value
       if (['isTrue', 'isFalse'].includes(row.operator)) delete row.right
       else if (!row.right) row.right = { source: 'constant', value: type === 'number' ? 0 : '' }
-      A.markDirty(); rerender()
+      markDirty(); rerender()
     })
     body.append(operator)
-    if (row.right) body.append(renderOperand(row.right, row, rerender))
+    if (row.right) body.append(renderOperand(row.right, row, rerender, markDirty))
     card.append(body)
     return card
   }
 
-  function renderConditionPalette(condition, rerender) {
+  function renderConditionPalette(condition, rerender, markDirty) {
     const wrap = makeEl('div', { class: 'cond-palette' })
     wrap.append(makeEl('div', { class: 'cond-palette-head' }, [makeEl('strong', { text: 'Conditions palette' }), makeEl('span', { text: 'Click or drag a block into the expression' })]))
     const groupsHost = makeEl('div', { class: 'cond-groups' })
@@ -406,7 +526,7 @@
           condition.connectors.push(condition.next)
           condition.rows.push(A.newConditionRow(block.id))
           A.normalizeCondition(condition)
-          A.markDirty(); rerender()
+          markDirty(); rerender()
         })
         tile.addEventListener('dragstart', (event) => event.dataTransfer.setData('text/plain', block.id))
         tiles.append(tile)
@@ -418,12 +538,13 @@
     return wrap
   }
 
-  function renderConditionEditor(condition) {
+  A.renderConditionEditor = (condition, options = {}) => {
+    const rerender = options.rerender || A.renderAutomationEditor
+    const markDirty = options.markDirty || A.markDirty
     A.normalizeCondition(condition)
     const wrap = makeEl('div', { class: 'inspector-section condition-editor' })
-    const rerender = () => A.renderAutomationEditor()
     wrap.append(makeEl('div', { class: 'inspector-title' }, [makeEl('span', { text: 'Condition expression' }), makeEl('span', { class: 'badge', text: 'one Boolean result' })]))
-    wrap.append(renderConditionPalette(condition, rerender))
+    wrap.append(renderConditionPalette(condition, rerender, markDirty))
     const board = makeEl('div', { class: 'cond-board' })
     board.addEventListener('dragover', (event) => { event.preventDefault(); board.classList.add('cond-over') })
     board.addEventListener('dragleave', () => board.classList.remove('cond-over'))
@@ -435,7 +556,7 @@
       condition.connectors.push(condition.next)
       condition.rows.push(A.newConditionRow(id))
       A.normalizeCondition(condition)
-      A.markDirty(); rerender()
+      markDirty(); rerender()
     })
     board.append(makeEl('div', { class: 'cond-board-head' }, [makeEl('span', { text: 'Snapped blocks' }), makeEl('span', { text: 'evaluated left to right' })]))
     condition.rows.forEach((row, index) => {
@@ -443,22 +564,23 @@
         const connector = makeEl('button', { class: `cond-connector ${condition.connectors[index - 1] === 'or' ? 'or' : ''}`, type: 'button', text: condition.connectors[index - 1].toUpperCase(), 'data-connector': index - 1 })
         connector.addEventListener('click', () => {
           condition.connectors[index - 1] = condition.connectors[index - 1] === 'or' ? 'and' : 'or'
-          A.markDirty(); rerender()
+          markDirty(); rerender()
         })
         board.append(connector)
       }
-      board.append(renderConditionBlock(row, index, condition, rerender))
+      board.append(renderConditionBlock(row, index, condition, rerender, markDirty))
     })
     const tail = makeEl('div', { class: 'cond-tail' })
     const next = makeEl('button', { class: `cond-connector ${condition.next === 'or' ? 'or' : ''}`, type: 'button', text: condition.next.toUpperCase(), 'aria-label': 'Connector for next condition' })
-    next.addEventListener('click', () => { condition.next = condition.next === 'or' ? 'and' : 'or'; A.markDirty(); rerender() })
+    next.addEventListener('click', () => { condition.next = condition.next === 'or' ? 'and' : 'or'; markDirty(); rerender() })
     tail.append(next, makeEl('span', { class: 'muted small', text: 'for next snapped block' }))
     board.append(tail, makeEl('div', { class: 'cond-result' }, [makeEl('span', { text: 'Boolean result → branch decision' }), makeEl('span', { class: 'type-boolean', text: 'boolean' })]))
     wrap.append(board)
     return wrap
   }
 
-  function renderCustomInspector(node) {
+  A.renderCustomInspector = (node, options = {}) => {
+    const markDirty = options.markDirty || A.markDirty
     const definition = A.customById(node.customId)
     const section = makeEl('div', { class: 'inspector-section' })
     section.append(makeEl('div', { class: 'inspector-title', text: 'Custom node parameters' }))
@@ -473,24 +595,29 @@
         control = makeEl('select')
         control.append(makeEl('option', { value: 'true', text: 'true' }), makeEl('option', { value: 'false', text: 'false' }))
         control.value = String(node.config.params[param.name])
-        control.addEventListener('change', () => { node.config.params[param.name] = control.value === 'true'; A.markDirty() })
+        control.addEventListener('change', () => { node.config.params[param.name] = control.value === 'true'; markDirty() })
       } else {
         control = input(node.config.params[param.name], (value) => {
           node.config.params[param.name] = param.type === 'number' && value !== '' && !value.includes('{') ? Number(value) : value
-          A.markDirty()
+          markDirty()
         })
       }
       section.append(fieldRow(`${param.name} · ${param.type}${param.required ? ' · required' : ''}`, control))
     }
-    section.append(fieldRow('Run-local result prefix', input(node.config.variablePrefix, (value) => { node.config.variablePrefix = value; A.markDirty() })))
+    section.append(fieldRow('Run-local result prefix', input(node.config.variablePrefix, (value) => { node.config.variablePrefix = value; markDirty() })))
     section.append(makeEl('p', { class: 'inspector-note', text: (definition.returns || []).map((result) => `{run.${node.config.variablePrefix}_${result.name}} · ${result.type}`).join('\n') || 'This node has no returned values.' }))
-    const edit = makeEl('button', { class: 'ghost', type: 'button', text: 'Open custom node workspace' })
-    edit.addEventListener('click', () => {
-      A.selectCustomNode(definition.id)
-      showPanel('custom')
-      A.fitCustomView()
-    })
-    section.append(edit)
+    if (options.onOpen !== false) {
+      const edit = makeEl('button', { class: 'ghost', type: 'button', text: 'Open custom node workspace' })
+      edit.addEventListener('click', () => {
+        if (options.onOpen) options.onOpen(definition)
+        else {
+          A.selectCustomNode(definition.id)
+          showPanel('custom')
+          A.fitCustomView()
+        }
+      })
+      section.append(edit)
+    }
     return section
   }
 
@@ -555,12 +682,12 @@
       if (!(spec.fields || []).length) section.append(makeEl('p', { class: 'inspector-note', text: 'This player control has no extra settings. Wire its execution output to the next action.' }))
       body.append(section)
     } else if (node.kind === 'custom') {
-      body.append(renderCustomInspector(node))
+      body.append(A.renderCustomInspector(node))
     } else if (node.kind === 'if') {
-      body.append(renderConditionEditor(node.condition))
-      body.append(makeEl('p', { class: 'inspector-note', text: 'Use + Then and + Else on the canvas to add nodes to either branch.' }))
+      body.append(A.renderConditionEditor(node.condition))
+      body.append(makeEl('p', { class: 'inspector-note', text: 'Use + Then and + Else on the canvas, or drag a branch port onto a node, to move commands into either branch.' }))
     } else {
-      if (node.kind === 'while') body.append(renderConditionEditor(node.config.condition))
+      if (node.kind === 'while') body.append(A.renderConditionEditor(node.config.condition))
       const fields = node.kind === 'repeat'
         ? [{ key: 'count', label: 'Iteration count', type: 'number', min: 1, max: 1000, required: true }, { key: 'delayMs', label: 'Delay between iterations (minimum 250 ms)', type: 'number', min: 250, max: 60000, required: true }]
         : [{ key: 'maxIterations', label: 'Iteration limit', type: 'number', min: 1, max: 1000, required: true }, { key: 'maxDurationMs', label: 'Maximum duration (ms)', type: 'number', min: 10, max: 3600000, required: true }, { key: 'delayMs', label: 'Delay between iterations (minimum 250 ms)', type: 'number', min: 250, max: 60000, required: true }]
@@ -573,23 +700,61 @@
   A.renderAutomationEditor = () => {
     if (!A.editor || !A.catalog) return
     byId('automation-name').value = A.editor.name
-    byId('automation-revision').textContent = A.selectedAutomationId ? `rev ${A.automationById(A.selectedAutomationId).revision || 1}` : 'New'
+    const badge = byId('automation-revision')
+    if (A.selectedAutomationId) {
+      badge.className = 'badge ok'
+      badge.replaceChildren(makeEl('span', { class: 'status-dot online' }), document.createTextNode('Active'))
+    } else {
+      badge.className = 'badge'
+      badge.textContent = 'Draft'
+    }
     byId('automation-delete').hidden = !A.selectedAutomationId
-    byId('automation-dirty').textContent = A.editorDirty ? 'Unsaved changes' : A.selectedAutomationId ? 'Saved' : 'New automation'
+    const dirty = byId('automation-dirty')
+    dirty.textContent = A.editorDirty ? 'Unsaved changes' : A.selectedAutomationId ? 'Saved' : 'New automation'
+    dirty.classList.toggle('dirty', A.editorDirty)
     const attached = A.bots.reduce((sum, bot) => sum + (bot.automationAttachments || []).filter((item) => item.automationId === A.selectedAutomationId).length, 0)
-    byId('automation-meta').textContent = `${A.editor.nodes.length} root nodes · ${attached} bot${attached === 1 ? '' : 's'} attached`
-    renderAutomationCanvas(layoutAutomation())
+    const revision = A.selectedAutomationId ? `rev ${(A.automationById(A.selectedAutomationId) || {}).revision || 1} · ` : ''
+    byId('automation-meta').textContent = `${revision}${attached} bot${attached === 1 ? '' : 's'} attached`
+    renderAutomationCanvas()
     renderAutomationInspector()
+  }
+
+  A.revealAutomationNode = (id) => {
+    const card = byId('automation-nodes').querySelector(`[data-node-id="${CSS.escape(id)}"]`)
+    A.revealCard(card, 'automation-canvas', A.automationView, A.applyAutomationView)
   }
 
   byId('automation-zoom-in').addEventListener('click', () => { A.automationView.scale = Math.min(1.6, A.automationView.scale + 0.1); A.applyAutomationView() })
   byId('automation-zoom-out').addEventListener('click', () => { A.automationView.scale = Math.max(0.45, A.automationView.scale - 0.1); A.applyAutomationView() })
-  byId('automation-fit').addEventListener('click', () => { A.automationView = { x: 20, y: 64, scale: 1 }; A.applyAutomationView() })
-  let pan = null
+  A.fitAutomationView = () => {
+    const layout = layoutAutomation()
+    const rect = byId('automation-canvas').getBoundingClientRect()
+    if (!rect.width || !rect.height || !layout.visuals.length) return
+    const minX = Math.min(...layout.visuals.map((visual) => visual.x))
+    const minY = Math.min(...layout.visuals.map((visual) => visual.y))
+    const maxX = Math.max(...layout.visuals.map((visual) => visual.x + visual.width))
+    const maxY = Math.max(...layout.visuals.map((visual) => visual.y + visual.height))
+    const width = Math.max(1, maxX - minX)
+    const height = Math.max(1, maxY - minY)
+    const scale = Math.max(0.42, Math.min(1.15, (rect.width - 72) / width, (rect.height - 104) / height))
+    A.automationView = {
+      x: (rect.width - width * scale) / 2 - minX * scale,
+      y: (rect.height - height * scale) / 2 - minY * scale + 6,
+      scale
+    }
+    A.applyAutomationView()
+  }
+  byId('automation-fit').addEventListener('click', A.fitAutomationView)
+
   byId('automation-canvas').addEventListener('pointerdown', (event) => {
-    if (event.target.closest('.automation-node, button')) return
+    if (event.target.closest('.automation-node, button, .run-panel')) return
+    if (A.selectedNodeId !== null) {
+      A.selectedNodeId = null
+      renderAutomationCanvas()
+      renderAutomationInspector()
+    }
     pan = { x: event.clientX, y: event.clientY, viewX: A.automationView.x, viewY: A.automationView.y }
-    byId('automation-canvas').setPointerCapture(event.pointerId)
+    byId('automation-canvas').classList.add('panning')
   })
   byId('automation-canvas').addEventListener('pointermove', (event) => {
     if (!pan) return
@@ -597,5 +762,84 @@
     A.automationView.y = pan.viewY + event.clientY - pan.y
     A.applyAutomationView()
   })
-  byId('automation-canvas').addEventListener('pointerup', () => { pan = null })
+  byId('automation-canvas').addEventListener('pointerup', () => { pan = null; byId('automation-canvas').classList.remove('panning') })
+  byId('automation-canvas').addEventListener('pointercancel', () => { pan = null; byId('automation-canvas').classList.remove('panning') })
+  byId('automation-canvas').addEventListener('dblclick', (event) => {
+    if (event.target.closest('.automation-node, button, .run-panel')) return
+    A.openNodePicker({ list: A.editor.nodes, index: A.editor.nodes.length })
+  })
+  byId('automation-canvas').addEventListener('wheel', (event) => {
+    event.preventDefault()
+    const view = A.automationView
+    const rect = byId('automation-canvas').getBoundingClientRect()
+    const px = (event.clientX - rect.left - view.x) / view.scale
+    const py = (event.clientY - rect.top - view.y) / view.scale
+    const scale = Math.max(0.45, Math.min(1.6, view.scale * Math.exp(-event.deltaY * 0.0015)))
+    view.x = event.clientX - rect.left - px * scale
+    view.y = event.clientY - rect.top - py * scale
+    view.scale = scale
+    A.applyAutomationView()
+  }, { passive: false })
+
+  document.addEventListener('pointermove', (event) => {
+    if (byId('panel-automations').hidden) return
+    if (drag) {
+      const scale = A.automationView.scale || 1
+      const dx = (event.clientX - drag.startX) / scale
+      const dy = (event.clientY - drag.startY) / scale
+      if (Math.abs(dx) + Math.abs(dy) > 2) drag.moved = true
+      if (drag.moved) {
+        const item = (A.editor.layout.nodes || []).find((node) => node.id === drag.id)
+        if (item) {
+          item.x = Math.round(drag.x + dx)
+          item.y = Math.round(drag.y + dy)
+        }
+        if (!drag.dirty) { drag.dirty = true; A.markDirty() }
+        renderAutomationCanvas()
+      }
+    }
+    if (wire) {
+      const rect = byId('automation-canvas').getBoundingClientRect()
+      wire.to = {
+        x: (event.clientX - rect.left - A.automationView.x) / A.automationView.scale,
+        y: (event.clientY - rect.top - A.automationView.y) / A.automationView.scale
+      }
+      const hovered = document.elementFromPoint(event.clientX, event.clientY)
+      const target = hovered && hovered.closest ? hovered.closest('.automation-port-dot[data-direction="in"]') : null
+      wire.target = target ? { node: target.dataset.node, handle: target.dataset.handle } : null
+      renderAutomationCanvas()
+    }
+  })
+  document.addEventListener('pointerup', (event) => {
+    if (drag) {
+      const moved = drag.moved
+      drag = null
+      if (moved) {
+        A.markDirty()
+        A.renderAutomationEditor()
+      }
+    }
+    if (wire) {
+      const current = wire
+      wire = null
+      byId('automation-canvas').classList.remove('wire-dragging')
+      const hovered = document.elementFromPoint(event.clientX, event.clientY)
+      const target = hovered && hovered.closest ? hovered.closest('.automation-port-dot[data-direction="in"]') : null
+      if (target) connectAutomationPorts(current, target)
+      else renderAutomationCanvas()
+    }
+  })
+
+  document.addEventListener('keydown', (event) => {
+    if (byId('panel-automations').hidden) return
+    if (!byId('node-picker').hidden || !byId('custom-settings-modal').hidden) return
+    if (event.target.closest && event.target.closest('input, textarea, select, [contenteditable="true"]')) return
+    if (event.key === 'n' || event.key === 'N') {
+      event.preventDefault()
+      A.openNodePicker({ list: A.editor.nodes, index: A.editor.nodes.length })
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && A.selectedNodeId && A.selectedNodeId !== 'trigger') {
+      event.preventDefault()
+      A.removeAutomationNode(A.selectedNodeId)
+    }
+  })
 })()
