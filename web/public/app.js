@@ -17,6 +17,8 @@ let authRequestRevision = 0
 let activeAuth = null
 let displayedAuth = null
 let authExpiryTimer = null
+let inventoryView = null
+let wasInInventory = false
 const logLines = new Map()
 const probeAccountSelections = new Map()
 
@@ -91,6 +93,7 @@ function showPanel(name) {
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
+  syncInventoryView()
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -110,13 +113,14 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'console', 'inventory', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
 }
 
 function selectBotTab(name) {
   activeBotTab = name
   renderBotTabs()
   if (name === 'console' && selectedBotId) loadLogs(selectedBotId)
+  syncInventoryView()
 }
 
 for (const button of document.querySelectorAll('[data-bot-tab]')) {
@@ -146,6 +150,115 @@ $('back-to-bots').addEventListener('click', () => {
   renderBotDetail()
 })
 
+// ---- inventory -------------------------------------------------------------
+
+// Minecraft 1.21.8 window 0 indices. Keep slot order even when a slot is empty.
+const inventoryGroups = [
+  ['Equipment', [5, 6, 7, 8, 45], ['Head', 'Chest', 'Legs', 'Feet', 'Offhand']],
+  ['Hotbar · 9 slots', Array.from({ length: 9 }, (_, i) => i + 36)],
+  ['Backpack · 27 slots', Array.from({ length: 27 }, (_, i) => i + 9)],
+  ['Personal crafting', [1, 2, 3, 4, 0], ['1', '2', '3', '4', 'Output']]
+]
+
+function showInventory(snapshot) {
+  const { status, slots, selectedHotbar } = snapshot
+  const ready = status === 'ready' && Array.isArray(slots) && slots.length === 46
+  const message = ({
+    offline: 'Bot is not connected.',
+    loading: 'Loading player inventory…',
+    unsupported: 'Inventory is supported for Minecraft 1.21.8 only.',
+    missing: 'This bot is no longer available.',
+    'agent-unavailable': 'Cannot reach the agent. Inventory is unavailable.',
+    unavailable: 'Could not verify the current inventory or bot status.'
+  })[status] || 'Inventory is unavailable.'
+  const note = $('inventory-status')
+  if (note.textContent !== (ready ? '' : message)) note.textContent = ready ? '' : message
+  $('inventory-slots').replaceChildren(...(ready ? inventoryGroups.map(([title, indexes, labels]) => {
+    const entries = indexes.map((index, i) => {
+      const item = slots[index]
+      const label = labels ? labels[i] : String(i + 1)
+      const selected = index >= 36 && index <= 44 && index - 36 === selectedHotbar
+      return el('li', { class: 'inventory-slot' + (item ? '' : ' empty') + (selected ? ' selected' : '') }, [
+        el('span', { class: 'inventory-position', text: selected ? `${label} · Selected` : label }),
+        item ? el('strong', { text: item.name }) : el('span', { class: 'muted small', text: 'Empty' }),
+        item ? el('span', { class: 'inventory-count', text: `×${item.count}` }) : null
+      ])
+    })
+    return el('section', null, [el('h4', { text: title }), el('ol', { class: 'inventory-grid' + (labels ? ' compact' : '') }, entries)])
+  }) : []))
+}
+
+function stopInventoryView() {
+  if (!inventoryView) return
+  const view = inventoryView
+  inventoryView = null
+  clearTimeout(view.timer)
+  view.controller.abort()
+  showInventory({ status: 'loading' })
+}
+
+function inventoryWorkspaceActive() {
+  return activePanel === 'bots' && botDetailOpen && activeBotTab === 'inventory' && !!selectedBotId
+}
+
+function showInventorySourceStatus(snapshot) {
+  const status = snapshot.botStatus || (snapshot.status === 'missing' ? 'not found' : 'unavailable')
+  if (snapshot.botStatus || snapshot.status === 'missing') setAgent(true, 'agent online')
+  else if (snapshot.status === 'agent-unavailable') setAgent(null, 'agent unavailable')
+  else setAgent(null, 'agent status unavailable')
+  updateBadge($('detail-bot-status'), status)
+  const bot = selectedBot()
+  if (bot && bot.status !== status) {
+    bot.status = status
+    renderBotNavigation(bots)
+  }
+}
+
+function syncInventoryView() {
+  const open = inventoryWorkspaceActive()
+  const left = wasInInventory && !open
+  wasInInventory = open
+  const signedIn = !$('app-view').hidden
+  if (left && signedIn) refreshInBackground()
+  const id = !document.hidden && signedIn && open ? selectedBotId : null
+  if (id === (inventoryView?.id ?? null)) return
+  stopInventoryView()
+  if (!id) return
+  showInventory({ status: 'loading' })
+  const view = { id, controller: new AbortController(), timer: null, last: null }
+  inventoryView = view
+
+  async function poll() {
+    if (inventoryView !== view) return
+    let snapshot
+    try {
+      snapshot = await api('/api/bots/' + encodeURIComponent(id) + '/inventory', {
+        signal: AbortSignal.any([view.controller.signal, AbortSignal.timeout(3000)])
+      })
+      if (!snapshot.botStatus) snapshot = { status: 'unavailable' }
+    } catch (err) {
+      if (inventoryView !== view) return
+      if (err.status === 401) return showLogin()
+      snapshot = { status: ({ 403: 'unavailable', 404: 'missing', 503: 'agent-unavailable' })[err.status] || 'unavailable' }
+    }
+    if (inventoryView !== view) return
+    const key = JSON.stringify(snapshot)
+    if (key !== view.last) {
+      showInventory(snapshot)
+      showInventorySourceStatus(snapshot)
+      view.last = key
+    }
+    const active = snapshot.status === 'ready' || snapshot.status === 'loading'
+    view.timer = setTimeout(poll, active ? 1000 : 5000)
+  }
+
+  poll()
+}
+
+document.addEventListener('visibilitychange', syncInventoryView)
+window.addEventListener('pagehide', stopInventoryView)
+window.addEventListener('pageshow', syncInventoryView)
+
 // ---- login -----------------------------------------------------------------
 
 async function checkSession() {
@@ -171,6 +284,7 @@ function showLogin() {
   $('app-view').hidden = true
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
+  stopInventoryView()
   resetAuth()
   if (sse) { sse.close(); sse = null }
 }
@@ -253,12 +367,17 @@ function showAuthCode(account, data) {
   authExpiryTimer = setTimeout(() => expireAuthCode(data.accountId, data.attemptId), Math.max(0, data.expiresAt - Date.now()))
 }
 
+function refreshInBackground() {
+  // The signed-in Inventory view uses passive checks, including while hidden.
+  if (!$('app-view').hidden && !inventoryWorkspaceActive()) return refresh({ unlessInventory: true })
+}
+
 function startEvents() {
   if (sse) return
   sse = new EventSource('/api/events')
   sse.addEventListener('state', () => {
     clearTimeout(refreshTimer)
-    refreshTimer = setTimeout(refresh, 500)
+    refreshTimer = setTimeout(refreshInBackground, 500)
   })
   sse.addEventListener('auth-code', (event) => {
     let data = {}
@@ -276,6 +395,11 @@ function startEvents() {
     logLines.set(data.botId, lines)
     $('bot-console-output').textContent = lines.join('\n')
     $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
+  })
+  sse.addEventListener('inventory-reset', (event) => {
+    if (!inventoryView || JSON.parse(event.data).botId !== inventoryView.id) return
+    stopInventoryView()
+    syncInventoryView()
   })
   sse.addEventListener('error', () => {
     if (sse && sse.readyState === EventSource.CLOSED) {
@@ -538,9 +662,11 @@ $('server-form').addEventListener('submit', async (event) => {
 
 // ---- accounts and shared refresh ------------------------------------------
 
-async function refresh() {
+async function refresh({ unlessInventory = false } = {}) {
+  const inventoryTookOver = () => unlessInventory && inventoryWorkspaceActive()
   try {
     const [health, state] = await Promise.all([api('/api/health'), api('/api/state')])
+    if (inventoryTookOver()) return
     accounts = state.accounts
     servers = state.servers
     bots = state.bots
@@ -556,6 +682,7 @@ async function refresh() {
     renderBots(bots)
     renderBotDetail()
   } catch (err) {
+    if (inventoryTookOver()) return
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
   }
@@ -572,9 +699,9 @@ function renderHealth(data) {
 }
 
 function setAgent(online, detail) {
-  $('agent-dot').className = 'dot ' + (online ? 'online' : 'offline')
+  $('agent-dot').className = online == null ? 'dot' : 'dot ' + (online ? 'online' : 'offline')
   $('agent-text').textContent = detail
-  $('f-agent').textContent = online ? 'online' : 'offline'
+  $('f-agent').textContent = online == null ? 'unavailable' : online ? 'online' : 'offline'
 }
 
 function renderAccounts(list) {
@@ -766,6 +893,7 @@ function renderBots(list) {
 function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
+  syncInventoryView()
   const bot = selectedBot()
   if (!botDetailOpen || !bot) return
 
@@ -913,4 +1041,4 @@ $('bot-form').addEventListener('submit', async (event) => {
 
 showPanel(activePanel)
 checkSession()
-setInterval(() => { if (!$('app-view').hidden) refresh() }, 5000)
+setInterval(refreshInBackground, 5000)

@@ -110,6 +110,7 @@
             <div class="tabs" role="tablist" aria-label="Bot workspace">
               <button type="button" class="tab active" data-bot-tab="overview" role="tab" aria-selected="true" aria-controls="bot-tab-overview">Overview</button>
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
+              <button id="inventory-tab" type="button" class="tab" data-bot-tab="inventory" role="tab" aria-selected="false" aria-controls="bot-tab-inventory">Inventory</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
 
@@ -137,6 +138,13 @@
                 <button type="submit">Send</button>
               </form>
               <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
+            </section>
+
+            <section id="bot-tab-inventory" class="card tab-panel inventory" role="tabpanel" aria-labelledby="inventory-tab" hidden>
+              <h3>Player inventory</h3>
+              <p class="muted small">Read-only. The selected hotbar slot is highlighted.</p>
+              <p id="inventory-status" class="muted" role="status"></p>
+              <div id="inventory-slots"></div>
             </section>
 
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>

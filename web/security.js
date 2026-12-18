@@ -126,6 +126,12 @@ function createSessionStore({
       schedule()
       return { ...sessions[id] }
     },
+    // Authorize background reads without treating them as user activity. The
+    // normal expiry timer still removes expired records and closes responses.
+    verifyPassive(id) {
+      const record = sessions[id]
+      return !!record && !isExpired(record, now())
+    },
     delete(id) {
       if (!sessions[id]) return false
       delete sessions[id]
