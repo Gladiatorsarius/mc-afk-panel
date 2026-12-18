@@ -2,12 +2,10 @@
 
 const fs = require('fs')
 const path = require('path')
-const crypto = require('crypto')
+const { createCredentialStore, newCredentials } = require('./credentials')
 const { validatePassword } = require('./password-policy')
 
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(__dirname, '..', 'data')
-const PASSWORD_FILE = path.join(DATA_DIR, 'password.json')
-const SECRET_FILE = path.join(DATA_DIR, 'session-secret')
 
 function readHidden(query) {
   return new Promise((resolve) => {
@@ -78,25 +76,13 @@ async function main() {
   fs.mkdirSync(DATA_DIR, { recursive: true, mode: 0o700 })
   fs.chmodSync(DATA_DIR, 0o700)
 
-  const salt = crypto.randomBytes(32)
-  const params = { N: 32768, r: 8, p: 1, keylen: 32 }
-  const hash = crypto.scryptSync(password, salt, params.keylen, {
-    N: params.N, r: params.r, p: params.p, maxmem: 128 * 1024 * 1024
-  })
-
-  fs.writeFileSync(PASSWORD_FILE, JSON.stringify({
-    algorithm: 'scrypt',
-    ...params,
-    salt: salt.toString('hex'),
-    hash: hash.toString('hex')
-  }, null, 2) + '\n', { mode: 0o600 })
-  fs.chmodSync(PASSWORD_FILE, 0o600)
-
-  // Rotating the session secret invalidates every existing session.
-  fs.writeFileSync(SECRET_FILE, crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600 })
-  fs.chmodSync(SECRET_FILE, 0o600)
-
-  console.log(`Password set in ${PASSWORD_FILE}; all sessions invalidated.`)
+  const next = await newCredentials(password)
+  const result = createCredentialStore(DATA_DIR).commit(next)
+  if (!result) {
+    throw new Error('Another password change is in progress; try again.')
+  }
+  console.log(`Password set in ${path.join(DATA_DIR, 'password.json')}; all sessions invalidated.`)
+  if (!result.durable) console.error('The new password is active, but could not be confirmed durable across a system crash.')
 }
 
 main().catch((err) => {

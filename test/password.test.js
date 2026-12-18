@@ -9,6 +9,7 @@ const { MIN_LENGTH, BLOCKLIST_FILE, loadBlocklist, validatePassword } = require(
 
 const ROOT = path.join(__dirname, '..')
 const SCRIPT = path.join(ROOT, 'scripts', 'set-password.js')
+const { createCredentialStore, verifyPassword } = require('../scripts/credentials')
 const STRONG_PASSWORD = 'k9#Qv2!mN4xP7@zL'
 
 function runSetPassword(password, dataDir) {
@@ -54,9 +55,19 @@ function testScript() {
     const strongDir = path.join(dir, 'strong')
     result = runSetPassword(STRONG_PASSWORD, strongDir)
     assert.equal(result.status, 0, result.stderr)
-    for (const name of ['password.json', 'session-secret']) {
+    for (const name of ['password.json', 'password.lock']) {
       assert.equal(fs.statSync(path.join(strongDir, name)).mode & 0o777, 0o600)
     }
+    assert.equal(fs.existsSync(path.join(strongDir, 'session-secret')), false)
+    const store = createCredentialStore(strongDir)
+    const first = store.read()
+    assert.ok(verifyPassword(STRONG_PASSWORD, first.password))
+    result = runSetPassword(STRONG_PASSWORD, strongDir)
+    assert.equal(result.status, 0, result.stderr)
+    const second = store.read()
+    assert.notEqual(second.secret, first.secret)
+    assert.notEqual(second.password.salt, first.password.salt)
+    assert.ok(verifyPassword(STRONG_PASSWORD, second.password))
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

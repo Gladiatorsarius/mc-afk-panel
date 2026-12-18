@@ -6,7 +6,7 @@ See [PLAN.md](PLAN.md) for the locked architecture and phase plan, and `reports/
 
 ## Requirements
 
-- Ubuntu with Node 22 (the units use `/home/paul/.local/node22/bin/node`).
+- Ubuntu with Node 22 (the units use `/home/paul/.local/node22/bin/node`) and `flock` from util-linux (included on Ubuntu).
 - A Microsoft account with Minecraft Java for each bot account.
 - A systemd user session with linger enabled for start-at-boot behavior.
 - Optional host steps that need root: a swapfile and persistent journald. They are listed in [PLAN.md](PLAN.md) §11; the panel runs without them.
@@ -85,11 +85,14 @@ The agent sends systemd READY/WATCHDOG messages using the short-lived `systemd-n
 PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends every session
 ```
 
-- Rotating the password writes a new `session-secret`, so all existing browser sessions drop immediately. Existing bots keep running.
+- When signed in, use panel **Settings → Change password**. Enter the current password and the new password twice. The new password follows the same rules as `set-password`. The CLI is the recovery path if you forget the current password.
+- A password change replaces the hash and cookie signing key together. All browser sessions must sign in again; bots keep running. Wrong current-password attempts have their own per-IP lockout (5 in a minute, then 60 seconds).
 - Sessions are server-side records in `data/sessions.json`: they expire after 24 hours idle or 7 days absolute, **Sign out** deletes the current session, and **Sign out everywhere** deletes all of them.
-- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret`, `sessions.json`, `login-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
+- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret` on older installs, `sessions.json`, `login-attempts.json`, `password-change-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
 - **Reset:** stop both units, move `data/` aside (or delete it), run `npm run set-password`, start both units. The panel comes back empty; old bots are not restored.
 - **Uninstall:** `systemctl --user disable --now panel-agent panel-web`, delete the two unit files, `systemctl --user daemon-reload`, remove the directory.
+
+After the first password change in the updated panel, its signing key lives in `password.json`. If you roll back to an older release, stop the old web service and run **that release's** `set-password` before restarting it so it does not reuse the legacy signing key.
 
 ### What is stored where
 
@@ -97,11 +100,13 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 |---|---|
 | `data/state.json` + `.bak` | accounts, servers, bots, settings, desired state |
 | `data/auth/<hash>/` | Microsoft token cache per account; deleting it forces a new sign-in |
-| `data/password.json` | panel password hash (scrypt) |
-| `data/session-secret` | cookie signing key |
+| `data/password.json` | panel password hash (scrypt) and cookie signing key, 0600 |
+| `data/session-secret` | legacy signing key, read only until the first password change on the updated panel |
+| `data/password.lock` | lock file shared by panel and CLI writers; contains no secret |
 | `data/sessions.json` | server-side sessions with creation and last-seen times, 0600 |
 | `data/login-attempts.json` | per-IP failed-login counters and lock expiries, 0600 |
-| `data/security.log` | login failures, lockouts, and successes (JSON lines), 0600 |
+| `data/password-change-attempts.json` | per-IP failed current-password counters and lock expiries, 0600 |
+| `data/security.log` | login and password-change failures, lockouts, and successes (JSON lines), 0600 |
 | `data/agent.sock` | agent unix socket, 0600 |
 
 ### Environment overrides

@@ -21,6 +21,7 @@
   <main>
     <section id="login-view" class="card narrow" hidden>
       <h2>Sign in to the panel</h2>
+      <p id="login-status" class="muted" role="status" hidden></p>
       <form id="login-form">
         <label for="password">Password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
@@ -40,6 +41,7 @@
         <nav class="main-nav" aria-label="Configuration">
           <button type="button" class="nav-item" data-panel="accounts"><span aria-hidden="true">♙</span>Accounts<span class="nav-count" id="nav-account-count">0</span></button>
           <button type="button" class="nav-item" data-panel="servers"><span aria-hidden="true">⌁</span>Servers<span class="nav-count" id="nav-server-count">0</span></button>
+          <button type="button" class="nav-item" data-panel="settings"><span aria-hidden="true">⚙</span>Settings</button>
         </nav>
         <div class="sidebar-footer" id="sidebar-summary">No bots yet</div>
       </aside>
@@ -219,6 +221,26 @@
             </form>
             <p class="error" id="server-error" role="alert"></p>
           </section>
+        </section>
+
+        <section id="panel-settings" class="panel" hidden>
+          <div class="panel-heading">
+            <div><p class="eyebrow">Panel</p><h2>Settings</h2><p>Manage access to this panel.</p></div>
+          </div>
+          <form id="password-form" class="card password-card">
+            <h3>Change password</h3>
+            <p class="muted">Changing the password signs out every panel session, including this tab. Your bots keep running.</p>
+            <label for="current-password">Current password</label>
+            <input id="current-password" type="password" autocomplete="current-password" required>
+            <label for="new-password">New password</label>
+            <input id="new-password" type="password" autocomplete="new-password" aria-describedby="password-hint" required>
+            <p id="password-hint" class="muted small">Use at least 12 characters. Common passwords aren't allowed.</p>
+            <label for="confirm-password">Confirm new password</label>
+            <input id="confirm-password" aria-describedby="password-mismatch" type="password" autocomplete="new-password" required>
+            <p id="password-mismatch" class="error" role="status" hidden></p>
+            <button id="change-password" type="submit">Change password</button>
+            <p id="password-error" class="error" role="alert" hidden></p>
+          </form>
         </section>
       </div>
     </div>
