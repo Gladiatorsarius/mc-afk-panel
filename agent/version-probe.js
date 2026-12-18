@@ -35,9 +35,18 @@ function isPlainProtocolMismatch(text) {
     /^(?:Client|Server) version \S+ is not supported[.!]?$/i.test(text)
 }
 
+// 1.20.3+ configuration disconnect reasons decode as anonymous NBT compounds.
+function nbtTranslateKey(reason) {
+  if (!reason || typeof reason !== 'object' || reason.type !== 'compound') return null
+  const translate = reason.value && reason.value.translate
+  if (!translate || translate.type !== 'string' || typeof translate.value !== 'string') return null
+  return translate.value
+}
+
 function isProtocolMismatch(reason) {
   if (reason === 'differentVersionError') return true
   if (reason && typeof reason === 'object') {
+    if (reason.type === 'compound') return PROTOCOL_TRANSLATIONS.has(nbtTranslateKey(reason))
     if (reason.code === 'differentVersionError' || PROTOCOL_TRANSLATIONS.has(reason.translate)) return true
     if (reason instanceof Error) return isPlainProtocolMismatch(reason.message.trim())
     if (typeof reason.text === 'string' && !reason.translate && !reason.extra) return isPlainProtocolMismatch(reason.text.trim())

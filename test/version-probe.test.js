@@ -71,7 +71,12 @@ async function main() {
         setImmediate(() => {
           if (options.version === '1.20.2') client.emit('kicked', 'Outdated client! Please use 1.20.1')
           else if (options.version === '1.20.3') client.emit('kicked', { translate: 'multiplayer.disconnect.outdated_client', with: ['1.20.4'] })
-          else if (options.version === '1.20.4') client.end('differentVersionError')
+          else if (options.version === '1.20.4') client.emit('kicked', {
+            type: 'compound',
+            name: '',
+            value: { translate: { type: 'string', value: 'multiplayer.disconnect.outdated_client' } }
+          })
+          else if (options.version === '1.20.5') client.end('differentVersionError')
           else client.emit('spawn')
         })
         return client
@@ -86,11 +91,11 @@ async function main() {
       assert.equal(maxActive, 1, 'probe joins overlapped')
       assert.ok(clients.every((client) => client.ended), 'probe client was left connected')
       assert.ok(check.acceptedVersions.includes('1.20'))
-      for (const version of ['1.20.2', '1.20.3', '1.20.4']) {
+      for (const version of ['1.20.2', '1.20.3', '1.20.4', '1.20.5']) {
         assert.ok(!check.acceptedVersions.includes(version))
         assert.equal(check.lastRun.results.find((result) => result.version === version).outcome, 'rejected', `explicit protocol mismatch was not rejected: ${version}`)
       }
-      assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 3)
+      assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 4)
       assert.deepEqual(check.candidates, versions.probeCandidates())
       assert.ok(check.checkedAt > 0)
       assert.equal(state.accounts[0].needsLogin, false)
@@ -124,10 +129,12 @@ async function main() {
       assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 2)
     }
 
-    for (const kickReason of [
-      'This account is not supported on this server',
-      'This client version is not supported for accounts that are not whitelisted',
-      'Client version not supported, maintenance mode.'
+    for (const { label, reason } of [
+      { label: 'account policy', reason: 'This account is not supported on this server' },
+      { label: 'whitelist policy', reason: 'This client version is not supported for accounts that are not whitelisted' },
+      { label: 'maintenance', reason: 'Client version not supported, maintenance mode.' },
+      { label: 'plain-text NBT', reason: { type: 'compound', name: '', value: { text: { type: 'string', value: 'Client version not supported, maintenance mode.' } } } },
+      { label: 'unknown NBT translation', reason: { type: 'compound', name: '', value: { translate: { type: 'string', value: 'example.unknown' } } } }
     ]) {
       const state = fixture()
       state.servers[0].versionCheck = { acceptedVersions: ['1.20', '1.20.4'], checkedAt: 456, candidates: ['1.20', '1.20.4'], lastRun: null }
@@ -137,13 +144,13 @@ async function main() {
       mineflayer.createBot = (options) => {
         attempts += 1
         const client = new FakeClient(options)
-        setImmediate(() => client.emit('kicked', kickReason))
+        setImmediate(() => client.emit('kicked', reason))
         return client
       }
       manager.start(state.servers[0], state.accounts[0])
       await waitFor(() => state.servers[0].versionCheck.lastRun.status !== 'running', 'mixed-failure probe did not finish')
       const check = state.servers[0].versionCheck
-      assert.equal(check.lastRun.status, 'failed', `mixed or unknown failure was treated as a complete protocol sweep: ${kickReason}`)
+      assert.equal(check.lastRun.status, 'failed', `mixed or unknown failure was treated as a complete protocol sweep: ${label}`)
       assert.equal(attempts, 1, 'mixed or unknown failure continued probing every version')
       assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'mixed or unknown failure erased accepted versions')
       assert.equal(check.checkedAt, 456, 'mixed or unknown failure replaced the completed timestamp')
