@@ -1,3 +1,5 @@
 node_modules/
 data/
 *.log
+web/viewer-assets/
+web/.viewer-assets-*/
