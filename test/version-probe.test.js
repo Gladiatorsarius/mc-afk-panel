@@ -77,6 +77,16 @@ async function main() {
             value: { translate: { type: 'string', value: 'multiplayer.disconnect.outdated_client' } }
           })
           else if (options.version === '1.20.5') client.end('differentVersionError')
+          else if (options.version === '1.20.6') client.emit('kicked', JSON.stringify({
+            bold: false,
+            italic: false,
+            color: 'red',
+            extra: [{
+              bold: true,
+              color: 'dark_red',
+              extra: [{ text: 'Outdated client! Please use 1.20.6' }]
+            }]
+          }))
           else client.emit('spawn')
         })
         return client
@@ -91,11 +101,12 @@ async function main() {
       assert.equal(maxActive, 1, 'probe joins overlapped')
       assert.ok(clients.every((client) => client.ended), 'probe client was left connected')
       assert.ok(check.acceptedVersions.includes('1.20'))
-      for (const version of ['1.20.2', '1.20.3', '1.20.4', '1.20.5']) {
+      for (const version of ['1.20.2', '1.20.3', '1.20.4', '1.20.5', '1.20.6']) {
         assert.ok(!check.acceptedVersions.includes(version))
         assert.equal(check.lastRun.results.find((result) => result.version === version).outcome, 'rejected', `explicit protocol mismatch was not rejected: ${version}`)
       }
-      assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 4)
+      assert.equal(check.lastRun.results.find((result) => result.version === '1.20.6').error, 'Outdated client! Please use 1.20.6')
+      assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 5)
       assert.deepEqual(check.candidates, versions.probeCandidates())
       assert.ok(check.checkedAt > 0)
       assert.equal(state.accounts[0].needsLogin, false)
@@ -129,11 +140,16 @@ async function main() {
       assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 2)
     }
 
-    for (const { label, reason } of [
+    for (const { label, reason, expectedError } of [
       { label: 'account policy', reason: 'This account is not supported on this server' },
       { label: 'whitelist policy', reason: 'This client version is not supported for accounts that are not whitelisted' },
       { label: 'maintenance', reason: 'Client version not supported, maintenance mode.' },
-      { label: 'plain-text NBT', reason: { type: 'compound', name: '', value: { text: { type: 'string', value: 'Client version not supported, maintenance mode.' } } } },
+      { label: 'plain-text NBT', reason: { type: 'compound', name: '', value: { text: { type: 'string', value: 'Client version not supported, maintenance mode.' } } }, expectedError: 'Client version not supported, maintenance mode.' },
+      { label: 'styled policy', reason: JSON.stringify({
+        bold: false,
+        color: 'red',
+        extra: [{ bold: true, color: 'dark_red', extra: [{ text: 'Client version not supported, maintenance mode.' }] }]
+      }), expectedError: 'Client version not supported, maintenance mode.' },
       { label: 'unknown NBT translation', reason: { type: 'compound', name: '', value: { translate: { type: 'string', value: 'example.unknown' } } } }
     ]) {
       const state = fixture()
@@ -156,6 +172,7 @@ async function main() {
       assert.equal(check.checkedAt, 456, 'mixed or unknown failure replaced the completed timestamp')
       assert.deepEqual(check.candidates, ['1.20', '1.20.4'])
       assert.equal(check.lastRun.results[0].outcome, 'inconclusive')
+      if (expectedError) assert.equal(check.lastRun.results[0].error, expectedError)
       assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 1)
     }
 

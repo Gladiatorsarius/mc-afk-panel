@@ -8,9 +8,39 @@ const versions = require('./versions')
 const DEFAULT_TIMEOUT_MS = 30000
 const DEFAULT_CLEANUP_TIMEOUT_MS = 5000
 
+function componentText(component) {
+  if (component == null) return ''
+  if (typeof component === 'string') return component
+  if (typeof component !== 'object') return String(component)
+  if (component instanceof Error) return component.message
+  if (Array.isArray(component)) return component.map(componentText).join('')
+  if (component.type === 'compound') return componentText(component.value)
+  if (component.type === 'list') return componentText(component.value && component.value.value)
+  if (typeof component.type === 'string' && 'value' in component) {
+    return component.type === 'string' ? String(component.value) : componentText(component.value)
+  }
+  let text = ''
+  if (component.text != null) text += componentText(component.text)
+  if (component.translate != null) text += componentText(component.translate)
+  if (component.extra != null) text += componentText(component.extra)
+  return text
+}
+
 function reasonText(reason) {
   if (reason == null) return ''
-  if (typeof reason === 'string') return reason
+  if (typeof reason === 'string') {
+    const trimmed = reason.trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        const text = componentText(parsed)
+        if (text) return text
+      } catch {}
+    }
+    return reason
+  }
+  const text = componentText(reason)
+  if (text) return text
   try { return JSON.stringify(reason) } catch { return String(reason) }
 }
 
@@ -46,11 +76,10 @@ function nbtTranslateKey(reason) {
 function isProtocolMismatch(reason) {
   if (reason === 'differentVersionError') return true
   if (reason && typeof reason === 'object') {
-    if (reason.type === 'compound') return PROTOCOL_TRANSLATIONS.has(nbtTranslateKey(reason))
+    if (reason.type === 'compound' && PROTOCOL_TRANSLATIONS.has(nbtTranslateKey(reason))) return true
     if (reason.code === 'differentVersionError' || PROTOCOL_TRANSLATIONS.has(reason.translate)) return true
     if (reason instanceof Error) return isPlainProtocolMismatch(reason.message.trim())
-    if (typeof reason.text === 'string' && !reason.translate && !reason.extra) return isPlainProtocolMismatch(reason.text.trim())
-    return false
+    return isPlainProtocolMismatch(componentText(reason).trim())
   }
   if (typeof reason !== 'string') return false
   const text = reason.trim()
