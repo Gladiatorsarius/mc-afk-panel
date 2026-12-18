@@ -16,6 +16,8 @@ let refreshRevision = 0
 let commandView = null
 let savingFavorite = false
 let sse = null
+let sseRetryTimer = null
+let sseRevision = 0
 let authRequestRevision = 0
 let activeAuth = null
 let displayedAuth = null
@@ -103,6 +105,7 @@ function updateBadge(node, status) {
 // ---- navigation ------------------------------------------------------------
 
 function showPanel(name) {
+  if (activePanel === 'settings' && name !== 'settings') resetPasswordForm()
   activePanel = name
   for (const button of document.querySelectorAll('[data-panel]')) {
     const active = button.dataset.panel === name
@@ -189,6 +192,7 @@ async function checkSession() {
     const data = await api('/api/session')
     if (data.authenticated) {
       $('login-view').hidden = true
+      $('login-status').hidden = true
       $('app-view').hidden = false
       $('logout').hidden = false
       $('logout-everywhere').hidden = false
@@ -203,16 +207,24 @@ async function checkSession() {
   }
 }
 
-function showLogin() {
+function showLogin(message) {
   refreshRevision += 1
   commandView = null
   $('detail-command-text').value = ''
   $('detail-command-favorites').replaceChildren()
+  if (message || !$('app-view').hidden) {
+    $('login-status').textContent = message || ''
+    $('login-status').hidden = !message
+  }
+  resetPasswordForm()
   $('login-view').hidden = false
   $('app-view').hidden = true
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
   resetAuth()
+  sseRevision += 1
+  clearTimeout(sseRetryTimer)
+  sseRetryTimer = null
   if (sse) { sse.close(); sse = null }
 }
 
@@ -237,6 +249,66 @@ $('logout').addEventListener('click', async () => {
 $('logout-everywhere').addEventListener('click', async () => {
   try { await api('/api/logout-everywhere', { method: 'POST', body: '{}' }) } catch {}
   showLogin()
+})
+
+// ---- panel password --------------------------------------------------------
+
+const passwordForm = $('password-form')
+const passwordFields = [$('current-password'), $('new-password'), $('confirm-password')]
+
+function displayPasswordError(id, message) {
+  $(id).textContent = message
+  $(id).hidden = !message
+}
+
+function passwordMismatch() {
+  const [, next, confirmation] = passwordFields
+  const mismatch = Boolean(confirmation.value) && next.value !== confirmation.value
+  confirmation.setAttribute('aria-invalid', String(mismatch))
+  displayPasswordError('password-mismatch', mismatch ? 'New passwords do not match.' : '')
+  return mismatch
+}
+
+function resetPasswordForm() {
+  passwordForm.reset()
+  passwordMismatch()
+  displayPasswordError('password-error', '')
+}
+
+passwordForm.addEventListener('input', () => {
+  passwordMismatch()
+  displayPasswordError('password-error', '')
+})
+
+passwordForm.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const button = $('change-password')
+  if (button.disabled) return
+  if (passwordMismatch()) return $('confirm-password').focus()
+  displayPasswordError('password-error', '')
+  const [currentPassword, newPassword, confirmPassword] = passwordFields.map(({ value }) => value)
+  button.disabled = true
+  button.textContent = 'Changing password…'
+  try {
+    const result = await api('/api/password', {
+      method: 'POST', body: JSON.stringify({ currentPassword, newPassword, confirmPassword })
+    })
+    if (!result.ok) throw new Error('The panel did not confirm the password change.')
+    const warning = result.durabilityWarning ? ' The panel could not confirm the change will survive a system crash.' : ''
+    showLogin('Password changed. Sign in with your new password.' + warning)
+    $('password').focus()
+  } catch (err) {
+    if (err.status === 401) return showLogin('Your session ended. Sign in again.')
+    if ($('app-view').hidden || activePanel !== 'settings') return
+    const wait = err.retryAfter ? ` Try again in ${err.retryAfter}s.` : ''
+    const error = err.status ? err.message : 'The panel did not confirm the password change. Check your sign-in before retrying.'
+    displayPasswordError('password-error', error + wait)
+    if (err.status === 403) $('current-password').focus()
+  } finally {
+    $('current-password').value = ''
+    button.disabled = false
+    button.textContent = 'Change password'
+  }
 })
 
 // ---- live events -----------------------------------------------------------
@@ -294,9 +366,27 @@ function showAuthCode(account, data) {
   authExpiryTimer = setTimeout(() => expireAuthCode(data.accountId, data.attemptId), Math.max(0, data.expiresAt - Date.now()))
 }
 
+async function reconnectEvents(revision) {
+  const canReconnect = () => revision === sseRevision && !$('app-view').hidden && !sse
+  if (!canReconnect()) return
+  let callback = startEvents
+  try {
+    const { authenticated } = await api('/api/session')
+    if (!canReconnect()) return
+    if (!authenticated) return showLogin()
+  } catch {
+    callback = () => reconnectEvents(revision)
+  }
+  if (!canReconnect()) return
+  sseRetryTimer = setTimeout(() => {
+    sseRetryTimer = null
+    if (canReconnect()) callback()
+  }, 3000)
+}
+
 function startEvents() {
-  if (sse) return
-  sse = new EventSource('/api/events')
+  if (sse || $('app-view').hidden) return
+  const stream = sse = new EventSource('/api/events')
   sse.addEventListener('state', () => {
     clearTimeout(refreshTimer)
     refreshTimer = setTimeout(refresh, 500)
@@ -318,11 +408,10 @@ function startEvents() {
     $('bot-console-output').textContent = lines.join('\n')
     $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
   })
-  sse.addEventListener('error', () => {
-    if (sse && sse.readyState === EventSource.CLOSED) {
-      sse = null
-      setTimeout(startEvents, 3000)
-    }
+  stream.addEventListener('error', () => {
+    if (sse !== stream || stream.readyState !== EventSource.CLOSED) return
+    sse = null
+    reconnectEvents(sseRevision)
   })
   sse.addEventListener('script-run', (event) => {
     let data = {}

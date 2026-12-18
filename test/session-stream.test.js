@@ -7,7 +7,7 @@ const http = require('node:http')
 const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 
 const ROOT = path.join(__dirname, '..')
 const NODE = process.execPath
@@ -37,7 +37,7 @@ function freePort() {
   })
 }
 
-function request({ port, path: requestPath, method = 'GET', cookie, body }) {
+function request({ port, path: requestPath, method = 'GET', cookie, body, overrideHeaders }) {
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
   const headers = {}
   if (cookie) headers.cookie = cookie
@@ -46,6 +46,7 @@ function request({ port, path: requestPath, method = 'GET', cookie, body }) {
     headers['content-type'] = 'application/json'
     headers['content-length'] = payload.length
   }
+  Object.assign(headers, overrideHeaders)
   return new Promise((resolve, reject) => {
     const req = http.request({ host: '127.0.0.1', port, path: requestPath, method, headers }, (res) => {
       const chunks = []
@@ -243,12 +244,119 @@ async function runRevocationPersistenceFailure(label, route) {
   }
 }
 
+async function runPasswordChange() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-rotate-'))
+  const socketPath = path.join(dataDir, 'agent.sock')
+  const passwordFile = path.join(dataDir, 'password.json')
+  const rotationMarker = path.join(dataDir, 'fail-rotation')
+  const cleanupMarker = path.join(dataDir, 'fail-cleanup')
+  const syncMarker = path.join(dataDir, 'fail-directory-sync')
+  const port = await freePort()
+  writeCredentials(dataDir)
+  const oldCredential = fs.readFileSync(passwordFile, 'utf8')
+  const agent = await startFakeAgent(socketPath)
+  const web = spawnWeb(dataDir, socketPath, port, {
+    PANEL_TEST_FAIL_PASSWORD_WRITE: rotationMarker,
+    PANEL_TEST_FAIL_SESSION_WRITE: cleanupMarker,
+    PANEL_TEST_FAIL_CREDENTIAL_DIRECTORY_SYNC: syncMarker,
+    PANEL_TEST_FAIL_PASSWORD_WATCH: '1'
+  }, FAIL_WRITE_PRELOAD)
+  const streams = []
+  const session = (cookie) => request({ port, path: '/api/session', cookie })
+  const login = (password) => request({ port, path: '/api/login', method: 'POST', body: { password } })
+  const cookieFrom = (response) => response.headers['set-cookie'][0].split(';')[0]
+  const newPassword = '  exact password 123  '
+  const cliPassword = 'unique CLI recovery test password'
+  const passwordBody = { currentPassword: PASSWORD, newPassword, confirmPassword: newPassword }
+  const rotate = (cookie, options = {}) => request({
+    port, path: '/api/password', method: 'POST', cookie, body: passwordBody, ...options
+  })
+  try {
+    await waitFor(async () => {
+      try { return (await session()).status === 200 } catch { return false }
+    }, 'password rotation: web did not start')
+    const first = cookieFrom(await login(PASSWORD))
+    const second = cookieFrom(await login(PASSWORD))
+    streams.push(await openStream(port, first), await openStream(port, second))
+    assert.equal((await rotate()).status, 401)
+    assert.equal((await rotate(first, { overrideHeaders: { origin: 'http://example.invalid' } })).status, 403)
+    assert.equal((await rotate(first, { overrideHeaders: { host: 'example.invalid' } })).status, 403)
+    assert.equal((await rotate(first, { overrideHeaders: { 'content-type': 'text/plain' } })).status, 415)
+    assert.equal((await rotate(first, { body: { ...passwordBody, confirmPassword: newPassword.trim() } })).status, 400)
+    for (const password of ['too short', 'PASSWORD1234']) {
+      assert.equal((await rotate(first, { body: { ...passwordBody, newPassword: password, confirmPassword: password } })).status, 400)
+    }
+    assert.match((await rotate(first, { body: { ...passwordBody, currentPassword: 'incorrect test input' } })).data.error, /incorrect/)
+
+    fs.writeFileSync(rotationMarker, '')
+    const failed = await rotate(first)
+    assert.equal(failed.status, 500, failed.text)
+    assert.equal(failed.headers['set-cookie'], undefined)
+    assert.equal(fs.readFileSync(passwordFile, 'utf8'), oldCredential)
+    assert.equal((await session(first)).data.authenticated, true)
+    assert.equal((await session(second)).data.authenticated, true)
+    assert.ok(streams.every((stream) => !stream.closed))
+    assert.ok(!fs.readdirSync(dataDir).some((file) => /^password\.json\..*\.tmp$/.test(file)))
+    fs.unlinkSync(rotationMarker)
+
+    fs.writeFileSync(cleanupMarker, '')
+    fs.writeFileSync(syncMarker, '')
+    const [a, b] = await Promise.all([rotate(first), rotate(second)])
+    const success = [a, b].find(({ status }) => status === 200)
+    assert.ok(success, `${a.text}; ${b.text}`)
+    assert.deepEqual(success.data, { ok: true, durabilityWarning: true })
+    fs.unlinkSync(syncMarker)
+    assert.ok([409, 401].includes((success === a ? b : a).status))
+    assert.match(success.headers['set-cookie'][0], /Max-Age=0/)
+    assert.equal(fs.statSync(passwordFile).mode & 0o777, 0o600)
+    assert.ok(Object.keys(JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions).length > 0,
+      'the test must retain old sessions on disk after the injected cleanup failure')
+    await waitFor(() => streams.every((stream) => stream.closed), 'rotation must close streams in both sessions')
+    assert.equal((await session(first)).data.authenticated, false)
+    assert.equal((await session(second)).data.authenticated, false)
+    assert.equal((await login(PASSWORD)).status, 401)
+    assert.equal((await login(newPassword.trim())).status, 401)
+    const fresh = cookieFrom(await login(newPassword))
+
+    for (let i = 0; i < 4; i++) {
+      assert.equal((await rotate(fresh)).status, 403)
+    }
+    const locked = await rotate(fresh, { body: { ...passwordBody, currentPassword: newPassword } })
+    assert.equal(locked.status, 429)
+    assert.ok(Number(locked.headers['retry-after']) > 0)
+    assert.equal((await login(newPassword)).status, 200, 'the password-change lock must not lock login')
+
+    fs.unlinkSync(cleanupMarker)
+    const cliStream = await openStream(port, fresh)
+    streams.push(cliStream)
+    const cli = spawnSync(NODE, [path.join(ROOT, 'scripts/set-password.js')], {
+      env: { ...process.env, PANEL_DATA_DIR: dataDir, PANEL_PASSWORD: cliPassword }, encoding: 'utf8'
+    })
+    assert.equal(cli.status, 0, cli.stderr)
+    await waitFor(() => cliStream.closed, 'CLI rotation must close open streams even without a working watcher or HTTP request')
+    assert.equal((await session(fresh)).data.authenticated, false)
+    assert.equal((await login(newPassword)).status, 401)
+    assert.equal((await login(cliPassword)).status, 200)
+    const logs = fs.readFileSync(path.join(dataDir, 'security.log'), 'utf8') + web.output()
+    for (const secret of [PASSWORD, newPassword, cliPassword]) assert.ok(!logs.includes(secret))
+  } catch (err) {
+    err.message += `\nweb output:\n${web.output()}`
+    throw err
+  } finally {
+    for (const stream of streams) stream.res.destroy()
+    await stop(web)
+    await agent.close()
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  }
+}
+
 async function main() {
   await runCase('idle', { PANEL_TEST_SESSION_IDLE_MS: '300' })
   await runCase('absolute', { PANEL_TEST_SESSION_ABSOLUTE_MS: '1200' })
   await runRevocationPersistenceFailure('logout', '/api/logout')
   await runRevocationPersistenceFailure('logout-everywhere', '/api/logout-everywhere')
-  console.log('session stream tests passed; expiry and failed-revocation teardown close open streams')
+  await runPasswordChange()
+  console.log('session tests passed; expiry, revocation and password changes close open streams')
 }
 
 main().catch((err) => {
