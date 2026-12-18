@@ -12,6 +12,7 @@ const { spawn } = require('node:child_process')
 const ROOT = path.join(__dirname, '..')
 const NODE = process.execPath
 const PASSWORD = 'test-password-123'
+const FAIL_WRITE_PRELOAD = path.join(__dirname, 'fail-session-write-preload.js')
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -142,8 +143,9 @@ function openStream(port, cookie) {
   })
 }
 
-function spawnWeb(dataDir, socketPath, port, env) {
-  const child = spawn(NODE, [path.join(ROOT, 'web/index.js')], {
+function spawnWeb(dataDir, socketPath, port, env, preload) {
+  const args = preload ? ['-r', preload, path.join(ROOT, 'web/index.js')] : [path.join(ROOT, 'web/index.js')]
+  const child = spawn(NODE, args, {
     cwd: ROOT,
     env: {
       ...process.env,
@@ -201,10 +203,52 @@ async function runCase(label, env) {
   }
 }
 
+async function runRevocationPersistenceFailure(label, route) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), `mc-panel-${label}-`))
+  const socketPath = path.join(dataDir, 'agent.sock')
+  const marker = path.join(dataDir, 'fail-session-write')
+  const port = await freePort()
+  writeCredentials(dataDir)
+  const agent = await startFakeAgent(socketPath)
+  const web = spawnWeb(dataDir, socketPath, port, { PANEL_TEST_FAIL_SESSION_WRITE: marker }, FAIL_WRITE_PRELOAD)
+  let stream = null
+  try {
+    await waitFor(async () => {
+      try { return (await request({ port, path: '/api/session' })).status === 200 } catch { return false }
+    }, `${label}: web did not start`)
+    const login = await request({ port, path: '/api/login', method: 'POST', body: { password: PASSWORD } })
+    assert.equal(login.status, 200, login.text)
+    const cookie = String(login.headers['set-cookie'][0]).split(';')[0]
+    const sessionId = cookie.split('=')[1].split('.')[0]
+
+    stream = await openStream(port, cookie)
+    assert.equal(stream.closed, false, `${label}: stream must be open before logout`)
+
+    fs.writeFileSync(marker, '')
+    const res = await request({ port, path: route, method: 'POST', cookie, body: {} })
+    assert.equal(res.status, 500, `${label}: failed persistence must not report success: ${res.text}`)
+    assert.match(res.data.error, /session revocation could not be persisted/, `${label}: failure must be explicit`)
+
+    await waitFor(() => stream.closed, `${label}: affected stream did not close on persistence failure`, 2000)
+    const sessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
+    assert.ok(sessions[sessionId], `${label}: failed persistence must leave the session on disk`)
+  } catch (err) {
+    err.message += `\nweb output:\n${web.output()}`
+    throw err
+  } finally {
+    if (stream && stream.res) stream.res.destroy()
+    await stop(web)
+    await agent.close()
+    fs.rmSync(dataDir, { recursive: true, force: true })
+  }
+}
+
 async function main() {
   await runCase('idle', { PANEL_TEST_SESSION_IDLE_MS: '300' })
   await runCase('absolute', { PANEL_TEST_SESSION_ABSOLUTE_MS: '1200' })
-  console.log('session stream tests passed; open streams close at idle and absolute deadlines')
+  await runRevocationPersistenceFailure('logout', '/api/logout')
+  await runRevocationPersistenceFailure('logout-everywhere', '/api/logout-everywhere')
+  console.log('session stream tests passed; expiry and failed-revocation teardown close open streams')
 }
 
 main().catch((err) => {

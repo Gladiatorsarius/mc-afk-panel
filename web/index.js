@@ -262,16 +262,30 @@ app.post('/api/login', requireJson, (req, res) => {
   res.json({ ok: true })
 })
 
+function revocationFailure(res, action, err) {
+  console.error(`${action} session revocation was not persisted: ${err.message}`)
+  res.setHeader('Set-Cookie', clearSessionCookie())
+  return res.status(500).json({ error: `${action} failed: session revocation could not be persisted` })
+}
+
 app.post('/api/logout', requireJson, requireSession, (req, res) => {
-  sessions.delete(req.sessionId)
   endResponses([req.sessionId])
+  try {
+    sessions.delete(req.sessionId)
+  } catch (err) {
+    return revocationFailure(res, 'logout', err)
+  }
   res.setHeader('Set-Cookie', clearSessionCookie())
   res.json({ ok: true })
 })
 
 app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
-  sessions.deleteAll()
   endResponses([...activeResponses.keys()])
+  try {
+    sessions.deleteAll()
+  } catch (err) {
+    return revocationFailure(res, 'logout everywhere', err)
+  }
   res.setHeader('Set-Cookie', clearSessionCookie())
   res.json({ ok: true })
 })
