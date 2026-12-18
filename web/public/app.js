@@ -18,6 +18,7 @@ let activeAuth = null
 let displayedAuth = null
 let authExpiryTimer = null
 const logLines = new Map()
+const probeAccountSelections = new Map()
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -318,6 +319,16 @@ function toggleSettingFields() {
 
 function renderSettings(bot) {
   const settings = bot.settings
+  const server = servers.find((item) => item.id === bot.serverId)
+  const choices = versionChoices(server)
+  const versionSelect = $('bot-version')
+  versionSelect.replaceChildren(el('option', { value: '', text: 'Auto' }))
+  for (const version of choices) versionSelect.append(el('option', { value: version, text: version }))
+  const pin = settings.version == null ? null : settings.version
+  versionSelect.value = versionPinAvailable(pin, server) ? (pin || '') : ''
+  $('bot-version-help').textContent = versionPinAvailable(pin, server) ?
+    (choices.length ? 'Only versions accepted by the latest completed server check are listed.' : 'Run the server version check to enable explicit version choices.') :
+    `Saved version ${pin} is no longer accepted. Choose Auto or an accepted version and save before starting this bot.`
   $('settings-bot-name').textContent = bot.name
   $('bot-join-command').value = bot.joinCommand || ''
   $('join-delay-enabled').checked = settings.joinDelayMs !== null
@@ -352,6 +363,7 @@ $('settings-form').addEventListener('submit', async (event) => {
       method: 'PUT',
       body: JSON.stringify({
         joinCommand: $('bot-join-command').value,
+        version: $('bot-version').value || null,
         joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
         extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
         antiIdle: $('anti-idle').checked,
@@ -404,18 +416,74 @@ function renderServers(list) {
     container.append(el('p', { class: 'muted', text: 'No servers yet.' }))
     return
   }
+  const eligibleAccounts = accounts.filter((account) => !account.needsLogin)
   for (const server of list) {
+    const check = server.versionCheck || { acceptedVersions: [], candidates: [], lastRun: null }
     const detail = el('div', { class: 'muted small' })
     detail.textContent = server.host + ':' + server.port + ' · ' +
       (server.version ? `${server.version} (protocol ${server.protocol}${server.clamped ? ', clamped' : ''})` : 'version unresolved') +
       ' · ping ' + formatAge(server.lastPing)
     const info = el('div', { class: 'grow' }, [el('strong', { text: server.name }), detail])
+    if (check.checkedAt) {
+      const accepted = check.acceptedVersions.length ? check.acceptedVersions.join(', ') : 'none'
+      info.append(el('div', { class: 'muted small', text: `Accepted: ${accepted} · checked ${formatAge(check.checkedAt)}` }))
+    } else {
+      info.append(el('div', { class: 'muted small', text: 'Versions not checked' }))
+    }
+    if (check.stale) info.append(el('div', { class: 'muted small', text: 'Mineflayer support changed; re-run the version check.' }))
+    const run = check.lastRun
+    if (run) {
+      const total = run.candidates ? run.candidates.length : 0
+      const progress = run.status === 'running' ? ` · ${run.results.length}/${total}${run.currentVersion ? ' · ' + run.currentVersion : ''}` : ''
+      info.append(el('div', { class: 'muted small', text: `Version check: ${run.status}${progress}` }))
+      if (run.status !== 'running' && run.results.length) {
+        const counts = {}
+        for (const result of run.results) counts[result.outcome] = (counts[result.outcome] || 0) + 1
+        info.append(el('div', { class: 'muted small', text: Object.entries(counts).map(([name, count]) => `${name}: ${count}`).join(' · ') }))
+      }
+      if (run.error) info.append(el('div', { class: 'error small', text: run.error }))
+    }
     if (server.lastError) info.append(el('div', { class: 'error small', text: server.lastError }))
+
+    const accountSelect = el('select', { 'aria-label': `Version-check account for ${server.name}` })
+    accountSelect.append(el('option', { value: '', text: eligibleAccounts.length ? 'Choose probe account' : 'No signed-in accounts' }))
+    for (const account of eligibleAccounts) {
+      accountSelect.append(el('option', { value: account.id, text: account.label + (account.name ? ` (${account.name})` : '') }))
+    }
+    let selectedAccount = probeAccountSelections.get(server.id)
+    if (!selectedAccount && eligibleAccounts.length === 1) selectedAccount = eligibleAccounts[0].id
+    if (eligibleAccounts.some((account) => account.id === selectedAccount)) {
+      accountSelect.value = selectedAccount
+      probeAccountSelections.set(server.id, selectedAccount)
+    }
+    accountSelect.addEventListener('change', () => probeAccountSelections.set(server.id, accountSelect.value))
+    accountSelect.disabled = !!server.probeActive || !eligibleAccounts.length
+    const probe = el('button', { type: 'button', class: 'ghost', text: server.probeActive ? 'Checking…' : (check.checkedAt ? 'Re-run versions' : 'Check versions') })
+    probe.disabled = !!server.probeActive || !eligibleAccounts.length
+    probe.addEventListener('click', () => checkVersions(server, accountSelect.value))
     const test = el('button', { type: 'button', class: 'ghost', text: 'Test' })
     test.addEventListener('click', () => testServer(server))
     const remove = el('button', { type: 'button', class: 'danger', text: 'Remove' })
     remove.addEventListener('click', () => removeServer(server))
-    container.append(el('div', { class: 'row item' }, [info, test, remove]))
+    container.append(el('div', { class: 'row item' }, [info, accountSelect, probe, test, remove]))
+  }
+}
+
+async function checkVersions(server, accountId) {
+  showError($('server-error'), '')
+  if (!accountId) {
+    showError($('server-error'), 'Choose a signed-in account for the real-join version check.')
+    return
+  }
+  try {
+    await api('/api/servers/' + encodeURIComponent(server.id) + '/probe-versions', {
+      method: 'POST',
+      body: JSON.stringify({ accountId })
+    })
+    await refresh()
+  } catch (err) {
+    showError($('server-error'), server.name + ': ' + err.message)
+    await refresh()
   }
 }
 

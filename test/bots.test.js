@@ -42,7 +42,7 @@ function fixture(joinCommand = '/login secret') {
   }
 }
 
-function managerFor(state) {
+function managerFor(state, probes = null) {
   const events = []
   const logs = []
   const manager = new BotManager({
@@ -51,7 +51,8 @@ function managerFor(state) {
     save() {},
     changed() {},
     log(line) { logs.push(line) },
-    emit(type, data) { events.push({ type, data }) }
+    emit(type, data) { events.push({ type, data }) },
+    probes
   })
   return { manager, events, logs }
 }
@@ -111,6 +112,50 @@ async function main() {
     assert.equal(bot.desiredState, 'stopped')
     assert.equal(manager.runtime(bot).status, 'offline')
     assert.equal(clients.length, 2)
+
+    const pinState = fixture('')
+    pinState.servers[0].versionCheck = { acceptedVersions: ['1.21.2'], checkedAt: Date.now(), candidates: ['1.21.2'], lastRun: null }
+    pinState.bots[0].settings.version = '1.21.2'
+    const { manager: pinManager } = managerFor(pinState)
+    managers.push(pinManager)
+    const pinClients = []
+    const autoEnsure = versions.ensureServerVersion
+    versions.ensureServerVersion = async () => { throw new Error('pinned join must not resolve a version') }
+    mineflayer.createBot = (options) => {
+      const client = new FakeClient(options)
+      pinClients.push(client)
+      setImmediate(() => client.emit('spawn'))
+      return client
+    }
+    pinManager.start(pinState.bots[0])
+    pinManager.tick()
+    await waitFor(() => pinManager.runtime(pinState.bots[0]).status === 'online', 'pinned bot did not spawn')
+    assert.equal(pinClients[0].options.version, '1.21.3', 'pin did not use the matching installed protocol representative')
+    pinClients[0].end()
+    await waitFor(() => pinManager.runtime(pinState.bots[0]).status === 'scheduled', 'pinned disconnect did not schedule a retry')
+    pinManager.runtime(pinState.bots[0]).retryAt = 0
+    pinManager.tick()
+    await waitFor(() => pinClients.length === 2 && pinManager.runtime(pinState.bots[0]).status === 'online', 'pinned bot did not reconnect')
+    assert.equal(pinClients[1].options.version, '1.21.3', 'reconnect did not retain the pinned protocol')
+    pinManager.stop(pinState.bots[0])
+
+    const staleState = fixture('')
+    staleState.servers[0].versionCheck = { acceptedVersions: ['1.20.3'], checkedAt: Date.now(), candidates: ['1.20.3'], lastRun: null }
+    staleState.bots[0].settings.version = '1.20.2'
+    const { manager: staleManager } = managerFor(staleState)
+    managers.push(staleManager)
+    mineflayer.createBot = () => { throw new Error('stale pin reached Mineflayer') }
+    staleManager.start(staleState.bots[0])
+    staleManager.tick()
+    await waitFor(() => staleManager.runtime(staleState.bots[0]).status === 'fatal', 'stale pin did not fail visibly')
+    assert.match(staleManager.runtime(staleState.bots[0]).lastError, /no longer accepted/)
+    versions.ensureServerVersion = autoEnsure
+
+    const conflictState = fixture()
+    const { manager: conflictManager } = managerFor(conflictState, { hasConflict: () => true })
+    managers.push(conflictManager)
+    assert.throws(() => conflictManager.start(conflictState.bots[0]), /version check is running/)
+    assert.equal(conflictState.bots[0].desiredState, 'stopped')
 
     const joinState = fixture()
     const { manager: joinManager } = managerFor(joinState)

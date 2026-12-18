@@ -12,6 +12,51 @@ const OLDEST_PROTOCOL = PC[OLDEST].version
 // Old entries in minecraft-data have no releaseType; snapshots are marked.
 const RELEASES = minecraftData.versions.pc.filter((entry) => entry.releaseType !== 'snapshot')
 
+// Every stable release Mineflayer can actually load, including patch aliases
+// omitted from Mineflayer's testedVersions and minecraft-protocol's list.
+function probeTargets() {
+  const cutoff = PC['1.20'].dataVersion
+  const releases = RELEASES
+    .filter((entry) => entry.releaseType === 'release' && entry.dataVersion >= cutoff)
+    .sort((a, b) => a.dataVersion - b.dataVersion)
+  const targets = []
+  for (const entry of releases) {
+    // Some patch aliases fall back to an older major-version dataset. Join with
+    // an installed representative that really speaks the advertised protocol.
+    const representatives = [entry, ...releases.filter((item) => item.version === entry.version).reverse()]
+    for (const representative of representatives) {
+      const data = minecraftData(representative.minecraftVersion)
+      if (!data || !data.version || !data.protocol || data.version.version !== entry.version) continue
+      const version = data.version
+      if (version['<'](OLDEST)) continue
+      if (version['>'](LATEST) && version.version !== LATEST_PROTOCOL) continue
+      targets.push({ version: entry.minecraftVersion, joinVersion: representative.minecraftVersion, protocol: entry.version })
+      break
+    }
+  }
+  return targets
+}
+
+function probeCandidates() {
+  return probeTargets().map((target) => target.version)
+}
+
+function probeJoinVersion(version) {
+  const target = probeTargets().find((item) => item.version === version)
+  return target ? target.joinVersion : null
+}
+
+function acceptedVersions(server) {
+  const accepted = server && server.versionCheck && server.versionCheck.acceptedVersions
+  if (!Array.isArray(accepted)) return []
+  const candidates = new Set(probeCandidates())
+  return accepted.filter((version) => candidates.has(version))
+}
+
+function isAcceptedVersion(server, version) {
+  return typeof version === 'string' && acceptedVersions(server).includes(version)
+}
+
 // protocol -> concrete Minecraft version. Newer than the newest supported
 // clamps to mineflayer's latest; older than the oldest supported fails; a
 // protocol with no supported release fails instead of guessing.
@@ -83,6 +128,11 @@ module.exports = {
   latestProtocol: LATEST_PROTOCOL,
   oldestProtocol: OLDEST_PROTOCOL,
   resolveProtocol,
+  probeTargets,
+  probeCandidates,
+  probeJoinVersion,
+  acceptedVersions,
+  isAcceptedVersion,
   ping,
   refreshServer,
   ensureServerVersion

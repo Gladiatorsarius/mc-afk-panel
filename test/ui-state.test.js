@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('node:assert')
-const { authAttemptMatches, authCodeExpired, saveReplyMatches } = require('../web/public/ui-state')
+const { authAttemptMatches, authCodeExpired, saveReplyMatches, versionChoices, versionPinAvailable } = require('../web/public/ui-state')
 
 function main() {
   const active = { accountId: 'account-a', attemptId: 'attempt-1' }
@@ -21,7 +21,15 @@ function main() {
   assert.equal(saveReplyMatches(save, 'bot-b', 4), false, 'a save reply crossed bots')
   assert.equal(saveReplyMatches(save, 'bot-a', 5), false, 'a late save reply cleared newer edits')
 
-  console.log('ui state tests passed; attempts, expiry and save revisions are scoped')
+  const server = { versionCheck: { acceptedVersions: ['1.20', '1.20.4'] } }
+  assert.deepEqual(versionChoices(server), ['1.20', '1.20.4'])
+  assert.deepEqual(versionChoices(null), [])
+  assert.equal(versionPinAvailable(null, server), true)
+  assert.equal(versionPinAvailable('1.20', server), true)
+  assert.equal(versionPinAvailable('1.20.1', server), false)
+  assert.equal(versionPinAvailable('1.20', { versionCheck: { acceptedVersions: ['1.20.4'] } }), false)
+
+  console.log('ui state tests passed; attempts, expiry, save revisions and version choices are scoped')
 }
 
 main()

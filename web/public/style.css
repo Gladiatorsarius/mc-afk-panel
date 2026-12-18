@@ -178,6 +178,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
   margin: 0;
 }
 .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.item > select { width: 180px; flex: 0 0 180px; }
 .small { font-size: 13px; }
 .muted { color: var(--muted); }
 .error { color: var(--bad); margin: 8px 0 0; }

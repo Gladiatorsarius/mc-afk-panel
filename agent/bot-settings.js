@@ -1,6 +1,6 @@
 'use strict'
 
-const STATE_VERSION = 2
+const STATE_VERSION = 3
 
 function defaultBotSettings() {
   return {
@@ -8,8 +8,13 @@ function defaultBotSettings() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
-    detailedLogs: false
+    detailedLogs: false,
+    version: null
   }
+}
+
+function defaultVersionCheck() {
+  return { acceptedVersions: [], checkedAt: null, candidates: [], lastRun: null }
 }
 
 function isNewerState(state) {
@@ -31,7 +36,18 @@ function migrateBotSettings(state) {
       antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
-      detailedLogs: current.detailedLogs !== undefined ? current.detailedLogs : legacy.detailedLogs === true
+      detailedLogs: current.detailedLogs !== undefined ? current.detailedLogs : legacy.detailedLogs === true,
+      version: current.version !== undefined ? current.version : defaults.version
+    }
+  }
+  for (const server of state.servers || []) {
+    const current = server.versionCheck && typeof server.versionCheck === 'object' ? server.versionCheck : {}
+    server.versionCheck = {
+      ...current,
+      acceptedVersions: Array.isArray(current.acceptedVersions) ? [...current.acceptedVersions] : [],
+      checkedAt: current.checkedAt === undefined ? null : current.checkedAt,
+      candidates: Array.isArray(current.candidates) ? [...current.candidates] : [],
+      lastRun: current.lastRun === undefined ? null : current.lastRun
     }
   }
   const settings = { ...legacy }
@@ -41,4 +57,4 @@ function migrateBotSettings(state) {
   state.version = STATE_VERSION
 }
 
-module.exports = { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings }
+module.exports = { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings }
