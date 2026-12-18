@@ -129,15 +129,15 @@ async function main() {
         return client
       }
       manager.start(state.servers[0], state.accounts[0])
-      await waitFor(() => state.servers[0].versionCheck.lastRun.status === 'partial', 'partial probe did not finish')
+      await waitFor(() => state.servers[0].versionCheck.lastRun.status === 'complete', 'probe with inconclusive results did not finish')
       const check = state.servers[0].versionCheck
-      assert.equal(attempts, 2, 'inconclusive network failure did not stop the sweep')
-      assert.equal(check.acceptedVersions[0], '1.20')
-      assert.equal(check.checkedAt, 123, 'partial run replaced the completed timestamp')
-      assert.deepEqual(check.candidates, ['1.20'], 'partial run replaced the completed candidate snapshot')
+      assert.equal(attempts, versions.probeCandidates().length, 'inconclusive network failure stopped the sweep')
+      assert.deepEqual(check.acceptedVersions, ['1.20'])
+      assert.ok(check.checkedAt > 123, 'complete run did not replace the checked timestamp')
+      assert.deepEqual(check.candidates, versions.probeCandidates())
       assert.equal(check.lastRun.results[0].outcome, 'accepted')
       assert.equal(check.lastRun.results[1].outcome, 'inconclusive')
-      assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 2)
+      assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, 0)
     }
 
     for (const { label, reason, expectedError } of [
@@ -166,14 +166,14 @@ async function main() {
       manager.start(state.servers[0], state.accounts[0])
       await waitFor(() => state.servers[0].versionCheck.lastRun.status !== 'running', 'mixed-failure probe did not finish')
       const check = state.servers[0].versionCheck
-      assert.equal(check.lastRun.status, 'failed', `mixed or unknown failure was treated as a complete protocol sweep: ${label}`)
-      assert.equal(attempts, 1, 'mixed or unknown failure continued probing every version')
-      assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'mixed or unknown failure erased accepted versions')
-      assert.equal(check.checkedAt, 456, 'mixed or unknown failure replaced the completed timestamp')
+      assert.equal(check.lastRun.status, 'failed', `all-inconclusive failure was treated as a complete protocol sweep: ${label}`)
+      assert.equal(attempts, versions.probeCandidates().length, 'all-inconclusive failure did not check every version')
+      assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'all-inconclusive failure erased accepted versions')
+      assert.equal(check.checkedAt, 456, 'all-inconclusive failure replaced the completed timestamp')
       assert.deepEqual(check.candidates, ['1.20', '1.20.4'])
       assert.equal(check.lastRun.results[0].outcome, 'inconclusive')
       if (expectedError) assert.equal(check.lastRun.results[0].error, expectedError)
-      assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 1)
+      assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, 0)
     }
 
     {

@@ -196,19 +196,19 @@ class VersionProbeManager {
   }
 
   async run(active) {
-    const { run } = active
+    const { run, account } = active
     for (const version of run.candidates) {
       if (this.shuttingDown || this.active.get(active.server.id) !== active) return
       run.currentVersion = version
       this.changed()
       const joinVersion = run.joinVersions[version]
-      const result = await auth.runExclusive(active.account.id, () => this.attempt(active, joinVersion))
+      const result = await auth.runExclusive(account.id, () => this.attempt(active, joinVersion))
       if (this.active.get(active.server.id) !== active) return
       run.results.push({ version, joinVersion, ...result })
       run.currentVersion = null
       this.log(`server ${active.server.id} version ${version}${joinVersion !== version ? ` via ${joinVersion}` : ''}: ${result.outcome}${result.error ? ` (${result.error})` : ''}`)
       this.changed()
-      if (result.outcome === 'inconclusive') {
+      if (result.outcome === 'inconclusive' && account.needsLogin) {
         this.finish(active, result.error)
         return
       }
@@ -316,7 +316,8 @@ class VersionProbeManager {
     this.active.delete(server.id)
     this.skipUnattempted(run)
     const complete = !error && run.results.length === run.candidates.length &&
-      run.results.every((result) => result.outcome === 'accepted' || result.outcome === 'rejected')
+      run.results.every((result) => result.outcome === 'accepted' || result.outcome === 'rejected' || result.outcome === 'inconclusive') &&
+      run.results.some((result) => result.outcome === 'accepted' || result.outcome === 'rejected')
     const previous = {
       acceptedVersions: server.versionCheck.acceptedVersions,
       checkedAt: server.versionCheck.checkedAt,
@@ -330,7 +331,7 @@ class VersionProbeManager {
       run.error = null
     } else {
       run.status = this.shuttingDown ? 'interrupted' : run.results.some((result) => result.outcome === 'accepted' || result.outcome === 'rejected') ? 'partial' : 'failed'
-      run.error = error || 'version check was inconclusive'
+      run.error = error || (run.results.find((result) => result.outcome === 'inconclusive' && result.error) || {}).error || 'version check was inconclusive'
     }
     run.currentVersion = null
     run.finishedAt = Date.now()

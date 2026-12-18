@@ -442,6 +442,15 @@ function renderServers(list) {
         info.append(el('div', { class: 'muted small', text: Object.entries(counts).map(([name, count]) => `${name}: ${count}`).join(' · ') }))
       }
       if (run.error) info.append(el('div', { class: 'error small', text: run.error }))
+      const inconclusive = run.results.filter((result) => result.outcome === 'inconclusive')
+      if (inconclusive.length) {
+        const details = el('details', { class: 'muted small' })
+        details.append(el('summary', { text: `Inconclusive versions (${inconclusive.length})` }))
+        for (const result of inconclusive) {
+          details.append(el('div', { text: `${result.version}: ${result.error || 'no message'}` }))
+        }
+        info.append(details)
+      }
     }
     if (server.lastError) info.append(el('div', { class: 'error small', text: server.lastError }))
 
