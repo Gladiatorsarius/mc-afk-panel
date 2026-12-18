@@ -8,6 +8,7 @@ const { MATCH_CAP } = require('./script-triggers')
 const auth = require('./auth')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
+const { watchPlayerInventory } = require('./inventory')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -51,6 +52,9 @@ function chatKind(position, sender, component) {
   return position === 'chat' && sender ? 'player' : 'unknown'
 }
 
+// Latest inventory snapshot per live client, filled by watchPlayerInventory.
+const inventorySnapshots = new WeakMap()
+
 class NeedsLoginError extends Error {
   constructor() {
     super('Microsoft sign-in required')
@@ -92,13 +96,14 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, beforeConnect }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, inventoryReset = () => {}, redact = String, beforeConnect }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
     this.changed = changed
     this.log = log
     this.logChanged = logChanged
+    this.inventoryReset = inventoryReset
     this.redact = redact
     this.beforeConnect = beforeConnect
     this.runtimes = new Map()
@@ -151,6 +156,12 @@ class BotManager {
       lastError: rt.lastError,
       onlineSeconds: rt.status === 'online' && rt.onlineAt ? Math.round((Date.now() - rt.onlineAt) / 1000) : 0
     }
+  }
+
+  inventory(bot) {
+    const rt = this.runtime(bot)
+    if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status }
+    return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status }
   }
 
   addLog(bot, type, text, source = null) {
@@ -267,6 +278,7 @@ class BotManager {
     rt.windowBinding = null
     if (this.scripts) this.scripts.onBotStopped(bot, rt)
     if (client) {
+      this.inventoryReset({ botId: bot.id })
       try { client.quit('stopped from panel') } catch { try { client.end() } catch {} }
     }
     this.logBot(bot, alreadySaved ? 'stopped by schedule' : 'stopped by user')
@@ -442,6 +454,9 @@ class BotManager {
       client.on('windowClose', invalidateWindow)
       client.on('respawn', invalidateWindow)
       client.on('login', invalidateWindow)
+      inventorySnapshots.set(client, watchPlayerInventory(client, () => {
+        if (rt.bot === client) this.inventoryReset({ botId: bot.id })
+      }))
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
@@ -535,6 +550,7 @@ class BotManager {
         if (rt.bot === client) {
           rt.bot = null
           connectionEnded()
+          this.inventoryReset({ botId: bot.id })
         }
         if (settled) {
           if (rt.status === 'online' && !this.shuttingDown && bot.desiredState === 'running' && !rt.needsLogin) {

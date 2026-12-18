@@ -274,6 +274,7 @@ const botManager = new BotManager({
   changed: stateChanged,
   log,
   logChanged: botLogsChanged,
+  inventoryReset: (data) => sseBroadcast('inventory-reset', data),
   redact,
   beforeConnect
 })
@@ -944,6 +945,10 @@ async function route(req, res) {
       log(`bot ${bot.id} removed`)
       stateChanged()
       return sendJson(res, 200, { ok: true })
+    }
+
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/inventory`) {
+      return sendJson(res, 200, botManager.inventory(bot))
     }
 
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
