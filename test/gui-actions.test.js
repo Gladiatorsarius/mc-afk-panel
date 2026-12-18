@@ -24,6 +24,7 @@ class FakeClient extends EventEmitter {
 
   async transfer(options) {
     this.transfers.push(options)
+    if (this.onTransfer) this.onTransfer(this.transfers.length)
     if (this.failTransferAt === this.transfers.length) throw new Error('boom')
     if (this.closeAfterTransfer === this.transfers.length) this.currentWindow = null
   }
@@ -61,7 +62,7 @@ async function waitFor(check, message) {
   }
 }
 
-async function perform(client, nodes, dryRun = false) {
+async function perform(client, nodes, dryRun = false, cancelAfterTransfer = 0) {
   const state = { settings: {}, automations: [], customNodes: [], bots: [{ id: 'bot', name: 'Bot', variables: {}, automationAttachments: [] }] }
   let id = 0
   const manager = new AutomationManager({
@@ -78,6 +79,9 @@ async function perform(client, nodes, dryRun = false) {
     const automation = manager.createAutomation(definition)
     manager.attachAutomation(state.bots[0], automation, true)
     const started = manager.manualRun(state.bots[0], automation)
+    if (cancelAfterTransfer) client.onTransfer = (count) => {
+      if (count === cancelAfterTransfer) manager.cancelRun(state.bots[0], started.id)
+    }
     await waitFor(() => manager.listRuns(state.bots[0]).some((run) => run.id === started.id && run.status !== 'running'), `run ${started.id} did not finish`)
     return manager.listRuns(state.bots[0]).find((run) => run.id === started.id)
   } finally {
@@ -147,6 +151,15 @@ async function main() {
     const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'all', amountMode: 'all' })])
     assert.equal(run.status, 'failed')
     assert.match(run.error, /no open container or GUI/)
+  }
+
+  {
+    const client = new FakeClient(makeWindow())
+    const run = await perform(client, [action('transfer', 'transfer_step', { direction: 'deposit', itemFilter: 'single', item: 'stone', amountMode: 'all' })], false, 1)
+    assert.equal(run.status, 'cancelled', run.error)
+    assert.equal(client.transfers.length, 1, 'cancellation between slots starts no further transfer')
+    assert.deepEqual(client.transfers.map((transfer) => [transfer.sourceStart, transfer.count]), [[3, 5]], 'only the completed move is recorded')
+    assert.ok(run.steps.some((step) => step.message === 'deposit cancelled after moving 5/15 items (stone ×5)'), 'confirmed progress is reported')
   }
 
   {
@@ -245,7 +258,7 @@ async function main() {
     assert.deepEqual(client.clicks, [], 'dry run performs no clicks')
   }
 
-  console.log('friendly transfers, partial-progress errors, named GUI labels, inventory exclusion, ambiguity, and dry-run tests passed')
+  console.log('friendly transfers, cancellation boundaries, partial-progress errors, named GUI labels, inventory exclusion, ambiguity, and dry-run tests passed')
 }
 
 main().catch((error) => { console.error(error); process.exit(1) })

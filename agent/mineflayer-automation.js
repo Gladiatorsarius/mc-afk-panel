@@ -294,7 +294,7 @@ async function clickWindowSlot(client, slot, button) {
   }
 }
 
-async function transferStep(client, config, itemName) {
+async function transferStep(client, config, itemName, run, log) {
   const window = openMenuWindow(client)
   const deposit = config.direction === 'deposit'
   const [sourceStart, sourceEnd, destStart, destEnd] = deposit
@@ -324,6 +324,11 @@ async function transferStep(client, config, itemName) {
   }
   for (const entry of matching) {
     if (!remaining) break
+    if (run.cancelled) {
+      const details = [...moved].map(([name, count]) => `${name} ×${count}`).join(', ') || 'nothing'
+      log(`${config.direction} cancelled after moving ${movedTotal}/${total} items (${details})`)
+      throw new RunCancelled()
+    }
     const count = Math.min(remaining, entry.count)
     try {
       await client.transfer({
@@ -337,6 +342,7 @@ async function transferStep(client, config, itemName) {
         destEnd
       })
     } catch (err) {
+      if (run.cancelled) throw new RunCancelled()
       throw progressError(`slot ${entry.slot} (${entry.item.name}): ${err.message || err}`)
     }
     remaining -= count
@@ -612,7 +618,7 @@ async function coreAction(manager, run, node, session) {
       const summary = config.itemFilter === 'single'
         ? `${config.direction} ${config.amountMode === 'quantity' ? config.count : 'all'} ${config.item}`
         : `${config.direction} ${config.amountMode === 'quantity' ? `${config.count} items` : 'all items'}`
-      return physical(summary, () => transferStep(client, config, resolved(config.item)))
+      return physical(summary, () => transferStep(client, config, resolved(config.item), run, (message) => manager.engine.log(run, message, { nodeId: node.id, action })))
     }
     case 'close_window':
       return physical('close current container or GUI', async () => {
