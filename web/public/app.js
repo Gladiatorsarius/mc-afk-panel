@@ -1,6 +1,7 @@
 'use strict'
 
 const $ = (id) => document.getElementById(id)
+const viewer = createLiveViewUi({ onUnauthorized: showLogin })
 
 let accounts = []
 let servers = []
@@ -138,6 +139,7 @@ function showPanel(name) {
   if (name === 'schedules') schedulesView.refresh(bots)
   syncConsole()
   syncServerMenu()
+  syncLiveView()
   if (name === 'scripts') loadScriptsPanel()
   if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
   syncInventoryView()
@@ -160,8 +162,13 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'scripts', 'console', 'inventory', 'menu', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'scripts', 'console', 'inventory', 'menu', 'live-view', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
   syncServerMenu()
+  syncLiveView()
+}
+
+function syncLiveView() {
+  viewer.select(!$('app-view').hidden && activePanel === 'bots' && botDetailOpen && activeBotTab === 'live-view' ? selectedBotId : null)
 }
 
 function selectBotTab(name) {
@@ -423,6 +430,7 @@ function showLogin(message) {
   $('login-view').hidden = false
   $('app-view').hidden = true
   clearTimeout(refreshTimer)
+  viewer.select(null)
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
   syncConsole()
@@ -1091,6 +1099,7 @@ function renderBotDetail() {
   $('bot-detail-view').hidden = !botDetailOpen
   syncConsole()
   syncInventoryView()
+  syncLiveView()
   const bot = selectedBot()
   if (!botDetailOpen || !bot) {
     if (!bot) commandView = null

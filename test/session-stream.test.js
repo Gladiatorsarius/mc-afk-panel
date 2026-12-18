@@ -12,6 +12,7 @@ const { spawn, spawnSync } = require('node:child_process')
 const ROOT = path.join(__dirname, '..')
 const NODE = process.execPath
 const PASSWORD = 'test-password-123'
+const LIVE_PATH = '/api/bots/test-bot/live-view'
 const FAIL_WRITE_PRELOAD = path.join(__dirname, 'fail-session-write-preload.js')
 
 function delay(ms) {
@@ -37,9 +38,10 @@ function freePort() {
   })
 }
 
-function request({ port, path: requestPath, method = 'GET', cookie, body, origin, overrideHeaders }) {
+function request({ port, path: requestPath, method = 'GET', cookie, body, origin, overrideHeaders, fetchSite }) {
   const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
   const headers = {}
+  if (fetchSite) headers['Sec-Fetch-Site'] = fetchSite
   if (cookie) headers.cookie = cookie
   if (origin || method !== 'GET') headers.origin = origin || `http://127.0.0.1:${port}`
   if (payload) {
@@ -88,8 +90,18 @@ function startFakeAgent(socketPath) {
       buffer += chunk.toString('utf8')
       const end = buffer.indexOf('\r\n\r\n')
       if (end < 0) return
-      const requestPath = buffer.slice(0, end).split('\r\n')[0].split(' ')[1]
+      const headers = buffer.slice(0, end)
+      const requestPath = headers.split('\r\n')[0].split(' ')[1]
       buffer = ''
+      if (requestPath === LIVE_PATH.slice(4)) {
+        if (!/^x-panel-live-view: 1\r?$/im.test(headers)) {
+          socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n')
+          return
+        }
+        socket.write('HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n')
+        socket.write('{"type":"reset"}\n')
+        return
+      }
       if (requestPath === '/events') {
         socket.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n')
         socket.write('event: ready\ndata: {}\n\n')
@@ -113,7 +125,7 @@ function startFakeAgent(socketPath) {
   })
 }
 
-function openStream(port, cookie) {
+function openStream(port, cookie, requestPath = '/api/events') {
   return new Promise((resolve, reject) => {
     let settled = false
     const stream = { closed: false, res: null }
@@ -121,7 +133,7 @@ function openStream(port, cookie) {
     const req = http.request({
       host: '127.0.0.1',
       port,
-      path: '/api/events',
+      path: requestPath,
       headers: { cookie, accept: 'text/event-stream' }
     }, (res) => {
       stream.res = res
@@ -129,7 +141,7 @@ function openStream(port, cookie) {
       let body = ''
       res.on('data', (chunk) => {
         body += chunk
-        if (!settled && body.includes('event: ready')) {
+        if (!settled && body.includes(requestPath === LIVE_PATH ? '{"type":"reset"}' : 'event: ready')) {
           settled = true
           resolve(stream)
         }
@@ -183,10 +195,13 @@ async function runCase(label, env) {
   const agent = await startFakeAgent(socketPath)
   const web = spawnWeb(dataDir, socketPath, port, env)
   let stream = null
+  let live = null
   try {
     await waitFor(async () => {
       try { return (await request({ port, path: '/api/session' })).status === 200 } catch { return false }
     }, `${label}: web did not start`)
+    assert.equal((await request({ port, path: LIVE_PATH })).status, 401)
+    assert.equal((await request({ port, path: '/viewer-assets/renderer.js' })).status, 401)
     const login = await request({ port, path: '/api/login', method: 'POST', body: { password: PASSWORD } })
     assert.equal(login.status, 200, login.text)
     const cookie = String(login.headers['set-cookie'][0]).split(';')[0]
@@ -221,8 +236,12 @@ async function runCase(label, env) {
     const after = fs.statSync(sessionsPath)
     assert.equal(after.ino, initialStat.ino, 'automatic Console requests replaced the sessions file')
     assert.equal(after.mtimeMs, initialStat.mtimeMs, 'automatic Console requests rewrote the sessions file')
-    await waitFor(() => stream.closed, `${label}: open stream did not close at the session deadline`, 4000)
-    for (const path of [...reads, '/api/events']) {
+    assert.equal((await request({ port, path: LIVE_PATH, cookie, fetchSite: 'cross-site' })).status, 403)
+    assert.equal((await request({ port, path: LIVE_PATH, cookie, method: 'HEAD' })).status, 405)
+    live = await openStream(port, cookie, LIVE_PATH)
+    assert.equal(live.res.headers['content-type'], 'application/x-ndjson')
+    await waitFor(() => stream.closed && live.closed, `${label}: open stream did not close at the session deadline`, 4000)
+    for (const path of [...reads, '/api/events', LIVE_PATH]) {
       assert.equal((await request({ port, path, cookie })).status, 401, 'expired session can still access Console data')
     }
     assert.deepEqual((await request({ port, path: '/api/session?passive=1', cookie })).data, { authenticated: false })
@@ -232,7 +251,8 @@ async function runCase(label, env) {
     err.message += `\nweb output:\n${web.output()}`
     throw err
   } finally {
-    if (stream && stream.res) stream.res.destroy()
+    if (stream?.res) stream.res.destroy()
+    if (live?.res) live.res.destroy()
     await stop(web)
     await agent.close()
     fs.rmSync(dataDir, { recursive: true, force: true })
@@ -248,6 +268,7 @@ async function runRevocationPersistenceFailure(label, route) {
   const agent = await startFakeAgent(socketPath)
   const web = spawnWeb(dataDir, socketPath, port, { PANEL_TEST_FAIL_SESSION_WRITE: marker }, FAIL_WRITE_PRELOAD)
   let stream = null
+  let live = null
   try {
     await waitFor(async () => {
       try { return (await request({ port, path: '/api/session' })).status === 200 } catch { return false }
@@ -257,6 +278,8 @@ async function runRevocationPersistenceFailure(label, route) {
     const cookie = String(login.headers['set-cookie'][0]).split(';')[0]
     const sessionId = cookie.split('=')[1].split('.')[0]
 
+    live = await openStream(port, cookie, LIVE_PATH)
+    assert.equal(live.res.headers['content-type'], 'application/x-ndjson')
     stream = await openStream(port, cookie)
     assert.equal(stream.closed, false, `${label}: stream must be open before logout`)
 
@@ -265,14 +288,15 @@ async function runRevocationPersistenceFailure(label, route) {
     assert.equal(res.status, 500, `${label}: failed persistence must not report success: ${res.text}`)
     assert.match(res.data.error, /session revocation could not be persisted/, `${label}: failure must be explicit`)
 
-    await waitFor(() => stream.closed, `${label}: affected stream did not close on persistence failure`, 2000)
+    await waitFor(() => stream.closed && live.closed, `${label}: affected stream did not close on persistence failure`, 2000)
     const sessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
     assert.ok(sessions[sessionId], `${label}: failed persistence must leave the session on disk`)
   } catch (err) {
     err.message += `\nweb output:\n${web.output()}`
     throw err
   } finally {
-    if (stream && stream.res) stream.res.destroy()
+    if (stream?.res) stream.res.destroy()
+    if (live?.res) live.res.destroy()
     await stop(web)
     await agent.close()
     fs.rmSync(dataDir, { recursive: true, force: true })

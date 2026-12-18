@@ -12,6 +12,8 @@ const { ScriptManager } = require('./scripts')
 const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
+const { createLiveView } = require('./live-view')
+const liveView = createLiveView()
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -891,6 +893,18 @@ async function route(req, res) {
       if (!state.bots.includes(bot)) return sendJson(res, 404, { error: 'bot not found' })
       const { status, error } = await closeServerMenu(botManager.runtime(bot))
       return sendJson(res, status, error ? { error } : { ok: true })
+    }
+
+    if (parts.length === 3 && parts[2] === 'live-view' && method === 'GET') {
+      if (!requestSessionId(req) || req.headers['x-panel-live-view'] !== '1') {
+        return sendJson(res, 403, { error: 'verified panel viewer required' })
+      }
+      if (!liveView.open(res, () => {
+        if (!state.bots.includes(bot)) return null
+        const runtime = botManager.runtime(bot)
+        return runtime.status === 'online' ? runtime.bot : null
+      })) return sendJson(res, 409, { error: 'Another tab is using Live View' })
+      return
     }
 
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
