@@ -194,6 +194,14 @@ function requestSessionId(req) {
 // ---- server-sent events ----------------------------------------------------
 
 const sseClients = new Set()
+let changedBotLogs = new Set()
+
+function botLogsChanged(botId) {
+  if (!changedBotLogs || !sseClients.size) return
+  changedBotLogs.add(botId)
+  // Fall back to refreshing the selected bot if there is bulk churn.
+  if (changedBotLogs.size > 200) changedBotLogs = null
+}
 
 function sseBroadcast(type, data, sessionId) {
   const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
@@ -206,9 +214,12 @@ function sseBroadcast(type, data, sessionId) {
 
 // Queue frames and flush once per second: SSE stays <= 1 Hz for state churn.
 setInterval(() => {
+  const logs = changedBotLogs === null ? { botIds: null } : changedBotLogs.size ? { botIds: [...changedBotLogs] } : null
+  changedBotLogs = new Set()
+  const logNotice = logs ? `event: bot-logs-changed\ndata: ${JSON.stringify(logs)}\n\n` : ''
   for (const client of sseClients) {
-    if (!client.queue.length) continue
-    const payload = client.queue.join('')
+    if (!client.queue.length && !logNotice) continue
+    const payload = client.queue.join('') + logNotice
     client.queue.length = 0
     try {
       client.res.write(payload)
@@ -251,7 +262,8 @@ const botManager = new BotManager({
   save,
   changed: stateChanged,
   log,
-  emit: sseBroadcast,
+  logChanged: botLogsChanged,
+  redact,
   probes: versionProbes
 })
 
@@ -711,6 +723,7 @@ async function route(req, res) {
         return sendJson(res, status, { error })
       }
       botManager.applySettings(bot)
+      if (bot.settings.detailedLogs !== previous.settings.detailedLogs) botLogsChanged(bot.id)
       log(`bot ${bot.id} settings updated`)
       stateChanged()
       return sendJson(res, 200, { settings: bot.settings, joinCommand: bot.joinCommand })
@@ -738,7 +751,9 @@ async function route(req, res) {
     }
 
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
-      return sendJson(res, 200, { lines: [...botManager.runtime(bot).lines] })
+      const view = url.searchParams.get('view') || 'debug'
+      if (view !== 'chat' && view !== 'debug') return sendJson(res, 400, { error: 'invalid console view' })
+      return sendJson(res, 200, { lines: botManager.botLogs(bot, view), detailedLogs: bot.settings.detailedLogs === true })
     }
 
     if (parts.length === 3 && parts[2] === 'start' && method === 'POST') {

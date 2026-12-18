@@ -12,12 +12,17 @@ let botDetailOpen = false
 let settingsDirty = false
 let settingsEditRevision = 0
 let refreshTimer = null
+let refreshRevision = 0
+let appliedRefresh = 0
 let sse = null
 let authRequestRevision = 0
 let activeAuth = null
 let displayedAuth = null
 let authExpiryTimer = null
-const logLines = new Map()
+let consoleView = 'chat'
+let consoleContext = null
+const CONSOLE_READ_TIMEOUT_MS = 4000
+const CONSOLE_RETRY_LIMIT = 2
 const probeAccountSelections = new Map()
 
 // ---- helpers ---------------------------------------------------------------
@@ -90,7 +95,7 @@ function showPanel(name) {
     else button.removeAttribute('aria-current')
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
-  if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
+  syncConsole()
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -116,7 +121,7 @@ function renderBotTabs() {
 function selectBotTab(name) {
   activeBotTab = name
   renderBotTabs()
-  if (name === 'console' && selectedBotId) loadLogs(selectedBotId)
+  syncConsole()
 }
 
 for (const button of document.querySelectorAll('[data-bot-tab]')) {
@@ -129,6 +134,7 @@ function selectBot(id) {
     settingsDirty = false
     settingsEditRevision += 1
     activeBotTab = 'overview'
+    consoleView = 'chat'
     showError($('settings-error'), '')
     $('settings-saved').textContent = ''
   }
@@ -169,8 +175,11 @@ async function checkSession() {
 function showLogin() {
   $('login-view').hidden = false
   $('app-view').hidden = true
+  appliedRefresh = ++refreshRevision
+  clearTimeout(refreshTimer)
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
+  syncConsole()
   resetAuth()
   if (sse) { sse.close(); sse = null }
 }
@@ -254,28 +263,24 @@ function showAuthCode(account, data) {
 }
 
 function startEvents() {
-  if (sse) return
+  if (sse || $('app-view').hidden) return
   sse = new EventSource('/api/events')
+  sse.addEventListener('open', () => requestConsole(consoleContext))
   sse.addEventListener('state', () => {
     clearTimeout(refreshTimer)
-    refreshTimer = setTimeout(refresh, 500)
+    refreshTimer = setTimeout(refreshInBackground, 500)
   })
   sse.addEventListener('auth-code', (event) => {
     let data = {}
     try { data = JSON.parse(event.data) } catch {}
     showAuthCode(accounts.find((a) => a.id === data.accountId), data)
   })
-  sse.addEventListener('log', (event) => {
-    if (!botDetailOpen || activePanel !== 'bots' || activeBotTab !== 'console') return
-    let data = {}
-    try { data = JSON.parse(event.data) } catch {}
-    if (data.botId !== selectedBotId) return
-    const lines = logLines.get(data.botId) || []
-    lines.push(data.line)
-    if (lines.length > 100) lines.shift()
-    logLines.set(data.botId, lines)
-    $('bot-console-output').textContent = lines.join('\n')
-    $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
+  sse.addEventListener('bot-logs-changed', (event) => {
+    if (!consoleContext) return
+    let data
+    try { data = JSON.parse(event.data) } catch { return }
+    const botIds = data?.botIds
+    if (botIds === null || (Array.isArray(botIds) && botIds.includes(consoleContext.botId))) requestConsole(consoleContext)
   })
   sse.addEventListener('error', () => {
     if (sse && sse.readyState === EventSource.CLOSED) {
@@ -538,9 +543,21 @@ $('server-form').addEventListener('submit', async (event) => {
 
 // ---- accounts and shared refresh ------------------------------------------
 
-async function refresh() {
+function consoleWorkspaceActive() {
+  return activePanel === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId != null
+}
+
+function refreshInBackground() {
+  if (!$('app-view').hidden) return refresh({ passive: consoleWorkspaceActive() })
+}
+
+async function refresh({ passive = false } = {}) {
+  const revision = ++refreshRevision
+  const query = passive ? '?passive=1' : ''
   try {
-    const [health, state] = await Promise.all([api('/api/health'), api('/api/state')])
+    const [health, state] = await Promise.all([api('/api/health' + query), api('/api/state' + query)])
+    if (revision < appliedRefresh || $('app-view').hidden) return
+    appliedRefresh = revision
     accounts = state.accounts
     servers = state.servers
     bots = state.bots
@@ -556,6 +573,8 @@ async function refresh() {
     renderBots(bots)
     renderBotDetail()
   } catch (err) {
+    if (revision < appliedRefresh || $('app-view').hidden) return
+    appliedRefresh = revision
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
   }
@@ -766,6 +785,7 @@ function renderBots(list) {
 function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
+  syncConsole()
   const bot = selectedBot()
   if (!botDetailOpen || !bot) return
 
@@ -784,7 +804,6 @@ function renderBotDetail() {
   $('detail-last-error').textContent = bot.lastError || ''
   $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
   $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
-  $('bot-console-output').textContent = (logLines.get(bot.id) || []).join('\n')
   if (!settingsDirty) renderSettings(bot)
   renderBotTabs()
 }
@@ -804,18 +823,93 @@ $('detail-sign-in').addEventListener('click', () => {
   if (bot) loginAccount(bot.accountId)
 })
 
-async function loadLogs(id) {
-  try {
-    const data = await api('/api/bots/' + encodeURIComponent(id) + '/logs')
-    logLines.set(id, data.lines || [])
-    if (selectedBotId === id) {
-      $('bot-console-output').textContent = (data.lines || []).join('\n')
-      $('bot-console-output').scrollTop = $('bot-console-output').scrollHeight
-    }
-  } catch (err) {
-    showError($('bot-error'), err.message)
+function syncConsole() {
+  const output = $('bot-console-output')
+  const botId = consoleWorkspaceActive() && !$('app-view').hidden && !document.hidden ? selectedBotId : null
+  if (consoleContext && (consoleContext.botId !== botId || consoleContext.view !== consoleView)) {
+    consoleContext.controller.abort()
+    consoleContext = null
+    output.textContent = ''
+  }
+  if (!botId || consoleContext) return
+  for (const button of document.querySelectorAll('[data-console-view]')) {
+    const active = button.dataset.consoleView === consoleView
+    button.classList.toggle('active', active)
+    button.setAttribute('aria-pressed', String(active))
+  }
+  output.setAttribute('aria-label', consoleView === 'chat' ? 'Chat history' : 'Debug history')
+  $('console-explainer').textContent = consoleView === 'chat'
+    ? 'Messages received from the server.'
+    : "Bot activity and full outgoing commands. Don't put secrets in commands."
+  output.textContent = 'Loading…'
+  consoleContext = { botId, view: consoleView, controller: new AbortController(), running: false, dirty: false }
+  requestConsole(consoleContext)
+}
+
+function renderConsoleHistory({ lines, detailedLogs }, view) {
+  if (!Array.isArray(lines)) throw new Error('Console history unavailable')
+  const output = $('bot-console-output')
+  const scrollTop = output.scrollTop
+  const atEnd = output.scrollHeight - scrollTop - output.clientHeight < 8
+  $('console-explainer').textContent = (view === 'chat'
+    ? 'Messages received from the server.'
+    : "Bot activity and full outgoing commands. Don't put secrets in commands.") +
+    (detailedLogs ? '' : ' Detailed logging is off in Bot settings.')
+  const text = lines.map(({ time, text }) => view === 'chat' ? text : `${time.slice(11, 19)}Z  ${text}`).join('\n')
+  const display = text || 'No entries yet.'
+  if (output.textContent !== display) {
+    output.textContent = display
+    output.scrollTop = atEnd ? output.scrollHeight : scrollTop
   }
 }
+
+async function requestConsole(context) {
+  if (!context || context !== consoleContext) return
+  context.dirty = true
+  if (context.running) return
+  context.running = true
+  let failures = 0
+  try {
+    while (context.dirty && context === consoleContext) {
+      context.dirty = false
+      try {
+        const path = '/api/bots/' + encodeURIComponent(context.botId) + '/logs?view=' + context.view
+        const signal = AbortSignal.any([context.controller.signal, AbortSignal.timeout(CONSOLE_READ_TIMEOUT_MS)])
+        const data = await api(path, { signal })
+        if (context !== consoleContext) return
+        renderConsoleHistory(data, context.view)
+        failures = 0
+      } catch (err) {
+        if (context !== consoleContext) return
+        if (err.status === 401) return showLogin()
+        if (err.status && err.status < 500 && err.status !== 429) {
+          $('bot-console-output').textContent = 'Could not load this history.'
+          return
+        }
+        failures += 1
+        if (failures <= CONSOLE_RETRY_LIMIT || context.dirty) {
+          // Retry transient failures, including a missed read with an invalidation
+          // already queued. Back off even if events keep coming during an outage.
+          context.dirty = true
+          await new Promise((resolve) => setTimeout(resolve, Math.min(2000, 250 * 2 ** failures)))
+        } else {
+          $('bot-console-output').textContent = 'Could not load this history.'
+        }
+      }
+    }
+  } finally {
+    context.running = false
+  }
+}
+
+for (const button of document.querySelectorAll('[data-console-view]')) {
+  button.addEventListener('click', () => {
+    consoleView = button.dataset.consoleView
+    syncConsole()
+  })
+}
+
+document.addEventListener('visibilitychange', syncConsole)
 
 async function bulkAction(action) {
   showError($('bot-error'), '')
@@ -875,12 +969,12 @@ async function removeBot(bot) {
   showError($('bot-error'), '')
   try {
     await api('/api/bots/' + encodeURIComponent(bot.id), { method: 'DELETE' })
-    logLines.delete(bot.id)
     if (selectedBotId === bot.id) {
       selectedBotId = null
       botDetailOpen = false
       settingsDirty = false
       settingsEditRevision += 1
+      syncConsole()
     }
     await refresh()
   } catch (err) {
@@ -913,4 +1007,4 @@ $('bot-form').addEventListener('submit', async (event) => {
 
 showPanel(activePanel)
 checkSession()
-setInterval(() => { if (!$('app-view').hidden) refresh() }, 5000)
+setInterval(refreshInBackground, 5000)

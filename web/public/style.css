@@ -228,6 +228,8 @@ a { color: var(--accent); }
 .tab:hover { filter: none; color: var(--text); }
 .tab.active { border-bottom-color: var(--accent); color: var(--text); }
 .detail-actions { display: flex; gap: 10px; }
+.console-tabs { margin-bottom: 8px; }
+.console-explainer { margin: 0 0 12px; }
 .console-command { margin-top: 0 !important; }
 .console-output {
   min-height: 220px;
