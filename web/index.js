@@ -130,9 +130,9 @@ function signedSessionId(req) {
   return valid ? sessionId : null
 }
 
-function verifiedSessionId(req) {
+function verifiedSessionId(req, passive = false) {
   const sessionId = signedSessionId(req)
-  if (!sessionId || !sessions.verify(sessionId)) return null
+  if (!sessionId || !(passive ? sessions.verifyPassive(sessionId) : sessions.verify(sessionId))) return null
   return sessionId
 }
 
@@ -194,6 +194,17 @@ function requireJson(req, res, next) {
 
 function requireSession(req, res, next) {
   const sessionId = verifiedSessionId(req)
+  if (!sessionId) return res.status(401).json({ error: 'not signed in' })
+  req.sessionId = sessionId
+  next()
+}
+
+function requirePassiveSession(req, res, next) {
+  res.setHeader('Cache-Control', 'no-store')
+  if (req.headers.origin && !ALLOWED_ORIGINS.has(req.headers.origin)) {
+    return res.status(403).json({ error: 'origin not allowed' })
+  }
+  const sessionId = verifiedSessionId(req, true)
   if (!sessionId) return res.status(401).json({ error: 'not signed in' })
   req.sessionId = sessionId
   next()
@@ -288,6 +299,13 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
   }
   res.setHeader('Set-Cookie', clearSessionCookie())
   res.json({ ok: true })
+})
+
+// An open browser may read or reconnect without any user activity. Keep
+// these exact paths under the same session checks without extending idle expiry.
+app.get(/^\/api\/events$/, requirePassiveSession, (req, res) => proxy(req, res, '/events'))
+app.get(/^\/api\/bots\/([A-Za-z0-9_-]{1,64})\/inventory$/, requirePassiveSession, (req, res) => {
+  proxy(req, res, `/bots/${req.params[0]}/inventory`)
 })
 
 app.all('/api/*', requireSession, (req, res) => {

@@ -4,6 +4,7 @@ const mineflayer = require('mineflayer')
 const auth = require('./auth')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
+const { watchPlayerInventory } = require('./inventory')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -12,6 +13,7 @@ const CONNECT_TIMEOUT_MS = 75000
 const ONLINE_RESET_MS = 120000
 const DEFAULT_JOIN_DELAY_MS = 1500
 const ANTI_IDLE_LOOK_MS = 30000
+const inventorySnapshots = new WeakMap()
 
 class NeedsLoginError extends Error {
   constructor() {
@@ -96,6 +98,12 @@ class BotManager {
       lastError: rt.lastError,
       onlineSeconds: rt.status === 'online' && rt.onlineAt ? Math.round((Date.now() - rt.onlineAt) / 1000) : 0
     }
+  }
+
+  inventory(bot) {
+    const rt = this.runtime(bot)
+    if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status }
+    return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status }
   }
 
   logBot(bot, line) {
@@ -183,6 +191,7 @@ class BotManager {
     const client = rt.bot
     rt.bot = null
     if (client) {
+      this.emit('inventory-reset', { botId: bot.id })
       try { client.quit('stopped from panel') } catch { try { client.end() } catch {} }
     }
     this.logBot(bot, 'stopped by user')
@@ -306,6 +315,7 @@ class BotManager {
         hideErrors: true,
         logErrors: false,
         onMsaCode: () => {
+          if (client && rt.bot !== client) return finish(null)
           // Automatic connect: never show a code, never let it poll visibly.
           rt.needsLogin = true
           account.needsLogin = true
@@ -323,16 +333,21 @@ class BotManager {
         return finish(err)
       }
       rt.bot = client
+      inventorySnapshots.set(client, watchPlayerInventory(client, () => {
+        if (rt.bot === client) this.emit('inventory-reset', { botId: bot.id })
+      }))
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
       client.on('error', (err) => {
+        if (rt.bot !== client) return finish(null)
         rt.lastError = String(err && err.message ? err.message : err).slice(0, 300)
         this.logBot(bot, `error: ${rt.lastError}`)
         if (!rt.spawnedThisAttempt) finish(err)
       })
 
       client.on('kicked', (reason) => {
+        if (rt.bot !== client) return
         rt.kickReason = reasonText(reason).slice(0, 300)
         this.logBot(bot, `kicked: ${rt.kickReason}`)
       })
@@ -344,9 +359,9 @@ class BotManager {
       })
 
       client.once('spawn', () => {
-        if (settled) {
+        if (settled || rt.bot !== client) {
           try { client.end() } catch {}
-          return
+          return finish(null)
         }
         rt.spawnedThisAttempt = true
         rt.status = 'online'
@@ -371,7 +386,9 @@ class BotManager {
       client.on('end', (reason) => {
         clearTimeout(connectTimer)
         clearTimeout(joinTimer)
-        if (rt.bot === client) rt.bot = null
+        if (rt.bot !== client) return finish(null)
+        rt.bot = null
+        this.emit('inventory-reset', { botId: bot.id })
         if (settled) {
           if (rt.status === 'online' && !this.shuttingDown && bot.desiredState === 'running' && !rt.needsLogin) {
             const detail = rt.kickReason || reasonText(reason) || 'connection ended'
@@ -388,6 +405,7 @@ class BotManager {
       })
 
       connectTimer = setTimeout(() => {
+        if (rt.bot !== client) return finish(null)
         this.logBot(bot, 'connect timed out after 75s')
         finish(new Error('connect timed out after 75s'))
       }, CONNECT_TIMEOUT_MS)
