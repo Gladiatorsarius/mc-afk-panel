@@ -18,14 +18,37 @@ function sameAddress(a, b) {
   return a.host.toLowerCase() === b.host.toLowerCase() && Number(a.port) === Number(b.port)
 }
 
+const PROTOCOL_TRANSLATIONS = new Set([
+  'multiplayer.disconnect.outdated_client',
+  'multiplayer.disconnect.outdated_server',
+  'multiplayer.disconnect.incompatible'
+])
+
+function isPlainProtocolMismatch(text) {
+  return /^unsupported protocol version: \S+$/i.test(text) ||
+    /^Protocol version \d+ is not supported$/i.test(text) ||
+    /^Server version '[^']+' is not supported, no data for version$/.test(text) ||
+    /^Server version '[^']+' is not supported\. (?:Latest|Oldest) supported version is '[^']+'\.$/.test(text) ||
+    /^This server is version [^,\r\n]+, you are using version [^,\r\n]+, please specify the correct version in the options\.$/i.test(text) ||
+    /^(?:Outdated client|Incompatible client)! Please use \S+[.!]?$/i.test(text) ||
+    /^Outdated server! I'm still on \S+[.!]?$/i.test(text) ||
+    /^(?:Client|Server) version \S+ is not supported[.!]?$/i.test(text)
+}
+
 function isProtocolMismatch(reason) {
-  const text = String(reason).trim()
-  if (/white-?list|banned|blacklist|duplicate|already (?:logged|connected|online)|invalid (?:credentials|token|session)|authentication|unauthorized|permission|account/i.test(text)) return false
-  return /^unsupported protocol version\s*:/i.test(text) ||
-    /^(?:protocol|client|server) version\b[^\n]*\b(?:not supported|unsupported|incompatible|outdated)(?:[.,]|$)/i.test(text) ||
-    /^(?:outdated|incompatible)[_ ](?:client|server)(?:!|,|:|$)/i.test(text) ||
-    /^(?:client|server) is (?:outdated|incompatible)(?:!|,|:|$)/i.test(text) ||
-    /\bmultiplayer\.disconnect\.(?:outdated_client|outdated_server|incompatible)\b/i.test(text)
+  if (reason === 'differentVersionError') return true
+  if (reason && typeof reason === 'object') {
+    if (reason.code === 'differentVersionError' || PROTOCOL_TRANSLATIONS.has(reason.translate)) return true
+    if (reason instanceof Error) return isPlainProtocolMismatch(reason.message.trim())
+    if (typeof reason.text === 'string' && !reason.translate && !reason.extra) return isPlainProtocolMismatch(reason.text.trim())
+    return false
+  }
+  if (typeof reason !== 'string') return false
+  const text = reason.trim()
+  if (text.startsWith('{') || text.startsWith('[')) {
+    try { return isProtocolMismatch(JSON.parse(text)) } catch { return false }
+  }
+  return isPlainProtocolMismatch(text)
 }
 
 function probeError(message, status = 400) {
@@ -170,8 +193,9 @@ class VersionProbeManager {
         resolve(value)
       }
       const failure = (reason) => {
-        const error = this.cleanError(reason || 'connection ended before spawn')
-        return { outcome: isProtocolMismatch(error) ? 'rejected' : 'inconclusive', error }
+        const displayReason = reason && reason.message ? reason : reasonText(reason)
+        const error = this.cleanError(displayReason || 'connection ended before spawn')
+        return { outcome: isProtocolMismatch(reason) ? 'rejected' : 'inconclusive', error }
       }
       const options = {
         host: server.host,
@@ -202,7 +226,7 @@ class VersionProbeManager {
       client.on('error', (err) => finish(failure(err)))
       client.on('kicked', (reason) => {
         kickReason = reasonText(reason)
-        finish(failure(kickReason))
+        finish(failure(reason))
       })
       client.once('spawn', () => finish({ outcome: 'accepted', error: null }))
       client.on('end', (reason) => {

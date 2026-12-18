@@ -69,7 +69,9 @@ async function main() {
         const client = new FakeClient(options, () => { active -= 1 })
         clients.push(client)
         setImmediate(() => {
-          if (options.version === '1.20.2') client.emit('kicked', 'Outdated client, use another version')
+          if (options.version === '1.20.2') client.emit('kicked', 'Outdated client! Please use 1.20.1')
+          else if (options.version === '1.20.3') client.emit('kicked', { translate: 'multiplayer.disconnect.outdated_client', with: ['1.20.4'] })
+          else if (options.version === '1.20.4') client.end('differentVersionError')
           else client.emit('spawn')
         })
         return client
@@ -84,9 +86,11 @@ async function main() {
       assert.equal(maxActive, 1, 'probe joins overlapped')
       assert.ok(clients.every((client) => client.ended), 'probe client was left connected')
       assert.ok(check.acceptedVersions.includes('1.20'))
-      assert.ok(!check.acceptedVersions.includes('1.20.2'))
-      assert.equal(check.lastRun.results.find((result) => result.version === '1.20.2').outcome, 'rejected', 'explicit protocol mismatch was not rejected')
-      assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 1)
+      for (const version of ['1.20.2', '1.20.3', '1.20.4']) {
+        assert.ok(!check.acceptedVersions.includes(version))
+        assert.equal(check.lastRun.results.find((result) => result.version === version).outcome, 'rejected', `explicit protocol mismatch was not rejected: ${version}`)
+      }
+      assert.equal(check.acceptedVersions.length, versions.probeCandidates().length - 3)
       assert.deepEqual(check.candidates, versions.probeCandidates())
       assert.ok(check.checkedAt > 0)
       assert.equal(state.accounts[0].needsLogin, false)
@@ -122,7 +126,8 @@ async function main() {
 
     for (const kickReason of [
       'This account is not supported on this server',
-      'This client version is not supported for accounts that are not whitelisted'
+      'This client version is not supported for accounts that are not whitelisted',
+      'Client version not supported, maintenance mode.'
     ]) {
       const state = fixture()
       state.servers[0].versionCheck = { acceptedVersions: ['1.20', '1.20.4'], checkedAt: 456, candidates: ['1.20', '1.20.4'], lastRun: null }
@@ -136,12 +141,12 @@ async function main() {
         return client
       }
       manager.start(state.servers[0], state.accounts[0])
-      await waitFor(() => state.servers[0].versionCheck.lastRun.status !== 'running', 'account-policy probe did not finish')
+      await waitFor(() => state.servers[0].versionCheck.lastRun.status !== 'running', 'mixed-failure probe did not finish')
       const check = state.servers[0].versionCheck
-      assert.equal(check.lastRun.status, 'failed', `account-policy rejection was treated as a complete protocol sweep: ${kickReason}`)
-      assert.equal(attempts, 1, 'account-policy rejection continued probing every version')
-      assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'account-policy rejection erased accepted versions')
-      assert.equal(check.checkedAt, 456, 'account-policy rejection replaced the completed timestamp')
+      assert.equal(check.lastRun.status, 'failed', `mixed or unknown failure was treated as a complete protocol sweep: ${kickReason}`)
+      assert.equal(attempts, 1, 'mixed or unknown failure continued probing every version')
+      assert.deepEqual(check.acceptedVersions, ['1.20', '1.20.4'], 'mixed or unknown failure erased accepted versions')
+      assert.equal(check.checkedAt, 456, 'mixed or unknown failure replaced the completed timestamp')
       assert.deepEqual(check.candidates, ['1.20', '1.20.4'])
       assert.equal(check.lastRun.results[0].outcome, 'inconclusive')
       assert.equal(check.lastRun.results.filter((result) => result.outcome === 'skipped').length, versions.probeCandidates().length - 1)
