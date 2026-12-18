@@ -262,10 +262,25 @@ a { color: var(--accent); }
 
 @media (max-width: 560px) {
   main { padding: 0 10px; }
-  .top { padding: 12px; }
+  .top { padding: 12px; flex-wrap: wrap; }
+  .main-nav .nav-item { flex-basis: 30%; min-width: 0; padding-inline: 7px; gap: 4px; }
+  .main-nav .nav-count { padding-inline: 4px; }
+  .password-card input, .password-card button { min-height: 44px; }
+  .password-card button { width: 100%; }
   .agent { font-size: 12px; }
   form.row, .webhook-row, .settings-footer { align-items: stretch; flex-direction: column; }
   .facts { grid-template-columns: 110px 1fr; }
   .item { flex-wrap: wrap; }
   .settings-footer p { max-width: none; }
+}
+
+.password-card { max-width: 520px; }
+.password-card input { margin-bottom: 12px; }
+.password-card #new-password { margin-bottom: 5px; }
+.password-card #password-mismatch { margin: -5px 0 12px; }
+.password-card button { display: block; }
+#login-status { margin: 14px 0 0; }
+
+@media (max-width: 365px) {
+  .main-nav .nav-item { flex-basis: 45%; }
 }

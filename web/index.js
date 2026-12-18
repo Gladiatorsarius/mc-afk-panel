@@ -12,12 +12,12 @@ const {
   createLoginLimiter,
   createSecurityLog
 } = require('./security')
+const { createCredentialStore, newCredentials, verifyPassword, verifyPasswordAsync } = require('../scripts/credentials')
+const { validatePassword } = require('../scripts/password-policy')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
 const SOCKET_PATH = process.env.PANEL_SOCKET || path.join(DATA_DIR, 'agent.sock')
-const PASSWORD_FILE = path.join(DATA_DIR, 'password.json')
-const SECRET_FILE = path.join(DATA_DIR, 'session-secret')
 const HOST = '127.0.0.1'
 const PORT = Number(process.env.PANEL_PORT || 3005)
 const SECURE = process.env.PANEL_SECURE === '1'
@@ -43,61 +43,51 @@ const sessions = createSessionStore({
   onExpire(id) { endResponses([id]) }
 })
 const loginLimiter = createLoginLimiter({ file: path.join(DATA_DIR, 'login-attempts.json') })
+const passwordLimiter = createLoginLimiter({ file: path.join(DATA_DIR, 'password-change-attempts.json') })
 const securityLog = createSecurityLog({ file: path.join(DATA_DIR, 'security.log') })
 
 // ---- credentials -----------------------------------------------------------
 
-let credCache = { password: null, secret: null, stamp: '' }
+const credentials = createCredentialStore(DATA_DIR)
+let activeSecret = credentials.read()?.secret ?? null
+let rotationInProgress = false
 
 function loadCredentials() {
-  try {
-    const stamp = [PASSWORD_FILE, SECRET_FILE]
-      .map((file) => {
-        try { return fs.statSync(file).mtimeMs } catch { return 0 }
-      })
-      .join(':')
-    if (stamp === credCache.stamp) return credCache
-    const password = JSON.parse(fs.readFileSync(PASSWORD_FILE, 'utf8'))
-    const secret = fs.readFileSync(SECRET_FILE, 'utf8').trim()
-    if (!password.salt || !password.hash || !secret) throw new Error('incomplete credentials')
-    credCache = { password, secret, stamp }
-    return credCache
-  } catch {
-    return { password: null, secret: null, stamp: '' }
+  const current = credentials.read()
+  const secret = current?.secret ?? null
+  if (secret !== activeSecret) {
+    activeSecret = secret
+    endResponses([...activeResponses.keys()])
+    // The new key rejects old cookies even if the old session file cannot be cleared.
+    try { sessions.deleteAll() } catch { console.error('password rotation session cleanup failed') }
   }
+  return current
 }
 
-function hashPassword(password, params) {
-  return crypto.scryptSync(password, Buffer.from(params.salt, 'hex'), params.keylen, {
-    N: params.N, r: params.r, p: params.p, maxmem: 128 * 1024 * 1024
-  })
+// CLI recovery changes the same file. Notice it even when only streams are open.
+function warnWatcher() {
+  console.error('password watcher failed; using credential checks on requests and active streams')
 }
-
-function verifyPassword(password) {
-  const { password: params } = loadCredentials()
-  if (!params) return false
-  try {
-    const expected = Buffer.from(params.hash, 'hex')
-    const actual = hashPassword(password, params)
-    return actual.length === expected.length && crypto.timingSafeEqual(actual, expected)
-  } catch {
-    return false
-  }
+try {
+  fs.watch(DATA_DIR, { persistent: false }, (_, name) => {
+    if (!name || name === 'password.json' || name === 'session-secret') loadCredentials()
+  }).on('error', warnWatcher)
+} catch {
+  warnWatcher()
 }
+// Watch notifications can be missed. While responses are open, cap the delay at 2 s.
+setInterval(() => { if (activeResponses.size) loadCredentials() }, 2000).unref()
 
 // ---- sessions --------------------------------------------------------------
 
-function sign(sessionId, exp) {
-  const { secret } = loadCredentials()
-  if (!secret) return null
+function sign(sessionId, exp, secret) {
   return crypto.createHmac('sha256', secret).update(`session:${sessionId}:${exp}`).digest('base64url')
 }
 
-function createSessionCookie() {
+function createSessionCookie(secret) {
   const sessionId = crypto.randomBytes(18).toString('base64url')
   const exp = Date.now() + SESSION_ABSOLUTE_MS
-  const signature = sign(sessionId, exp)
-  if (!signature) return null
+  const signature = sign(sessionId, exp, secret)
   sessions.create(sessionId)
   return `${COOKIE}=${sessionId}.${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_ABSOLUTE_MS / 1000)}${SECURE ? '; Secure' : ''}`
 }
@@ -122,8 +112,9 @@ function signedSessionId(req) {
   const [sessionId, expText, signature, extra] = value.split('.')
   const exp = Number(expText)
   if (extra !== undefined || !/^[A-Za-z0-9_-]{16,64}$/.test(sessionId || '') || !Number.isFinite(exp)) return null
-  const expected = sign(sessionId, exp)
-  if (!expected || !signature) return null
+  const secret = loadCredentials()?.secret
+  if (!secret || !signature) return null
+  const expected = sign(sessionId, exp, secret)
   const a = Buffer.from(signature)
   const b = Buffer.from(expected)
   const valid = a.length === b.length && crypto.timingSafeEqual(a, b) && exp > Date.now()
@@ -238,17 +229,20 @@ app.get('/api/session', (req, res) => {
   res.json({ authenticated: authenticated(req) })
 })
 
+function rejectRateLimit(res, lockedUntil) {
+  const retryAfter = Math.ceil((lockedUntil - Date.now()) / 1000)
+  res.setHeader('Retry-After', String(retryAfter))
+  return res.status(429).json({ error: 'too many attempts', retryAfter })
+}
+
 app.post('/api/login', requireJson, (req, res) => {
   const ip = clientIp(req)
   const lockedUntil = loginLimiter.blockedUntil(ip)
-  if (lockedUntil) {
-    const retryAfter = Math.ceil((lockedUntil - Date.now()) / 1000)
-    res.setHeader('Retry-After', String(retryAfter))
-    return res.status(429).json({ error: 'too many attempts', retryAfter })
-  }
+  if (lockedUntil) return rejectRateLimit(res, lockedUntil)
   const password = typeof req.body.password === 'string' ? req.body.password : ''
-  if (!loadCredentials().secret) return res.status(503).json({ error: 'password not set; run npm run set-password' })
-  if (!password || !verifyPassword(password)) {
+  const current = loadCredentials()
+  if (!current) return res.status(503).json({ error: 'password not set; run npm run set-password' })
+  if (!password || !verifyPassword(password, current.password)) {
     const result = loginLimiter.fail(ip)
     securityLog.write('login_failed', ip)
     if (result.locked) securityLog.write('login_locked', ip)
@@ -256,10 +250,50 @@ app.post('/api/login', requireJson, (req, res) => {
   }
   loginLimiter.succeed(ip)
   securityLog.write('login_success', ip)
-  const cookie = createSessionCookie()
-  if (!cookie) return res.status(503).json({ error: 'password not set; run npm run set-password' })
-  res.setHeader('Set-Cookie', cookie)
+  // Sign with the exact key paired with the verified password, even if the CLI rotates it now.
+  res.setHeader('Set-Cookie', createSessionCookie(current.secret))
   res.json({ ok: true })
+})
+
+app.post('/api/password', requireJson, requireSession, async (req, res) => {
+  if (rotationInProgress) return res.status(409).json({ error: 'Another password change is in progress. Try again.' })
+  const { currentPassword, newPassword, confirmPassword } = req.body
+  if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || typeof confirmPassword !== 'string') {
+    return res.status(400).json({ error: 'Enter the current password and both new passwords.' })
+  }
+  if (newPassword !== confirmPassword) return res.status(400).json({ error: 'New passwords do not match.' })
+
+  rotationInProgress = true
+  try {
+    const ip = clientIp(req)
+    const lockedUntil = passwordLimiter.blockedUntil(ip)
+    if (lockedUntil) return rejectRateLimit(res, lockedUntil)
+    const policyError = validatePassword(newPassword)
+    if (policyError) return res.status(400).json({ error: policyError })
+    const current = loadCredentials()
+    if (!current || signedSessionId(req) !== req.sessionId) return res.status(401).json({ error: 'not signed in' })
+    if (!await verifyPasswordAsync(currentPassword, current.password)) {
+      const result = passwordLimiter.fail(ip)
+      securityLog.write('password_change_failed', ip)
+      if (result.locked) securityLog.write('password_change_locked', ip)
+      return res.status(403).json({ error: 'Current password is incorrect.' })
+    }
+    const next = await newCredentials(newPassword)
+    // Session may have been revoked while scrypt was running. Check before committing.
+    if (verifiedSessionId(req) !== req.sessionId) return res.status(401).json({ error: 'not signed in' })
+    const result = credentials.commit(next, current)
+    if (!result) return res.status(409).json({ error: 'Another password change took priority. Try again.' })
+    loadCredentials()
+    securityLog.write('password_changed', ip)
+    if (!result.durable) console.error('password change was applied, but directory sync failed')
+    res.setHeader('Set-Cookie', clearSessionCookie())
+    res.json({ ok: true, durabilityWarning: !result.durable })
+  } catch {
+    console.error('panel password change failed')
+    res.status(500).json({ error: 'Could not save the new password. Try again or use npm run set-password.' })
+  } finally {
+    rotationInProgress = false
+  }
 })
 
 function revocationFailure(res, action, err) {
