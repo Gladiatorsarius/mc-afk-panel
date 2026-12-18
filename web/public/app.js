@@ -1,6 +1,7 @@
 'use strict'
 
 const $ = (id) => document.getElementById(id)
+const viewer = createLiveViewUi({ onUnauthorized: showLogin })
 
 let accounts = []
 let servers = []
@@ -90,6 +91,7 @@ function showPanel(name) {
     else button.removeAttribute('aria-current')
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
+  syncLiveView()
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
 }
 
@@ -110,7 +112,12 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'console', 'live-view', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  syncLiveView()
+}
+
+function syncLiveView() {
+  viewer.select(!$('app-view').hidden && activePanel === 'bots' && botDetailOpen && activeBotTab === 'live-view' ? selectedBotId : null)
 }
 
 function selectBotTab(name) {
@@ -169,6 +176,7 @@ async function checkSession() {
 function showLogin() {
   $('login-view').hidden = false
   $('app-view').hidden = true
+  viewer.select(null)
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
   resetAuth()
@@ -766,6 +774,7 @@ function renderBots(list) {
 function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
+  syncLiveView()
   const bot = selectedBot()
   if (!botDetailOpen || !bot) return
 

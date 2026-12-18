@@ -4,10 +4,10 @@ Self-hosted Minecraft Java AFK bot panel on a single Ubuntu VPS.
 
 ## Decisions (locked)
 
-1. **One agent process** for all bots. No per-bot workers, no worker threads. System must stay as lightweight as possible.
+1. **One agent process** for all bots. No per-bot processes or server-side renderer workers.
 2. **Server-first creation.** Server records exist independently; the bot form picks one from a dropdown.
 3. **Access: localhost + SSH tunnel only.** `127.0.0.1:3005`. No public port, no TLS in the app, no phone access.
-4. **No live view.** Not built, no flag, no dead UI.
+4. **Optional Live View.** The browser reconstructs nearby blocks from one selected bot, without a second bot, streamed video, or gameplay controls.
 5. **Repo at `/home/paul/mc-panel`**, `git init`, one commit + tag per phase. The reference clone outside this repo stays untouched until cleanup.
 6. **Pterodactyl stays on the same VPS.** Memory budgeted for coexistence. Optimize for lowest possible RAM per bot.
 7. **Phase by phase.** Every phase ends with a working build, verification evidence, a commit and a tag `phase-N`.
@@ -30,7 +30,9 @@ Minecraft servers
 
 - Web restarts do not touch bots. The browser reconnects SSE.
 - Agent restarts are recovered by systemd; desired state restores and bots rejoin staggered.
-- No database, no build step, no container, no live view.
+- No database or container. Normal panel use has no build step; the optional Live View builds browser assets separately.
+
+The optional Live View streams the nearby chunk snapshot, block-state changes, and camera pose through the existing same-origin session and Unix socket. One viewer reads one already-connected 1.21.8 bot at a time. A browser worker meshes the blocks; WebGL displays the scene using original simple colors, or a compatible local art pair selected when building. An offline preparation command can bake static block models and textures from a user-authorized, unpacked Java asset directory. It does not distribute game art or install resource-pack ZIPs. Leaving Live View stops streaming. No public listener or server-side renderer is added.
 
 ## 2. Data model
 
@@ -192,7 +194,7 @@ Multiple bots; one account across different servers; duplicate guard; bulk start
 Verifiable: duplicate account + host:port refused; bulk command reaches all; bulk stop leaves none reconnecting; restart web → all bots stay online; RSS at 1, 3 and 8 bots; unit test for backoff classification.
 
 ### Phase 5 — optional features, off by default
-Per-bot settings tab; `joinDelayMs`, extra on-join commands, anti-idle (physics), webhook notifications, detailed logs. Disabled features are not rendered and have no effect. Settings for one bot never change another bot. No live view.
+Per-bot settings tab; `joinDelayMs`, extra on-join commands, anti-idle (physics), webhook notifications, detailed logs. Disabled features are not rendered and have no effect. Settings for one bot never change another bot.
 Verifiable: all flags off → default delay only, no extra commands, physics off, no webhook calls, lean logs; anti-idle on → physics enabled and observable activity, off → disabled again; delay on → measured change; webhook test delivers once, failure logged; detailed logs on → chat and lifecycle detail.
 
 ### Phase 6 — hardening, acceptance, cleanup
@@ -202,7 +204,7 @@ Cleanup only after acceptance: `pgrep -af 'Minecraft-CaYa-Bot-Panel|CaYa'` empty
 
 ## 13. Not included
 
-Live view, per-bot worker processes, gameplay automation, multiple panel users, Bedrock, public or TLS access, phone access, Docker, database, rendered maps, multi-VPS HA, server-specific logic.
+Video streaming, per-bot worker processes, gameplay automation, multiple panel users, Bedrock, public or TLS access, phone access, Docker, database, rendered maps, multi-VPS HA, server-specific logic.
 
 ## 14. Residual risks
 
