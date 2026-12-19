@@ -15,5 +15,43 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm run build:script-guard
+      - run: agent/.panel-script-guard --check
+      - run: npm run test:unit
+      - name: Start fixture user systemd on the disposable CI guest
+        run: |
+          set -euo pipefail
+          uid=$(id -u)
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          test -S "$XDG_RUNTIME_DIR/bus"
+          printf '%s\n' "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          systemd-run --user --scope --quiet --collect -p MemoryMax=268435456 -p MemorySwapMax=0 -p TasksMax=32 /usr/bin/true
+      - name: Verify native cgroup resource pressure counters
+        run: bash test/script-resource-pressure.sh
+      - name: Check user namespaces in a real disposable scope
+        id: script-namespaces
+        run: |
+          set -euo pipefail
+          if out=$(systemd-run --user --scope --quiet --collect -p MemoryMax=268435456 -p MemorySwapMax=0 -p TasksMax=32 /usr/bin/env -i /usr/bin/unshare --user --map-root-user --mount --net --pid --fork --ipc --uts --propagation private --kill-child /bin/true 2>&1); then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$out" == 'unshare: write failed /proc/self/uid_map: Operation not permitted' ]]; then
+            printf '%s\n' "$out"
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::Real-sandbox systemd and browser checks SKIPPED: this hosted runner denies the unprivileged user namespace mapping. These checks have NOT passed.'
+            echo 'Real-sandbox systemd and browser checks: **SKIPPED** (hosted runner denies user namespaces).' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' "$out"
+            exit 1
+          fi
+      - run: npx playwright install --with-deps chromium
+      - if: steps.script-namespaces.outputs.available == 'true'
+        run: npm run test:scripts:systemd
+      - if: steps.script-namespaces.outputs.available == 'true'
+        run: npm run test:browser
+      - if: steps.script-namespaces.outputs.available == 'false'
+        name: Verify Chromium flows with the fake bot and VM/RPC fixture only
+        run: PANEL_BROWSER_FIXTURE_RUNNER=1 npm run test:browser
       - run: npm audit --omit=dev --audit-level=high

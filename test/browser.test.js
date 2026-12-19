@@ -1,0 +1,426 @@
+'use strict'
+
+const assert = require('node:assert')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const http = require('node:http')
+const os = require('node:os')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { chromium } = require('playwright')
+const { startFakeStatusServer } = require('./fake-status-server')
+const { LARGE_WINDOW_SCRIPT, LARGE_WINDOW_LOG } = require('./large-window-fixture')
+
+const ROOT = path.join(__dirname, '..')
+const NODE = process.execPath
+const PASSWORD = 'browser-test-password-123'
+const PRELOAD = path.join(__dirname, 'panel-preload.js')
+const FIXTURE_RUNNER = process.env.PANEL_BROWSER_FIXTURE_RUNNER === '1'
+const SCREENSHOTS = process.env.PANEL_BROWSER_SCREENSHOTS
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function waitFor(check, message, timeout = 15000) {
+  const deadline = Date.now() + timeout
+  let last
+  for (;;) {
+    try {
+      const value = await check()
+      if (value) return value
+    } catch (err) { last = err }
+    if (Date.now() > deadline) throw new Error(message + (last ? `: ${last.message}` : ''))
+    await delay(40)
+  }
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer()
+    server.on('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const port = server.address().port
+      server.close((err) => err ? reject(err) : resolve(port))
+    })
+  })
+}
+
+function socketRequest(socketPath, requestPath, method = 'GET', body) {
+  const payload = body === undefined ? null : Buffer.from(JSON.stringify(body))
+  return new Promise((resolve, reject) => {
+    const headers = { 'x-panel-session-id': 'test-session' }
+    if (payload) {
+      headers['content-type'] = 'application/json'
+      headers['content-length'] = payload.length
+    }
+    const req = http.request({ socketPath, path: requestPath, method, headers }, (res) => {
+      const chunks = []
+      res.on('data', (chunk) => chunks.push(chunk))
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8')
+        let data = null
+        try { data = text ? JSON.parse(text) : null } catch {}
+        resolve({ status: res.statusCode, data, text })
+      })
+    })
+    req.on('error', reject)
+    if (payload) req.write(payload)
+    req.end()
+  })
+}
+
+function writeCredentials(dataDir) {
+  const salt = crypto.randomBytes(32)
+  const params = { N: 32768, r: 8, p: 1, keylen: 32 }
+  const hash = crypto.scryptSync(PASSWORD, salt, params.keylen, {
+    N: params.N, r: params.r, p: params.p, maxmem: 128 * 1024 * 1024
+  })
+  fs.writeFileSync(path.join(dataDir, 'password.json'), JSON.stringify({
+    algorithm: 'scrypt', ...params, salt: salt.toString('hex'), hash: hash.toString('hex')
+  }), { mode: 0o600 })
+  fs.writeFileSync(path.join(dataDir, 'session-secret'), crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600 })
+}
+
+async function main() {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-scripts-browser-'))
+  const dataDir = path.join(temp, 'data')
+  const control = path.join(temp, 'control')
+  const socketPath = path.join(dataDir, 'agent.sock')
+  const stateFile = path.join(dataDir, 'state.json')
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  fs.mkdirSync(control, { recursive: true, mode: 0o700 })
+  writeCredentials(dataDir)
+  const fakeServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
+  const port = await freePort()
+  const now = Date.now()
+  fs.writeFileSync(stateFile, JSON.stringify({
+    version: 2,
+    settings: { staggerMs: 2000 },
+    accounts: [{ id: 'account', label: 'Browser Account', name: 'BrowserName', needsLogin: false, lastError: null, createdAt: now }],
+    servers: [{
+      id: 'server', name: 'Browser Server', host: '127.0.0.1', port: fakeServer.port,
+      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now,
+      versionCheck: { acceptedVersions: ['1.20.4'], checkedAt: now, candidates: [], lastRun: null }
+    }],
+    bots: [{
+      id: 'bot', name: 'BrowserBot', accountId: 'account', serverId: 'server', desiredState: 'stopped',
+      joinCommand: '', createdAt: now,
+      settings: { joinDelayMs: 0, extraCommands: [], antiIdle: false, webhookUrl: '', detailedLogs: false, version: '1.20.4' }
+    }]
+  }, null, 2) + '\n', { mode: 0o600 })
+
+  const spawnPanel = (script, env) => {
+    const child = spawn(NODE, script, {
+      cwd: ROOT,
+      env: { ...process.env, ...env },
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    let output = ''
+    child.stdout.on('data', (chunk) => { output += chunk })
+    child.stderr.on('data', (chunk) => { output += chunk })
+    return { child, output: () => output }
+  }
+  const stop = async (panel) => {
+    if (panel.child.exitCode !== null) return
+    panel.child.kill('SIGTERM')
+    await Promise.race([
+      new Promise((resolve) => panel.child.once('exit', resolve)),
+      delay(3000).then(() => { panel.child.kill('SIGKILL') })
+    ])
+  }
+
+  const spawnAgent = () => spawnPanel([
+    '-r', PRELOAD,
+    ...(FIXTURE_RUNNER ? ['-r', path.join(__dirname, 'script-browser-runner-preload.js')] : []),
+    path.join(ROOT, 'agent/index.js')
+  ], { PANEL_DATA_DIR: dataDir, PANEL_SOCKET: socketPath, PANEL_TEST_CONTROL: control, PANEL_TEST_STATE: stateFile })
+  let agent = spawnAgent()
+  const web = spawnPanel([path.join(ROOT, 'web/index.js')], {
+    PANEL_DATA_DIR: dataDir,
+    PANEL_SOCKET: socketPath,
+    PANEL_PORT: String(port)
+  })
+  let browser = null
+  try {
+    await waitFor(async () => {
+      try { return (await socketRequest(socketPath, '/health')).status === 200 } catch { return false }
+    }, 'agent did not start')
+    await waitFor(async () => {
+      try { return (await fetch(`http://127.0.0.1:${port}/api/session`)).status === 200 } catch { return false }
+    }, 'web did not start')
+    assert.equal((await socketRequest(socketPath, '/bots/bot/start', 'POST', {})).status, 202)
+    await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0].status === 'online', 'fake bot did not come online')
+
+    browser = await chromium.launch({ headless: true })
+    const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } })
+    const page = await context.newPage()
+    const browserErrors = []
+    page.on('pageerror', (err) => browserErrors.push(err.message))
+    page.on('console', (msg) => { if (msg.type() === 'error') browserErrors.push(msg.text()) })
+
+    await page.goto(`http://127.0.0.1:${port}/`)
+    await page.locator('#login-view').waitFor({ state: 'visible' })
+    await page.locator('#password').fill(PASSWORD)
+    await page.locator('#login-form button[type="submit"]').click()
+    await page.locator('#app-view').waitFor({ state: 'visible' })
+
+    const libraryTab = () => page.locator('[data-panel="scripts"]').click()
+    const botScripts = async () => {
+      await page.getByRole('button', { name: 'Open BrowserBot', exact: true }).click()
+      await page.locator('[data-bot-tab="scripts"]').click()
+      await page.locator('#bot-script-library').waitFor({ state: 'visible' })
+    }
+    const attachment = page.locator('[data-script-attachment]')
+    const runNow = async () => {
+      await botScripts()
+      await attachment.getByRole('button', { name: 'Run now' }).click()
+    }
+    await libraryTab()
+    await page.locator('#script-create-form input[name="name"]').fill('Browser Script')
+    await page.locator('#script-create-form button[type="submit"]').click()
+    await page.locator('#script-editor-view').waitFor({ state: 'visible' })
+    await page.locator('#script-editor-name').waitFor({ state: 'visible' })
+    assert.equal(await page.locator('#script-editor-name').textContent(), 'Browser Script')
+
+    const scripts = (await socketRequest(socketPath, '/scripts')).data.scripts
+    assert.equal(scripts.length, 1)
+    const scriptId = scripts[0].id
+
+    // Edit, save draft, publish revision 1, and run it.
+    const firstSource = `log('browser run one')`
+    await page.locator('#script-source').fill(firstSource)
+    await page.locator('#script-save').click()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v2'), 'draft save confirmation missing')
+    assert.equal((await socketRequest(socketPath, `/scripts/${scriptId}`)).data.draft.source, firstSource)
+    assert.equal(await page.locator('#script-save').isDisabled(), true)
+    await page.locator('#script-publish').click()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Published revision r1'), 'publish confirmation missing')
+    await waitFor(async () => (await page.locator('#script-revisions').textContent()).includes('Revision r1 (published)'), 'published revision not listed')
+    assert.equal(await page.locator('#panel-scripts').getByRole('button', { name: /run now|run published/i }).count(), 0)
+    await botScripts()
+    await page.locator('#bot-script-library').selectOption(scriptId)
+    await page.getByRole('button', { name: 'Attach script' }).click()
+    await attachment.waitFor()
+    await runNow()
+    await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded'), 'first run did not succeed', 15000)
+    await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser run one'), 'first run log missing')
+    const firstRun = (await socketRequest(socketPath, '/runs')).data.runs.find((run) => run.scriptId === scriptId)
+    assert.equal(firstRun.revision, 1)
+    assert.equal(firstRun.status, 'succeeded')
+
+    // Edit and publish revision 2 with a long-running script, then cancel it from the UI.
+    await libraryTab()
+    const longSource = `log('browser waiting')\nawait new Promise(() => {})`
+    await page.locator('#script-source').fill(longSource)
+    await page.locator('#script-save').click()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v3'), 'second draft save missing')
+    await page.locator('#script-publish').click()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Published revision r2'), 'second publish missing')
+    await waitFor(async () => (await page.locator('#script-revisions').textContent()).includes('Revision r2 (published)'), 'revision 2 not listed')
+
+    await runNow()
+    await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser waiting'), 'long run log missing')
+    await waitFor(async () => {
+      const text = await page.locator('#script-run-status').textContent()
+      return text.includes('running') && !(await page.locator('#script-cancel').isDisabled())
+    }, 'running state with cancel control missing')
+    const running = (await socketRequest(socketPath, '/runs')).data.runs
+      .filter((run) => run.scriptId === scriptId)
+      .sort((a, b) => b.startedAt - a.startedAt)[0]
+    assert.equal(running.revision, 2)
+    assert.equal(running.status, 'running')
+
+    await page.locator('#script-cancel').click()
+    await waitFor(async () => {
+      const text = await page.locator('#script-run-status').textContent()
+      return text.includes('canceled') && text.includes('CANCELLED')
+    }, 'cancel status missing', 10000)
+    assert.equal(await page.locator('#script-cancel').isDisabled(), true)
+    const canceled = (await socketRequest(socketPath, `/runs/${running.id}`)).data.run
+    assert.equal(canceled.status, 'canceled')
+    assert.equal(canceled.revision, 2)
+    assert.deepEqual(canceled.logs, ['browser waiting'])
+
+    // Roll back to revision 1 and prove the next run uses it.
+    await libraryTab()
+    const r1Row = page.locator('#script-revisions .script-revision-item').filter({ hasText: 'Revision r1' })
+    await r1Row.locator('button', { hasText: 'Rollback' }).click()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('rolled back'), 'rollback confirmation missing')
+    await waitFor(async () => {
+      const text = await page.locator('#script-revisions').textContent()
+      return text.includes('Revision r1 (published)') && !text.includes('Revision r2 (published)')
+    }, 'rollback did not update published marker')
+    const detail = (await socketRequest(socketPath, `/scripts/${scriptId}`)).data
+    assert.equal(detail.published.revision, 1)
+    assert.equal(detail.published.source, firstSource)
+
+    await runNow()
+    await waitFor(async () => {
+      const status = await page.locator('#script-run-status').textContent()
+      const log = await page.locator('#script-log-output').textContent()
+      return status.includes('succeeded') && status.includes('revision r1') && log.includes('browser run one')
+    }, 'rolled back run did not use revision 1', 15000)
+    const finalMeta = (await socketRequest(socketPath, '/runs')).data.runs.find((run) => run.id !== firstRun.id && run.id !== running.id)
+    const finalRun = (await socketRequest(socketPath, `/runs/${finalMeta.id}`)).data.run
+    assert.equal(finalRun.revision, 1)
+    assert.equal(finalRun.status, 'succeeded')
+    assert.deepEqual(finalRun.logs, ['browser run one'])
+
+    // A delayed successful save must not mark newer editor text saved or publishable.
+    await libraryTab()
+    let releaseSave
+    let signalSave
+    const saveStarted = new Promise((resolve) => { signalSave = resolve })
+    const holdSave = new Promise((resolve) => { releaseSave = resolve })
+    await page.route(`**/api/scripts/${scriptId}/draft`, async (route) => {
+      signalSave()
+      await holdSave
+      await route.continue()
+    }, { times: 1 })
+    await page.locator('#script-source').fill('log("capture at save")')
+    await page.locator('#script-save').click()
+    await saveStarted
+    await page.locator('#script-source').fill('log("newer unsaved text")')
+    releaseSave()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Newer edits are not saved'), 'newer edits were not marked unsaved')
+    assert.equal(await page.locator('#script-publish').isDisabled(), true)
+    assert.equal(await page.locator('#script-source').inputValue(), 'log("newer unsaved text")')
+    assert.equal((await socketRequest(socketPath, `/scripts/${scriptId}`)).data.draft.source, 'log("capture at save")')
+
+    // Set a 500 ms trigger through the UI; verify repeated bounded runs and stop.
+    await botScripts()
+    await attachment.getByRole('combobox', { name: /trigger for/i }).selectOption('interval')
+    await attachment.getByRole('spinbutton', { name: /interval in milliseconds/i }).fill('500')
+    await attachment.getByRole('button', { name: 'Save trigger' }).click()
+    await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), '500 ms interval was not saved')
+    const beforeRepeat = (await socketRequest(socketPath, '/runs')).data.runs.length
+    await attachment.getByRole('button', { name: 'Start repeat' }).click()
+    await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not start')
+    await waitFor(async () => (await socketRequest(socketPath, '/runs')).data.runs.length >= beforeRepeat + 2, 'repeat did not trigger twice')
+    await attachment.getByRole('button', { name: 'Stop repeat' }).click()
+    await waitFor(async () => /Stopped/.test(await attachment.textContent()), 'repeat did not stop')
+    const afterStop = (await socketRequest(socketPath, '/runs')).data.runs.length
+    await delay(1100)
+    assert.equal((await socketRequest(socketPath, '/runs')).data.runs.length, afterStop, 'repeat continued after Stop')
+
+    // A library request delayed while an attachment SSE event arrives must
+    // still update the picker. The event updates the row before releasing it.
+    const extraScript = await socketRequest(socketPath, '/scripts', 'POST', { name: 'Created in another tab' })
+    assert.equal(extraScript.status, 201)
+    const attachmentPath = `/bots/bot/script-attachments/${scriptId}`
+    let releaseCatalog
+    let signalCatalog
+    const catalogStarted = new Promise((resolve) => { signalCatalog = resolve })
+    const heldCatalog = new Promise((resolve) => { releaseCatalog = resolve })
+    await page.route('**/api/scripts', async (route) => {
+      signalCatalog()
+      await heldCatalog
+      await route.continue()
+    }, { times: 1 })
+    await page.locator('[data-bot-tab="overview"]').click()
+    await page.locator('[data-bot-tab="scripts"]').click()
+    await catalogStarted
+    try {
+      assert.equal((await socketRequest(socketPath, attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 650 })).status, 200)
+      await waitFor(async () => /Every 650 ms/.test(await attachment.textContent()), 'attachment SSE was not applied during the held library request')
+      assert.equal(await page.locator('#bot-script-library option').filter({ hasText: 'Created in another tab' }).count(), 0)
+    } finally {
+      releaseCatalog()
+    }
+    await waitFor(async () => (await page.locator('#bot-script-library option').filter({ hasText: 'Created in another tab' }).count()) === 1,
+      'same-bot attachment SSE discarded the slow library response')
+    assert.equal((await socketRequest(socketPath, attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 500 })).status, 200)
+    await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), 'SSE did not restore the 500 ms setting')
+
+    // Restart while armed; settings persist but execution does not re-arm.
+    await attachment.getByRole('button', { name: 'Start repeat' }).click()
+    await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not re-arm')
+    await stop(agent)
+    agent = spawnAgent()
+    await waitFor(async () => (await socketRequest(socketPath, '/health')).status === 200, 'agent failed to restart')
+    const restored = (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments[0]
+    assert.equal(restored.scriptId, scriptId)
+    assert.equal(restored.trigger, 'interval')
+    assert.equal(restored.intervalMs, 500)
+    assert.equal(restored.active, false)
+    await delay(650)
+    assert.equal((await socketRequest(socketPath, '/runs')).data.runs.length, 0)
+    await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0]?.status === 'online', 'fake bot did not recover after restart')
+
+    for (const width of [320, 390]) {
+      const mobile = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true })
+      const phone = await mobile.newPage()
+      await phone.goto(`http://127.0.0.1:${port}/`)
+      await phone.locator('#password').fill(PASSWORD)
+      await phone.locator('#login-form button[type="submit"]').click()
+      await phone.getByRole('button', { name: 'Open BrowserBot', exact: true }).waitFor()
+      const noOverflow = async () => {
+        const layout = await phone.evaluate(() => ({
+          scroll: document.documentElement.scrollWidth,
+          viewport: window.innerWidth,
+          controls: Math.max(...[...document.querySelectorAll('.top > *')].map((el) => el.getBoundingClientRect().right))
+        }))
+        assert.ok(layout.scroll <= width && layout.viewport <= width && layout.controls <= width + 0.5,
+          `phone layout overflows at ${width}px: ${JSON.stringify(layout)}`)
+      }
+      const screenshot = async (name) => {
+        await noOverflow()
+        if (SCREENSHOTS && width === 390) await phone.screenshot({ path: path.join(SCREENSHOTS, name + '.png'), fullPage: true })
+      }
+      await phone.locator('[data-panel="bots"]').click()
+      assert.equal(await phone.locator('.nav-bots-group').getByRole('button', { name: 'Open BrowserBot', exact: true }).count(), 1)
+      await screenshot('01-bots')
+      await phone.locator('[data-panel="scripts"]').click()
+      await phone.locator('#script-editor-name').waitFor({ state: 'visible' })
+      await screenshot('02-library')
+      await phone.getByRole('button', { name: 'Open BrowserBot', exact: true }).click()
+      await phone.locator('[data-bot-tab="scripts"]').click()
+      await phone.getByText('Published r1 · Every 500 ms · Stopped', { exact: true }).waitFor()
+      await screenshot('03-bot-scripts')
+      await mobile.close()
+
+    }
+
+    // Drive the large fixture from the bot's Run now button. It must see and
+    // actually move a stack at slot 71, then press the paper button.
+    const large = await socketRequest(socketPath, '/scripts', 'POST', { name: 'Four-row chest' })
+    assert.equal(large.status, 201)
+    const largeId = large.data.script.id
+    const largeDraft = await socketRequest(socketPath, `/scripts/${largeId}/draft`, 'PUT', { baseVersion: 1, source: LARGE_WINDOW_SCRIPT })
+    assert.equal(largeDraft.status, 200)
+    assert.equal((await socketRequest(socketPath, `/scripts/${largeId}/publish`, 'POST', { draftVersion: largeDraft.data.version, basePublished: 0 })).status, 200)
+    await botScripts()
+    await waitFor(async () => (await page.locator('#bot-script-library option').filter({ hasText: 'Four-row chest' }).count()) === 1,
+      'four-row fixture not available in the picker')
+    await page.locator('#bot-script-library').selectOption(largeId)
+    await page.getByRole('button', { name: 'Attach script' }).click()
+    await page.locator(`[data-script-attachment="${largeId}"]`).getByRole('button', { name: 'Run now' }).click()
+    const largeRun = await waitFor(async () => {
+      const runs = (await socketRequest(socketPath, '/runs')).data.runs
+      return runs.find((run) => run.scriptId === largeId && run.status !== 'running')
+    }, 'four-row run did not finish')
+    assert.equal(largeRun.status, 'succeeded', JSON.stringify(largeRun))
+    assert.deepEqual((await socketRequest(socketPath, `/runs/${largeRun.id}`)).data.run.logs, [LARGE_WINDOW_LOG])
+    await page.getByRole('button', { name: `Open run ${largeRun.id}`, exact: true }).click()
+    await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded') &&
+      (await page.locator('#script-log-output').textContent()).includes(LARGE_WINDOW_LOG), 'four-row result missing in the UI run details')
+
+    assert.deepEqual(browserErrors, [], 'browser reported errors')
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, restart persistence, 320/390px layout, four-row high-slot transfer`)
+  } catch (err) {
+    err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
+    throw err
+  } finally {
+    if (browser) await browser.close()
+    await stop(web)
+    await stop(agent)
+    await fakeServer.close()
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+}
+
+main().catch((err) => {
+  console.error(err && err.stack ? err.stack : err)
+  process.exit(1)
+})

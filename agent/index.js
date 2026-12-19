@@ -8,6 +8,7 @@ const net = require('net')
 const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
+const { ScriptManager } = require('./scripts')
 const { VersionProbeManager } = require('./version-probe')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
@@ -255,6 +256,13 @@ const botManager = new BotManager({
   probes: versionProbes
 })
 
+const scripts = new ScriptManager({
+  dir: path.join(DATA_DIR, 'scripts'),
+  botManager,
+  emit: sseBroadcast,
+  log
+})
+
 // ---- accounts --------------------------------------------------------------
 
 function findAccount(id) {
@@ -431,6 +439,72 @@ async function route(req, res) {
 
   if (method === 'GET' && url.pathname === '/state') {
     return sendJson(res, 200, publicState(requestSessionId(req)))
+  }
+
+  if (parts[0] === 'scripts') {
+    try {
+      if (method === 'GET' && parts.length === 1) {
+        return sendJson(res, 200, { scripts: scripts.list() })
+      }
+      if (method === 'POST' && parts.length === 1) {
+        const body = await readJson(req)
+        const script = scripts.create(body.name)
+        return sendJson(res, 201, { script })
+      }
+      const id = parts[1]
+      if (method === 'GET' && parts.length === 2) {
+        const script = scripts.get(id)
+        const draft = scripts.getDraft(id)
+        const published = scripts.getPublished(id)
+        return sendJson(res, 200, { script, draft, published, revisions: scripts.listRevisions(id) })
+      }
+      if (method === 'PUT' && parts.length === 3 && parts[2] === 'draft') {
+        const body = await readJson(req)
+        return sendJson(res, 200, scripts.saveDraft(id, body))
+      }
+      if (method === 'POST' && parts.length === 3 && parts[2] === 'publish') {
+        const body = await readJson(req)
+        return sendJson(res, 200, scripts.publish(id, body))
+      }
+      if (method === 'POST' && parts.length === 3 && parts[2] === 'rollback') {
+        const body = await readJson(req)
+        return sendJson(res, 200, scripts.rollback(id, body))
+      }
+      if (method === 'GET' && parts.length === 3 && parts[2] === 'revisions') {
+        return sendJson(res, 200, { revisions: scripts.listRevisions(id) })
+      }
+      if (method === 'GET' && parts.length === 4 && parts[2] === 'revisions') {
+        const revision = Number(parts[3])
+        return sendJson(res, 200, { revision: scripts.getRevision(id, revision) })
+      }
+      if (method === 'POST' && parts.length === 3 && parts[2] === 'run') {
+        const body = await readJson(req)
+        if (typeof body.botId !== 'string' || !body.botId) return sendJson(res, 400, { error: 'botId is required' })
+        return sendJson(res, 202, scripts.startRun(id, body.botId))
+      }
+    } catch (err) {
+      if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
+      throw err
+    }
+  }
+
+  if (parts[0] === 'runs') {
+    try {
+      if (method === 'GET' && parts.length === 1) {
+        return sendJson(res, 200, { runs: scripts.listRuns() })
+      }
+      if (method === 'GET' && parts.length === 2) {
+        return sendJson(res, 200, { run: scripts.getRun(parts[1]) })
+      }
+      if (method === 'POST' && parts.length === 3 && parts[2] === 'cancel') {
+        const run = scripts.cancelRun(parts[1])
+        if (!run) return sendJson(res, 404, { error: 'run not found' })
+        return sendJson(res, 200, { run: scripts.getRun(run.id) })
+      }
+    } catch (err) {
+      if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
+      throw err
+    }
   }
 
   if (parts[0] === 'accounts') {
@@ -664,6 +738,33 @@ async function route(req, res) {
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
 
+    if (parts[2] === 'script-attachments') {
+      try {
+        if (method === 'GET' && parts.length === 3) {
+          return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
+        }
+        const scriptId = parts[3]
+        if (parts.length === 4 && method === 'PUT') {
+          const body = await readJson(req)
+          if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: 'invalid trigger settings' })
+          scripts.saveAttachment(bot.id, scriptId, body)
+        } else if (parts.length === 4 && method === 'DELETE') {
+          scripts.removeAttachment(bot.id, scriptId)
+        } else if (parts.length === 5 && method === 'POST' && parts[4] === 'run') {
+          return sendJson(res, 202, scripts.runAttachment(bot.id, scriptId))
+        } else if (parts.length === 5 && method === 'POST' && parts[4] === 'start') {
+          scripts.startRepeat(bot.id, scriptId)
+        } else if (parts.length === 5 && method === 'POST' && parts[4] === 'stop') {
+          scripts.findAttachment(bot.id, scriptId)
+          scripts.stopRepeat(bot.id, scriptId)
+        } else return sendJson(res, 404, { error: 'script attachment route not found' })
+        return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
+      } catch (err) {
+        if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
+        throw err
+      }
+    }
+
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
@@ -803,6 +904,7 @@ function shutdown(signal) {
   notify('STOPPING=1')
   clearInterval(watchdogTimer)
   clearInterval(schedulerTimer)
+  scripts.cancelAll()
   versionProbes.shutdown()
   botManager.shutdown()
   saveNow()

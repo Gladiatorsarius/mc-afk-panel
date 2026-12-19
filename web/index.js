@@ -297,6 +297,8 @@ app.all('/api/*', requireSession, (req, res) => {
   proxy(req, res, req.originalUrl.slice(4))
 })
 
+app.get('/favicon.ico', (_req, res) => res.status(204).end())
+
 app.use(express.static(path.join(__dirname, 'public'), {
   index: 'index.html',
   setHeaders(res) {
