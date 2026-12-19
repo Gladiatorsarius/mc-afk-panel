@@ -248,6 +248,26 @@ async function main() {
     assert.equal(finalRun.status, 'succeeded')
     assert.deepEqual(finalRun.logs, ['browser run one'])
 
+    // A delayed successful save must not mark newer editor text saved or publishable.
+    let releaseSave
+    let signalSave
+    const saveStarted = new Promise((resolve) => { signalSave = resolve })
+    const holdSave = new Promise((resolve) => { releaseSave = resolve })
+    await page.route(`**/api/scripts/${scriptId}/draft`, async (route) => {
+      signalSave()
+      await holdSave
+      await route.continue()
+    }, { times: 1 })
+    await page.locator('#script-source').fill('log("capture at save")')
+    await page.locator('#script-save').click()
+    await saveStarted
+    await page.locator('#script-source').fill('log("newer unsaved text")')
+    releaseSave()
+    await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Newer edits are not saved'), 'newer edits were not marked unsaved')
+    assert.equal(await page.locator('#script-publish').isDisabled(), true)
+    assert.equal(await page.locator('#script-source').inputValue(), 'log("newer unsaved text")')
+    assert.equal((await socketRequest(socketPath, `/scripts/${scriptId}`)).data.draft.source, 'log("capture at save")')
+
     assert.deepEqual(browserErrors, [], 'browser reported errors')
     console.log('scripts browser test passed; edit/save/publish/run/cancel/rollback work in Chromium')
   } catch (err) {

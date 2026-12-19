@@ -71,6 +71,11 @@ async function main() {
     await Promise.all([initial, stale, chat])
     assert.deepEqual(sent, ['/start', '/extra', 'click:0', '/later'])
 
+    const waits = Array.from({ length: 32 }, () => call('waitForChat', { timeoutMs: 1000 }))
+    await assert.rejects(call('waitForChat', { timeoutMs: 1000 }), { code: 'BUSY' })
+    client.emit('chat', 'Tester', 'wait cap cleared')
+    assert.ok((await Promise.all(waits)).every((entry) => entry.message === 'wait cap cleared'))
+
     client.lastDigTime = Date.now()
     await assert.rejects(call('clickSlot', { token: 2, slot: 36, button: 0, mode: 0 }), { code: 'BUSY' })
     client.lastDigTime = null

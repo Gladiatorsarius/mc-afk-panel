@@ -24,6 +24,7 @@ let selectedScriptId = null
 let scriptDetail = null
 let scriptEditorBaseVersion = 0
 let scriptDraftDirty = false
+let scriptLogPaintPending = false
 let scriptDetailLoadRevision = 0
 let scriptRuns = []
 let selectedRunId = null
@@ -311,7 +312,13 @@ function startEvents() {
     if (data.runId !== selectedRunId || typeof data.line !== 'string') return
     selectedRunLogs.push(data.line)
     if (selectedRunLogs.length > 200) selectedRunLogs.shift()
-    renderScriptLogs()
+    if (activePanel === 'scripts' && !scriptLogPaintPending) {
+      scriptLogPaintPending = true
+      requestAnimationFrame(() => {
+        scriptLogPaintPending = false
+        if (activePanel === 'scripts') renderScriptLogs()
+      })
+    }
   })
 }
 
@@ -1243,12 +1250,13 @@ async function saveScriptDraft() {
   showError($('script-editor-error'), '')
   $('script-editor-status').textContent = ''
   const source = $('script-source').value
+  const selection = scriptDetailLoadRevision
   try {
     const data = await api('/api/scripts/' + encodeURIComponent(id) + '/draft', {
       method: 'PUT',
       body: JSON.stringify({ baseVersion: scriptEditorBaseVersion, source })
     })
-    if (id !== selectedScriptId) return
+    if (id !== selectedScriptId || selection !== scriptDetailLoadRevision) return
     scriptEditorBaseVersion = data.version
     scriptDetail.draft = { version: data.version, source, updatedAt: data.updatedAt }
     const summary = scriptSummaries.find((script) => script.id === id)
@@ -1256,12 +1264,13 @@ async function saveScriptDraft() {
       summary.draftVersion = data.version
       summary.updatedAt = data.updatedAt
     }
-    scriptDraftDirty = false
+    scriptDraftDirty = $('script-source').value !== source
     renderScriptsList()
     renderScriptEditorChrome()
-    $('script-editor-status').textContent = `Draft saved as v${data.version}.`
+    $('script-editor-status').textContent = scriptDraftDirty ?
+      `Draft saved as v${data.version}. Newer edits are not saved.` : `Draft saved as v${data.version}.`
   } catch (err) {
-    if (id !== selectedScriptId) return
+    if (id !== selectedScriptId || selection !== scriptDetailLoadRevision) return
     showError($('script-editor-error'), err.status === 409 ?
       'Draft changed in another tab. Reload the script before saving again.' : err.message)
   }

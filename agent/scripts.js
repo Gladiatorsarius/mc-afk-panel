@@ -15,6 +15,7 @@ const MAX_LOG_LINES = 200
 const MAX_LOG_BYTES = 32 * 1024
 const MAX_LOG_LINE = 512
 const MAX_WAIT_MS = 30000
+const MAX_PENDING_WAITS = 32
 const MAX_CHAT_CHARS = 256
 const MAX_SLOT_INDEX = 64
 const MAX_QUEUED_ACTIONS = 32
@@ -709,6 +710,7 @@ class ScriptSession {
   }
 
   addWaiter(kind, ms) {
+    if (this.waiters.size >= MAX_PENDING_WAITS) throw codedError('BUSY', 'too many pending bot waits')
     return new Promise((resolve, reject) => {
       const waiter = { kind, resolve, reject, timer: null }
       waiter.timer = setTimeout(() => {
