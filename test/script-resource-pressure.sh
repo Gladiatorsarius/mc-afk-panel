@@ -25,5 +25,6 @@ cc -static -O2 -Wall -Wextra -Werror test/script-boundary-fixture.c -o "$fixture
 # extra task or touching 32 MiB in a child. No untrusted script or userns needed.
 systemd-run --user --scope --quiet --collect --unit="$tasks" --property=RuntimeMaxSec=10s \
   --property=TasksMax=1 "$fixture_dir/probe" tasks
+# Keep the observer alive to read the kernel counter after the allocator is killed.
 systemd-run --user --scope --quiet --collect --unit="$memory" --property=RuntimeMaxSec=10s \
-  --property=MemoryMax=25165824 --property=MemorySwapMax=0 --property=TasksMax=4 "$fixture_dir/probe" memory
+  --property=OOMPolicy=continue --property=MemoryMax=25165824 --property=MemorySwapMax=0 --property=TasksMax=4 "$fixture_dir/probe" memory
