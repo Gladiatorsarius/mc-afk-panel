@@ -2,6 +2,7 @@
 
 const mineflayer = require('mineflayer')
 const auth = require('./auth')
+const { watchServerMenu } = require('./server-menu')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
 
@@ -323,6 +324,7 @@ class BotManager {
         return finish(err)
       }
       rt.bot = client
+      watchServerMenu(client, version)
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
