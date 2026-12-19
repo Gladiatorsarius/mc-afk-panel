@@ -78,6 +78,16 @@ class FakeClient extends EventEmitter {
     this.emit('windowOpen', window)
     return window
   }
+  openFourRowWindow() {
+    const registry = require('prismarine-registry')('1.20.4')
+    const Item = require('prismarine-item')(registry)
+    const windows = require('prismarine-windows')(registry)
+    const window = windows.createWindow(++this.windowCounter, 'minecraft:generic_9x4', 'Four-row fixture')
+    window.updateSlot(35, new Item(registry.itemsByName.paper.id, 1))
+    window.updateSlot(71, new Item(registry.itemsByName.cobblestone.id, 3))
+    this.fourRowWindow = this.currentWindow = window
+    this.emit('windowOpen', window)
+  }
   closeWindow() {
     if (!this.currentWindow) return
     const window = this.currentWindow
@@ -87,6 +97,7 @@ class FakeClient extends EventEmitter {
   chat(command) {
     this.chats.push(command)
     if (command === '/open') this.openWindow()
+    else if (command === '/open-four') this.openFourRowWindow()
     else if (command === '/swap') this.openWindow(1)
     else if (command === '/close') this.closeWindow()
     else if (command === '/respawn') {
@@ -113,6 +124,17 @@ class FakeClient extends EventEmitter {
       })
     }
     if (failing('reject-click')) return Promise.reject(new Error('fake click rejected'))
+    const window = this.currentWindow
+    if (window && window === this.fourRowWindow) {
+      if (slot === 35 && button === 0 && mode === 0 && window.slots[slot]?.name === 'paper') {
+        if (window.items().length !== 0 || !window.containerItems().some((item) => item.name === 'cobblestone' && item.count === 3)) {
+          return Promise.reject(new Error('fixture refused to confirm before all items moved'))
+        }
+        this.closeWindow()
+      } else {
+        window.acceptClick({ slot, mouseButton: button, mode, item: window.slots[slot] })
+      }
+    }
     return Promise.resolve()
   }
   look() {}

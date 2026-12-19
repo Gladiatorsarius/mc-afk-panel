@@ -11,6 +11,7 @@ const path = require('node:path')
 const { execFile, execFileSync } = require('node:child_process')
 const exec = promisify(execFile)
 const { SANDBOX_LIMITS, runScript } = require('../agent/script-sandbox')
+const { LARGE_WINDOW_SCRIPT, LARGE_WINDOW_LOG } = require('./large-window-fixture')
 
 const ROOT = path.join(__dirname, '..')
 const NODE = process.execPath
@@ -487,6 +488,12 @@ log('one-done')
     assert.deepEqual(nextRun.logs, ['two'])
     assert.equal(nextRun.revision, 2)
     assert.equal((await api('/state')).data.bots[0].status, 'online')
+
+    const fourRow = await createPublished('Four-row chest', LARGE_WINDOW_SCRIPT)
+    const fourRowRun = await runToEnd(fourRow.id)
+    assert.equal(fourRowRun.status, 'succeeded', JSON.stringify(fourRowRun))
+    assert.deepEqual(fourRowRun.logs, [LARGE_WINDOW_LOG])
+    console.log('four-row chest fixture transferred slot 71 and confirmed paper through the real systemd runner')
 
     // One run per bot, blocked manual commands, and Stop cancels without resuming.
     const longScript = await createPublished('Long', `await new Promise(() => {})`)

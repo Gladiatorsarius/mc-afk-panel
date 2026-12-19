@@ -38,7 +38,7 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 
 Write and publish a script in the **Scripts** library, then open **Bots → your bot → Scripts** to attach it. A **Manual** attachment has a **Run now** button. An **Interval** attachment repeats after you press **Start repeat**; set an integer interval from 100 to 86,400,000 ms (for example, 500 ms). The first tick waits a full interval; later ticks align to a shared schedule. Keep each script to one pass through its work rather than looping in the script. Every trigger starts a normal sandboxed run with the same 30-second cap. A tick is skipped if the bot is busy or all runner slots are in use; missed ticks are never queued.
 
-**Stop repeat** disables future ticks and cancels the current run from that attachment, if there is one. Repeats also stop on a run failure, bot stop/disconnect, or agent restart. Attachments and trigger settings are stored in the panel data directory; saved intervals do not start automatically after a restart. The bot's **Scripts** tab shows its recent runs and logs.
+**Stop repeat** disables future ticks and cancels the current run from that attachment, if there is one. Repeats also stop on a run failure, bot stop/disconnect, or agent restart. Attachments and trigger settings are stored in the panel data directory; saved intervals do not start automatically after a restart. The bot's **Scripts** tab shows its recent runs and logs. Window snapshots and token-bound clicks support up to 90 slots (a six-row chest and the 36 player inventory slots).
 
 ## Scripts runner prerequisites
 

@@ -9,6 +9,7 @@ const path = require('node:path')
 const { spawn } = require('node:child_process')
 const { chromium } = require('playwright')
 const { startFakeStatusServer } = require('./fake-status-server')
+const { LARGE_WINDOW_SCRIPT, LARGE_WINDOW_LOG } = require('./large-window-fixture')
 
 const ROOT = path.join(__dirname, '..')
 const NODE = process.execPath
@@ -381,8 +382,32 @@ async function main() {
 
     }
 
+    // Drive the large fixture from the bot's Run now button. It must see and
+    // actually move a stack at slot 71, then press the paper button.
+    const large = await socketRequest(socketPath, '/scripts', 'POST', { name: 'Four-row chest' })
+    assert.equal(large.status, 201)
+    const largeId = large.data.script.id
+    const largeDraft = await socketRequest(socketPath, `/scripts/${largeId}/draft`, 'PUT', { baseVersion: 1, source: LARGE_WINDOW_SCRIPT })
+    assert.equal(largeDraft.status, 200)
+    assert.equal((await socketRequest(socketPath, `/scripts/${largeId}/publish`, 'POST', { draftVersion: largeDraft.data.version, basePublished: 0 })).status, 200)
+    await botScripts()
+    await waitFor(async () => (await page.locator('#bot-script-library option').filter({ hasText: 'Four-row chest' }).count()) === 1,
+      'four-row fixture not available in the picker')
+    await page.locator('#bot-script-library').selectOption(largeId)
+    await page.getByRole('button', { name: 'Attach script' }).click()
+    await page.locator(`[data-script-attachment="${largeId}"]`).getByRole('button', { name: 'Run now' }).click()
+    const largeRun = await waitFor(async () => {
+      const runs = (await socketRequest(socketPath, '/runs')).data.runs
+      return runs.find((run) => run.scriptId === largeId && run.status !== 'running')
+    }, 'four-row run did not finish')
+    assert.equal(largeRun.status, 'succeeded', JSON.stringify(largeRun))
+    assert.deepEqual((await socketRequest(socketPath, `/runs/${largeRun.id}`)).data.run.logs, [LARGE_WINDOW_LOG])
+    await page.getByRole('button', { name: `Open run ${largeRun.id}`, exact: true }).click()
+    await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded') &&
+      (await page.locator('#script-log-output').textContent()).includes(LARGE_WINDOW_LOG), 'four-row result missing in the UI run details')
+
     assert.deepEqual(browserErrors, [], 'browser reported errors')
-    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, restart persistence, 320/390px layout`)
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, restart persistence, 320/390px layout, four-row high-slot transfer`)
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

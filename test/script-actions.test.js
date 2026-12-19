@@ -79,6 +79,30 @@ async function main() {
     client.lastDigTime = Date.now()
     await assert.rejects(call('clickSlot', { token: 2, slot: 36, button: 0, mode: 0 }), { code: 'BUSY' })
     client.lastDigTime = null
+
+    const closedOverWindow = client.currentWindow
+    const originalBinding = rt.windowBinding
+    const largeSlots = Array(90).fill(null)
+    largeSlots[89] = { name: 'cobblestone', count: 3 }
+    client.currentWindow = { id: 1, slots: largeSlots }
+    rt.windowBinding = { window: client.currentWindow, generation: 1, id: 1, token: 3 }
+    const largeClick = (slot) => call('clickSlot', { token: 3, slot, button: 0, mode: 1 })
+    const largeSnapshot = (await call('snapshot', {})).window
+    assert.equal(largeSnapshot.slots.length, 90)
+    assert.deepEqual(largeSnapshot.slots[89], { name: 'cobblestone', count: 3, slot: 89, displayName: '' })
+    assert.equal((await call('waitForWindow', {})).slots.length, 90)
+    await largeClick(89)
+    assert.equal(sent.at(-1), 'click:89')
+    largeSlots.push({ name: 'out_of_scope', count: 1 })
+    assert.equal((await call('snapshot', {})).window.slots.length, 90)
+    await assert.rejects(largeClick(90), { code: 'INVALID_PARAMS' })
+    await assert.rejects(largeClick(-1), { code: 'INVALID_PARAMS' })
+    client.currentWindow = closedOverWindow
+    rt.windowBinding = originalBinding
+    await assert.rejects(largeClick(89), { code: 'STALE_WINDOW' })
+    await assert.rejects(call('clickSlot', { token: 2, slot: 89, button: 0, mode: 1 }), { code: 'INVALID_PARAMS' })
+    assert.equal(sent.includes('click:90'), false)
+
     const held = heldClick()
     client.clickWindow = () => held.promise
     const inflight = call('clickSlot', { token: 2, slot: 0, button: 0, mode: 0 })
@@ -102,7 +126,7 @@ async function main() {
   }
 }
 
-main().then(() => console.log('script startup and action ordering tests passed')).catch((err) => {
+main().then(() => console.log('script startup, action ordering, and six-row window bounds passed')).catch((err) => {
   console.error(err)
   process.exitCode = 1
 })

@@ -21,7 +21,8 @@ const MAX_LOG_LINE = 512
 const MAX_WAIT_MS = 30000
 const MAX_PENDING_WAITS = 32
 const MAX_CHAT_CHARS = 256
-const MAX_SLOT_INDEX = 64
+// A six-row chest has 54 container slots plus 36 player slots.
+const MAX_WINDOW_SLOTS = 90
 const MAX_QUEUED_ACTIONS = 32
 // Mineflayer 4.39.1 delays some clicks for 500ms after digging, before it selects the window.
 const CLICK_DIG_COOLDOWN_MS = 500
@@ -127,7 +128,7 @@ function itemJson(item, fallbackSlot) {
 
 function slotsJson(slots) {
   if (!Array.isArray(slots)) return []
-  return slots.slice(0, MAX_SLOT_INDEX).map((item, index) => itemJson(item, index))
+  return slots.slice(0, MAX_WINDOW_SLOTS).map((item, index) => itemJson(item, index))
 }
 
 function inventoryJson(client) {
@@ -1036,7 +1037,7 @@ class ScriptSession {
       if (!Number.isInteger(token) || !Number.isInteger(slot) || !Number.isInteger(button) || !Number.isInteger(mode)) {
         throw codedError('INVALID_PARAMS', 'clickSlot requires integer token, slot, button and mode')
       }
-      if (slot < 0 || slot >= MAX_SLOT_INDEX || button < 0 || button > 2 || mode < 0 || mode > 6) {
+      if (slot < 0 || slot >= MAX_WINDOW_SLOTS || button < 0 || button > 2 || mode < 0 || mode > 6) {
         throw codedError('INVALID_PARAMS', 'clickSlot arguments are out of range')
       }
       return this.queueAction(() => {
