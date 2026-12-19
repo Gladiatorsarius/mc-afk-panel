@@ -63,6 +63,16 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
 
+### Browser push alerts
+
+Open **Notifications** in the panel on each Chrome or Firefox browser you want to use, choose **Turn on alerts**, and allow the browser permission. Use **Send a test** to check that browser. On Android, Chrome can receive alerts without installing an app or keeping the tab open. The OS must allow the browser to show notifications.
+
+- Alerts are sent when a bot needs a fresh Microsoft login or stops after a terminal error. Transient retries continue as before and do not send alerts. Job completion is available to the agent as `pushAlerts.publish('jobCompleted')`; it emits no alerts until a scheduler or script runner calls it.
+- Alerts use generic text on the lock screen: no bot or account names, sign-in codes, or server error text. A burst of events is grouped briefly. Tapping an alert opens the panel.
+- **Turn off alerts** removes the current browser. **Sign out** removes that browser's registration; **Sign out everywhere** removes all of them. Automatic session expiry does not stop alerts. To stop them without opening mc-panel, block notifications for the site in the browser.
+- A secure origin is required: `http://localhost:3005` works on the device with the SSH tunnel. A phone connecting to an address on another device needs HTTPS. If you already run a trusted TLS reverse proxy, keep the panel bound to loopback, forward the public `Host` and original `Origin` headers, and set `PANEL_SECURE=1` and `PANEL_HTTPS_ORIGIN=https://<your-panel-host>` on `panel-web` (no trailing slash). That permits exactly that HTTPS origin; it does not add TLS or change the listener. Keep the proxy private like the SSH tunnel; these settings do not make the panel safe for unrestricted public access.
+- No separate messaging service account is needed. The agent sends encrypted Web Push directly to the browser's relay (Google for Chrome, Mozilla for Firefox) and needs outbound HTTPS to it. The agent must be running to send bot alerts. Keep `data/push-vapid.json` when backing up; replacing the key requires browsers to subscribe again.
+
 ### Rules the panel enforces
 
 - One account can run on several different servers. The same account on the **same host:port** is refused, because the two bots would kick each other.
@@ -103,7 +113,7 @@ The agent sends systemd READY/WATCHDOG messages using the short-lived `systemd-n
 PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends every session
 ```
 
-- Rotating the password writes a new `session-secret`, so all existing browser sessions drop immediately. Existing bots keep running.
+- Rotating the password writes a new `session-secret` and removes push registrations. Existing browser sessions drop immediately; bots keep running.
 - Sessions are server-side records in `data/sessions.json`: they expire after 24 hours idle or 7 days absolute, **Sign out** deletes the current session, and **Sign out everywhere** deletes all of them.
 - **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret`, `sessions.json`, `login-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
 - **Reset:** stop both units, move `data/` aside (or delete it), run `npm run set-password`, start both units. The panel comes back empty; old bots are not restored.
@@ -120,11 +130,13 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 | `data/sessions.json` | server-side sessions with creation and last-seen times, 0600 |
 | `data/login-attempts.json` | per-IP failed-login counters and lock expiries, 0600 |
 | `data/security.log` | login failures, lockouts, and successes (JSON lines), 0600 |
+| `data/push-vapid.json` | Web Push public/private keys, 0600 |
+| `data/push-devices/` | Active browser push subscriptions, each 0600 |
 | `data/agent.sock` | agent unix socket, 0600 |
 
 ### Environment overrides
 
-`PANEL_DATA_DIR` (data directory), `PANEL_PORT` (default 3005), `PANEL_SOCKET` (default `data/agent.sock`), `PANEL_SECURE=1` (mark the cookie `Secure` when a TLS proxy is in front), `PANEL_PASSWORD` (non-interactive password setup only).
+`PANEL_DATA_DIR` (data directory), `PANEL_PORT` (default 3005), `PANEL_SOCKET` (default `data/agent.sock`), `PANEL_SECURE=1` (mark cookies `Secure` behind a TLS proxy), `PANEL_HTTPS_ORIGIN` (optional exact HTTPS origin behind that proxy), `PANEL_PASSWORD` (non-interactive password setup only).
 
 ## Troubleshooting
 
