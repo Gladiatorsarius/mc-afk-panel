@@ -12,7 +12,7 @@
     "web": "node web/index.js",
     "set-password": "node scripts/set-password.js",
     "test": "npm run test:unit && npm run test:scripts:systemd",
-    "test:unit": "node test/versions.test.js && node test/version-probe.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/ui-state.test.js && node test/security.test.js && node test/public-origin.test.js && node test/session-stream.test.js && node test/password.test.js && node test/panel.test.js && node test/script-actions.test.js && node test/script-attachments.test.js",
+    "test:unit": "node test/versions.test.js && node test/version-probe.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/ui-state.test.js && node test/security.test.js && node test/public-origin.test.js && node test/session-stream.test.js && node test/password.test.js && node test/panel.test.js && node test/script-actions.test.js && node test/script-attachments.test.js && node test/chat-history.test.js",
     "test:scripts:systemd": "node test/scripts.test.js",
     "build:script-guard": "cc -static -O2 -Wall -Wextra -Werror deploy/panel-script-guard.c -o agent/.panel-script-guard",
     "test:browser": "node test/browser.test.js"

@@ -353,8 +353,27 @@ a { color: var(--accent); }
   .top .brand-mark { flex: 0 0 24px; height: 24px; }
   .top button { padding: 8px 7px; font-size: 12px; }
   .tabs { gap: clamp(9px, 4vw, 22px); }
+  .tabs[aria-label="Bot workspace"] { flex-wrap: wrap; row-gap: 0; }
 }
 @media (max-width: 360px) {
   .top { flex-wrap: wrap; }
   .top .agent { white-space: nowrap; }
 }
+
+.history-filter {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+  align-items: end;
+}
+.history-filter label { margin-bottom: 0; }
+.history-entries { padding: 0; list-style: none; }
+.history-entries li {
+  display: grid;
+  gap: .25rem;
+  padding: .55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.history-entries time { font-size: .8rem; color: var(--muted); }
+.history-entries span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.history-controls { flex-wrap: wrap; }

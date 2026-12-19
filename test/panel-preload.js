@@ -151,6 +151,16 @@ class FakeClient extends EventEmitter {
 
 mineflayer.createBot = (options) => {
   const client = new FakeClient(options)
+  if (failing('chat-history')) {
+    client.player = { uuid: '9C96BE49-98F5-40AD-8A08-2D709EB0994A' }
+    client.once('spawn', () => queueMicrotask(() => {
+      const send = (text, position, sender) => client.emit('message', { toString: () => text }, position, sender)
+      send('Incoming Zürich <b>text</b>', 'chat', 'other-player')
+      send('System notice token=secret-example', 'system')
+      send('Action bar should be ignored', 'game_info')
+      send('Own message should be ignored', 'chat', '9c96be4998f540ad8a082d709eb0994a')
+    }))
+  }
   if (failing('probe-hold')) {
     const timer = setInterval(() => {
       if (failing('probe-hold')) return

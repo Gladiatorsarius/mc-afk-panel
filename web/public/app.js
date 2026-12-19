@@ -111,6 +111,7 @@ function showPanel(name) {
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
   if (name === 'scripts') loadScriptsPanel()
   if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
+  if (!historyVisible()) resetHistory()
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -130,10 +131,12 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'scripts', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'scripts', 'console', 'history', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
 }
 
 function selectBotTab(name) {
+  if (name !== 'history') resetHistory()
+  const openingHistory = name === 'history' && activeBotTab !== name
   activeBotTab = name
   renderBotTabs()
   if (name === 'console' && selectedBotId) loadLogs(selectedBotId)
@@ -142,6 +145,7 @@ function selectBotTab(name) {
     renderAttachments()
     loadBotScripts()
   }
+  if (openingHistory) loadHistory()
 }
 
 for (const button of document.querySelectorAll('[data-bot-tab]')) {
@@ -175,6 +179,7 @@ function selectBot(id) {
 
 $('back-to-bots').addEventListener('click', () => {
   botDetailOpen = false
+  resetHistory()
   renderBotNavigation(bots)
   renderBotDetail()
 })
@@ -201,6 +206,8 @@ async function checkSession() {
 }
 
 function showLogin() {
+  activeBotTab = 'overview'
+  resetHistory()
   $('login-view').hidden = false
   $('app-view').hidden = true
   $('logout').hidden = true
@@ -401,6 +408,7 @@ function renderSettings(bot) {
   $('extra-commands').value = settings.extraCommands.join('\n')
   $('anti-idle').checked = settings.antiIdle
   $('detailed-logs').checked = settings.detailedLogs
+  $('save-chat-history').checked = settings.saveChatHistory === true
   $('webhook-enabled').checked = !!settings.webhookUrl
   $('webhook-url').value = settings.webhookUrl
   toggleSettingFields()
@@ -432,6 +440,7 @@ $('settings-form').addEventListener('submit', async (event) => {
         extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
         antiIdle: $('anti-idle').checked,
         detailedLogs: $('detailed-logs').checked,
+        saveChatHistory: $('save-chat-history').checked,
         webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
       })
     })
@@ -611,6 +620,7 @@ async function refresh() {
     if (selectedBotId && !bots.some((bot) => bot.id === selectedBotId)) {
       selectedBotId = null
       botDetailOpen = false
+      resetHistory()
       settingsDirty = false
       settingsEditRevision += 1
     }
@@ -850,6 +860,9 @@ function renderBotDetail() {
   $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
   $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
   $('bot-console-output').textContent = (logLines.get(bot.id) || []).join('\n')
+  $('history-capture').textContent = bot.settings.saveChatHistory ?
+    'Recording incoming chat. The newest 5,000 messages are kept on this host.' :
+    'Recording is off. Enable Save incoming chat in Bot settings to record new messages.'
   if (!settingsDirty) renderSettings(bot)
   renderBotTabs()
 }
@@ -881,6 +894,91 @@ async function loadLogs(id) {
     showError($('bot-error'), err.message)
   }
 }
+
+// ---- saved chat ------------------------------------------------------------
+
+let historyRequest = null
+let historyFilter = new URLSearchParams()
+let historyBefore = null
+const historyTime = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
+
+function historyVisible() {
+  return activePanel === 'bots' && botDetailOpen && activeBotTab === 'history' && !!selectedBotId
+}
+
+function resetHistory() {
+  historyRequest?.abort()
+  historyRequest = null
+  historyFilter = new URLSearchParams()
+  historyBefore = null
+  $('history-filter').reset()
+  $('history-entries').replaceChildren()
+  $('history-status').textContent = ''
+  showError($('history-error'), '')
+  $('history-older').disabled = true
+}
+
+async function loadHistory(before = null) {
+  if (!historyVisible()) return
+  historyRequest?.abort()
+  const request = new AbortController()
+  historyRequest = request
+  const botId = selectedBotId
+  const params = new URLSearchParams(historyFilter)
+  if (before !== null) params.set('before', before)
+  $('history-entries').replaceChildren()
+  $('history-status').textContent = 'Loading saved chat…'
+  showError($('history-error'), '')
+  $('history-older').disabled = true
+  const timeout = setTimeout(() => request.abort(), 5000)
+  try {
+    const data = await api('/api/bots/' + encodeURIComponent(botId) + '/chat-history?' + params, { signal: request.signal })
+    if (historyRequest !== request || !historyVisible() || botId !== selectedBotId) return
+    historyBefore = data.before
+    const entries = data.entries.map((entry) => {
+      const at = new Date(entry.at)
+      return el('li', {}, [
+        el('time', { datetime: at.toISOString(), text: historyTime.format(at) }),
+        el('span', { text: entry.text })
+      ])
+    })
+    $('history-entries').replaceChildren(...entries)
+    $('history-older').disabled = data.before === null
+    $('history-status').textContent = entries.length ?
+      `${entries.length} ${entries.length === 1 ? 'message' : 'messages'} · newest first` :
+      (params.size ? 'No saved messages match. Try a wider time range or refresh newest.' : 'No saved chat yet.')
+    if (data.incomplete) showError($('history-error'), 'Some messages could not be saved since the agent started.')
+    if (before !== null) $('history-status').focus()
+  } catch (err) {
+    if (historyRequest !== request) return
+    if (err.status === 401) return showLogin()
+    $('history-status').textContent = ''
+    showError($('history-error'), request.signal.aborted ? 'Saved chat timed out. Try again.' : err.message)
+    // Keep the previous cursor so the same older page can be retried.
+    $('history-older').disabled = before === null
+  } finally {
+    clearTimeout(timeout)
+    if (historyRequest === request) historyRequest = null
+  }
+}
+
+$('history-filter').addEventListener('submit', (event) => {
+  event.preventDefault()
+  const params = new URLSearchParams()
+  const q = $('history-search').value.trim()
+  if (q) params.set('q', q)
+  for (const key of ['from', 'to']) {
+    const value = $('history-' + key).value
+    if (value) params.set(key, new Date(value).getTime())
+  }
+  historyFilter = params
+  historyBefore = null
+  loadHistory()
+})
+$('history-newest').addEventListener('click', () => loadHistory())
+$('history-older').addEventListener('click', () => {
+  if (historyBefore !== null) loadHistory(historyBefore)
+})
 
 async function bulkAction(action) {
   showError($('bot-error'), '')
@@ -936,14 +1034,16 @@ async function botAction(bot, action) {
 }
 
 async function removeBot(bot) {
-  if (!confirm(`Remove bot “${bot.name}”?`)) return
+  if (!confirm(`Remove bot “${bot.name}” and its saved chat?`)) return
   showError($('bot-error'), '')
   try {
-    await api('/api/bots/' + encodeURIComponent(bot.id), { method: 'DELETE' })
+    const result = await api('/api/bots/' + encodeURIComponent(bot.id), { method: 'DELETE' })
+    if (result.historyRemoved === false) showError($('bot-error'), 'Bot removed. Saved chat cleanup is pending; check the agent logs.')
     logLines.delete(bot.id)
     if (selectedBotId === bot.id) {
       selectedBotId = null
       botDetailOpen = false
+      resetHistory()
       settingsDirty = false
       settingsEditRevision += 1
     }

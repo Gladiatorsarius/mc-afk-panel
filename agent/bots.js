@@ -54,13 +54,14 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, emit, probes }) {
+  constructor({ state, saveNow, save, changed, log, emit, probes, archiveChat }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
     this.changed = changed
     this.log = log
     this.emit = emit
+    this.archiveChat = archiveChat
     this.probes = probes || null
     this.runtimes = new Map()
     this.shuttingDown = false
@@ -382,6 +383,17 @@ class BotManager {
         if (bot.settings.detailedLogs && username !== client.username) {
           this.logBot(bot, `<${username}> ${message}`)
         }
+      })
+
+      if (this.archiveChat) client.on('message', (message, position, sender) => {
+        if (rt.bot !== client || bot.settings.saveChatHistory !== true) return
+        if (position !== 'chat' && position !== 'system') return
+        const ownId = client.player?.uuid || client._client?.uuid
+        if (typeof sender === 'string' && typeof ownId === 'string' &&
+            sender.replaceAll('-', '').toLowerCase() === ownId.replaceAll('-', '').toLowerCase()) return
+        let text
+        try { text = (message.unsigned || message).toString() } catch { return }
+        this.archiveChat(bot.id, text)
       })
 
       client.once('spawn', () => {

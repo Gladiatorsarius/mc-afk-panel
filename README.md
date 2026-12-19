@@ -1,12 +1,12 @@
 # mc-panel
 
-Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No database, Docker, Bedrock, live view, map, or per-bot workers. Only the optional Scripts runner needs a native guard build.
+Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No external database, Docker, Bedrock, live view, map, or per-bot workers. Only the optional Scripts runner needs a native guard build.
 
 See [PLAN.md](PLAN.md) for the locked architecture and phase plan, and `reports/` for verification evidence and unverified items.
 
 ## Requirements
 
-- Ubuntu with Node 22 (the units use `/home/paul/.local/node22/bin/node`).
+- Ubuntu with Node 22.13 or newer in the Node 22 series (the units use `/home/paul/.local/node22/bin/node`).
 - A Microsoft account with Minecraft Java for each bot account.
 - A systemd user session with linger enabled for start-at-boot behavior.
 - Optional host steps that need root: a swapfile and persistent journald. They are listed in [PLAN.md](PLAN.md) §11; the panel runs without them.
@@ -61,6 +61,14 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
 5. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
 6. Select a bot and open **Bot settings** to configure only that bot. The version dropdown defaults to **Auto**; an explicit choice is available only after that bot's server accepted it in a completed probe. Its console and overview are in the same workspace.
 
+### Catch up on saved chat
+
+1. For a bot you want to record, enable **Save incoming chat for this bot** in **Bot settings** and save. It is off by default and separate from Detailed Logs. Only new messages are captured.
+2. Open that bot’s **Chat history** tab, even if it is stopped. Enter text and/or a local time range and select **Search**. The start is inclusive, the end is exclusive, and text matching is case-insensitive across all retained messages.
+3. Use **Older messages** to page back. **Refresh newest** rereads the newest page matching the last search. History is separate from the live Console and does not poll automatically.
+
+The agent keeps the newest 5,000 records per opted-in bot, up to 1,024 UTF-16 units per message, in a local SQLite file. It records chat and notices received from Minecraft, excluding action-bar overlays and messages identified as coming from the bot itself. The panel does not archive submitted commands; a Minecraft server can reflect a command in a notice it sends back. Records are committed about once per second and on normal agent shutdown, so an abrupt termination can lose the uncommitted batch. Disabling recording leaves existing history readable. Removing a bot removes its history from the active database; copies in backups are separate.
+
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
 
 ### Rules the panel enforces
@@ -105,7 +113,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 
 - Rotating the password writes a new `session-secret`, so all existing browser sessions drop immediately. Existing bots keep running.
 - Sessions are server-side records in `data/sessions.json`: they expire after 24 hours idle or 7 days absolute, **Sign out** deletes the current session, and **Sign out everywhere** deletes all of them.
-- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret`, `sessions.json`, `login-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
+- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `chat-history.sqlite` (if used), `auth/<id>/` token caches, `password.json`, `session-secret`, `sessions.json`, `login-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
 - **Reset:** stop both units, move `data/` aside (or delete it), run `npm run set-password`, start both units. The panel comes back empty; old bots are not restored.
 - **Uninstall:** `systemctl --user disable --now panel-agent panel-web`, delete the two unit files, `systemctl --user daemon-reload`, remove the directory.
 
@@ -120,6 +128,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 | `data/sessions.json` | server-side sessions with creation and last-seen times, 0600 |
 | `data/login-attempts.json` | per-IP failed-login counters and lock expiries, 0600 |
 | `data/security.log` | login failures, lockouts, and successes (JSON lines), 0600 |
+| `data/chat-history.sqlite` | local saved chat, if used, 0600; may contain private player messages |
 | `data/agent.sock` | agent unix socket, 0600 |
 
 ### Environment overrides
