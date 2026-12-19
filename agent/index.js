@@ -19,6 +19,7 @@ const SOCKET_PATH = process.env.PANEL_SOCKET || path.join(DATA_DIR, 'agent.sock'
 const NOTIFY_SOCKET = process.env.NOTIFY_SOCKET
 
 const startedAt = Date.now()
+const MAX_FAVORITES = 20
 
 // ---- logging ---------------------------------------------------------------
 
@@ -82,6 +83,12 @@ function loadState() {
 
 const state = loadState()
 migrateBotSettings(state)
+if (!isNewerState(state)) {
+  for (const server of state.servers) {
+    const favorites = Array.isArray(server.favoriteCommands) ? server.favoriteCommands : []
+    server.favoriteCommands = [...new Set(favorites.slice(0, MAX_FAVORITES).map(favoriteText).filter(Boolean))]
+  }
+}
 let saveTimer = null
 let readOnlyLogged = false
 
@@ -402,6 +409,12 @@ function cleanCommand(value, required = false) {
   return command
 }
 
+function favoriteText(value) {
+  if (typeof value !== 'string' || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)) return ''
+  const text = value.trim()
+  return text.length <= 256 ? text : ''
+}
+
 // ---- HTTP API on the unix socket ------------------------------------------
 
 function health() {
@@ -500,6 +513,7 @@ async function route(req, res) {
         lastPing: null,
         lastError: null,
         versionCheck: defaultVersionCheck(),
+        favoriteCommands: [],
         createdAt: Date.now()
       }
       state.servers.push(server)
@@ -560,6 +574,31 @@ async function route(req, res) {
       saveNow()
       stateChanged()
       return sendJson(res, 200, { server })
+    }
+
+    if (parts.length === 3 && parts[2] === 'favorite-commands' && method === 'PATCH') {
+      const body = await readJson(req)
+      const server = findServer(parts[1]) // Recheck after awaiting the request body.
+      if (!server) return sendJson(res, 404, { error: 'server not found' })
+      if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
+      const command = favoriteText(body?.command)
+      if (!command || typeof body?.favorite !== 'boolean') {
+        return sendJson(res, 400, { error: 'provide a single-line command (1–256 characters) and a favorite flag' })
+      }
+      const previous = server.favoriteCommands
+      const exists = previous.includes(command)
+      if (exists === body.favorite) return sendJson(res, 200, { favoriteCommands: previous })
+      if (body.favorite && previous.length >= MAX_FAVORITES) {
+        return sendJson(res, 409, { error: 'remove a favorite before adding another (maximum 20 per server)' })
+      }
+      server.favoriteCommands = body.favorite ? [...previous, command] : previous.filter((item) => item !== command)
+      if (!saveNow().committed) {
+        server.favoriteCommands = previous
+        save() // Requeue any unrelated pending state save canceled by saveNow().
+        return sendJson(res, 500, { error: 'could not save favorite commands' })
+      }
+      sseBroadcast('state', { at: Date.now() })
+      return sendJson(res, 200, { favoriteCommands: server.favoriteCommands })
     }
 
     if (parts.length === 3 && parts[2] === 'probe-versions' && server && method === 'POST') {

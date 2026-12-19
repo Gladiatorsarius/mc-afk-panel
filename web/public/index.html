@@ -132,9 +132,20 @@
 
             <section id="bot-tab-console" class="card tab-panel" role="tabpanel" hidden>
               <h3>Console</h3>
-              <form id="detail-command-form" class="row console-command">
-                <input id="detail-command-text" aria-label="Command for selected bot" placeholder="Send a chat command to this bot" required maxlength="256">
-                <button type="submit">Send</button>
+              <form id="detail-command-form" class="favorite-composer">
+                <label for="detail-command-favorites">Favorite commands <span class="muted" id="favorite-server"></span></label>
+                <select id="detail-command-favorites" aria-describedby="favorite-help" disabled>
+                  <option value="">No favorites yet</option>
+                </select>
+                <p class="muted small" id="favorite-help">Pick a favorite to fill the command below. It only sends when you press Send.</p>
+                <label for="detail-command-text">Command for <strong id="command-bot-name">selected bot</strong></label>
+                <textarea id="detail-command-text" placeholder="/home" rows="2" required maxlength="256" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+                <div class="favorite-actions">
+                  <button id="detail-command-send" type="submit">Send</button>
+                  <button id="favorite-toggle" type="button" class="ghost" disabled>Add favorite</button>
+                </div>
+                <p class="muted small" id="detail-command-status" role="status"></p>
+                <p class="error small" id="detail-command-error" role="alert"></p>
               </form>
               <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
             </section>

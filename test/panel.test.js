@@ -174,7 +174,7 @@ async function testNewerStateWritesBlocked() {
     version: 4,
     settings: { staggerMs: 4321, futureGlobal: { keep: true } },
     accounts: [],
-    servers: [],
+    servers: [{ id: 'future-server', host: '127.0.0.1', port: 25565, favoriteCommands: ['/future'] }],
     bots: [{
       id: 'future-bot',
       name: 'Future',
@@ -212,7 +212,13 @@ async function testNewerStateWritesBlocked() {
     })
     assert.equal(res.status, 409, res.text)
     assert.match(res.data.error, /newer settings format/)
+    const favorite = await request({
+      socketPath, path: '/servers/future-server/favorite-commands', method: 'PATCH',
+      body: { command: '/changed', favorite: true }
+    })
+    assert.equal(favorite.status, 409, favorite.text)
     const stateRes = await request({ socketPath, path: '/state', headers: { 'x-panel-session-id': 'verified-test-session' } })
+    assert.deepEqual(stateRes.data.servers[0].favoriteCommands, ['/future'])
     assert.equal(stateRes.data.bots[0].joinCommand, '/future')
     assert.deepEqual(stateRes.data.bots[0].settings.futureBot, { keep: true })
   } finally {
@@ -248,6 +254,9 @@ async function testPanel() {
     ],
     servers: [{
       id: 'server', name: 'Fake server', host: '127.0.0.1', port: fakeServer.port,
+      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now
+    }, {
+      id: 'other-server', name: 'Separate profile', host: '127.0.0.1', port: fakeServer.port,
       version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now
     }],
     bots: [{
@@ -353,6 +362,48 @@ async function testPanel() {
     assert.equal(profile.label, 'Custom profile label', 'sign-in overwrote a custom label')
 
     fs.writeFileSync(path.join(control, 'probe-hold'), '')
+    const favoritePath = '/api/servers/server/favorite-commands'
+    const changeFavorite = (command, favorite, options = {}) => request({
+      port, path: favoritePath, method: 'PATCH', cookie: cookieA, body: { command, favorite }, ...options
+    })
+    assert.deepEqual((await state(port, cookieA)).servers.map((server) => server.favoriteCommands), [[], []])
+    assert.equal((await changeFavorite('/home', true, { cookie: undefined })).status, 401)
+    assert.equal((await changeFavorite('/home', true, { headers: { origin: 'https://other.invalid' } })).status, 403)
+    for (const command of ['', ['foo'], '/one\n/two', '/one\u2028/two', '/one\0', 'x'.repeat(257)]) {
+      assert.equal((await changeFavorite(command, true)).status, 400)
+    }
+    assert.equal((await changeFavorite('/home', 'true')).status, 400)
+    assert.equal((await changeFavorite('/home', true, { path: '/api/servers/unknown/favorite-commands' })).status, 404)
+
+    const saves = await Promise.all([changeFavorite('  /home  ', true), changeFavorite('/status', true, { cookie: cookieB })])
+    for (const save of saves) assert.equal(save.status, 200, save.text)
+    const savedFavorites = (await state(port, cookieB)).servers[0].favoriteCommands
+    assert.deepEqual(savedFavorites.slice().sort(), ['/home', '/status'])
+    assert.deepEqual((await changeFavorite('/home', true)).data.favoriteCommands, savedFavorites, 'duplicate changed the list')
+    const otherPath = '/api/servers/other-server/favorite-commands'
+    assert.equal((await changeFavorite('/lobby', true, { path: otherPath })).status, 200)
+    assert.deepEqual((await state(port, cookieA)).servers.map((server) => server.favoriteCommands), [savedFavorites, ['/lobby']])
+    for (let i = 0; i < 18; i++) assert.equal((await changeFavorite('/favorite-' + i, true)).status, 200)
+    assert.equal((await changeFavorite('/over-capacity', true)).status, 409)
+
+    const diskBeforeFavoriteFailure = fs.readFileSync(stateFile, 'utf8')
+    fs.writeFileSync(path.join(control, 'fail-rename'), '')
+    try {
+      const failedRemove = await changeFavorite('/status', false)
+      assert.equal(failedRemove.status, 500, failedRemove.text)
+      assert.equal((await state(port, cookieA)).servers[0].favoriteCommands.length, 20)
+      assert.ok((await state(port, cookieA)).servers[0].favoriteCommands.includes('/status'))
+      assert.equal(fs.readFileSync(stateFile, 'utf8'), diskBeforeFavoriteFailure)
+    } finally {
+      fs.rmSync(path.join(control, 'fail-rename'))
+    }
+    const removedFavorite = await changeFavorite('/status', false)
+    assert.equal(removedFavorite.status, 200, removedFavorite.text)
+    assert.equal(removedFavorite.data.favoriteCommands.length, 19)
+    assert.ok(!removedFavorite.data.favoriteCommands.includes('/status'))
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).servers[0].favoriteCommands, removedFavorite.data.favoriteCommands)
+    assert.equal(botState(await state(port, cookieA)).joinCommand, '/join', 'favorites changed the on-join command')
+
     let probe = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
     assert.equal(probe.status, 202, probe.text)
     await waitFor(async () => {
@@ -476,7 +527,7 @@ async function testPanel() {
     assert.equal(logEntries.filter((entry) => entry.event === 'login_locked').length, 1, 'lockout must be logged once')
     assert.equal(logEntries.some((entry) => entry.ip === '127.0.0.1'), true, 'logs must record the socket IP')
 
-    console.log('panel integration tests passed; sessions/probes/settings are isolated and atomic, limiter resists header spoofing, security log is private')
+    console.log('panel integration tests passed; sessions/probes/settings and server favorites are isolated and atomic, limiter resists header spoofing, security log is private')
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err
