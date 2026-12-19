@@ -542,7 +542,7 @@ class ScriptManager {
           this.stopRepeat(botId, scriptId)
           continue
         }
-        if (rt.scriptRun || rt.scriptReservation || rt.startupGeneration !== rt.connectionGeneration ||
+        if (rt.scriptRun || rt.scriptReservation || rt.manualMenuClick === rt.bot || rt.startupGeneration !== rt.connectionGeneration ||
             this.activeRunCount() >= this.maxConcurrent || this.hasUnfinishedRun(botId)) continue
         try {
           this.startRun(scriptId, botId, repeat)
@@ -648,6 +648,7 @@ class ScriptManager {
       throw conflictError('this bot is waiting for the previous script run to finish')
     }
     if (rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
+    if (rt.manualMenuClick === rt.bot) throw conflictError('this bot is waiting for a manual menu click to finish')
     if (rt.startupGeneration !== rt.connectionGeneration) throw conflictError('bot is still running startup commands')
     if (this.activeRunCount() >= this.maxConcurrent) throw httpError(429, 'too many script runs are active')
 
