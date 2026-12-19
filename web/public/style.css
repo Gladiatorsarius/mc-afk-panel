@@ -269,3 +269,21 @@ a { color: var(--accent); }
   .item { flex-wrap: wrap; }
   .settings-footer p { max-width: none; }
 }
+
+.history-filter {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+  align-items: end;
+}
+.history-filter label { margin-bottom: 0; }
+.history-entries { padding: 0; list-style: none; }
+.history-entries li {
+  display: grid;
+  gap: .25rem;
+  padding: .55rem 0;
+  border-bottom: 1px solid var(--line);
+}
+.history-entries time { font-size: .8rem; color: var(--muted); }
+.history-entries span { white-space: pre-wrap; overflow-wrap: anywhere; }
+.history-controls { flex-wrap: wrap; }
