@@ -157,12 +157,7 @@ async function nativeBoundaries(temp) {
     assert.match(result.stdout, /chroot hid the existing host path; runner namespace could not reach the host loopback fixture/)
   } finally { await new Promise((resolve) => listener.close(resolve)) }
 
-  if (process.env.PANEL_SCRIPT_DISPOSABLE_PRESSURE_TEST === '1') {
-    assert.match((await run(scope(), ['TasksMax=1'], [fixture, 'tasks'])).stdout, /kernel tasks ceiling refused/)
-    assert.match((await run(scope(), ['MemoryMax=25165824', 'MemorySwapMax=0', 'TasksMax=4'], [fixture, 'memory'])).stdout, /kernel memory ceiling counted/)
-  } else {
-    console.log('Resource-pressure counters not exercised; enable only on a disposable test guest.')
-  }
+  console.log('Resource-pressure counters are a separate disposable-CI test.')
 }
 
 function ctl(...args) {

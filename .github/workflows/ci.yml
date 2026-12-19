@@ -27,8 +27,10 @@ jobs:
           export XDG_RUNTIME_DIR="/run/user/$uid"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           test -S "$XDG_RUNTIME_DIR/bus"
-          printf '%s\n' "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" "PANEL_SCRIPT_DISPOSABLE_PRESSURE_TEST=1" >> "$GITHUB_ENV"
+          printf '%s\n' "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
           systemd-run --user --scope --quiet --collect -p MemoryMax=268435456 -p MemorySwapMax=0 -p TasksMax=32 /usr/bin/true
+      - name: Verify native cgroup resource pressure counters
+        run: bash test/script-resource-pressure.sh
       - name: Check user namespaces in a real disposable scope
         id: script-namespaces
         run: |
@@ -38,8 +40,8 @@ jobs:
           elif [[ "$out" == 'unshare: write failed /proc/self/uid_map: Operation not permitted' ]]; then
             printf '%s\n' "$out"
             echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Scripts systemd, resource-pressure, and browser suites SKIPPED: this hosted runner denies the unprivileged user namespace mapping. These checks have NOT passed.'
-            echo 'Scripts systemd, resource-pressure, and browser suites: **SKIPPED** (hosted runner denies user namespaces).' >> "$GITHUB_STEP_SUMMARY"
+            echo '::warning::Scripts systemd and browser suites SKIPPED: this hosted runner denies the unprivileged user namespace mapping. These checks have NOT passed.'
+            echo 'Scripts systemd and browser suites: **SKIPPED** (hosted runner denies user namespaces).' >> "$GITHUB_STEP_SUMMARY"
           else
             printf '%s\n' "$out"
             exit 1
