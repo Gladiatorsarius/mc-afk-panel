@@ -4,6 +4,7 @@ const fs = require('fs')
 const path = require('path')
 const { createCredentialStore, newCredentials } = require('./credentials')
 const { validatePassword } = require('./password-policy')
+const { createPushStore } = require('../agent/push')
 
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(__dirname, '..', 'data')
 
@@ -83,6 +84,12 @@ async function main() {
   }
   console.log(`Password set in ${path.join(DATA_DIR, 'password.json')}; all sessions invalidated.`)
   if (!result.durable) console.error('The new password is active, but could not be confirmed durable across a system crash.')
+  try {
+    createPushStore(DATA_DIR).removeAll()
+  } catch {
+    throw new Error('Password changed and sessions invalidated, but push registrations could not be removed.')
+  }
+  console.log('Browser push registrations were removed.')
 }
 
 main().catch((err) => {

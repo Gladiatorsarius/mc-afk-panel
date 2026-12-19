@@ -92,7 +92,7 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, beforeConnect }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, inventoryReset = () => {}, redact = String, beforeConnect, archiveChat, publishPush = () => {} }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
@@ -101,6 +101,7 @@ class BotManager {
     this.logChanged = logChanged
     this.redact = redact
     this.beforeConnect = beforeConnect
+    this.publishPush = publishPush
     this.runtimes = new Map()
     this.shuttingDown = false
     this.scripts = null
@@ -591,6 +592,7 @@ class BotManager {
     this.saveNow()
     this.logBot(bot, `stopped: ${message}`)
     this.notify(bot, 'needsLogin', message)
+    this.publishPush('needsLogin')
     this.changed()
   }
 
@@ -618,6 +620,7 @@ class BotManager {
       this.saveNow()
       this.logBot(bot, `fatal: ${message}`)
       this.notify(bot, 'fatal', message)
+      this.publishPush('fatal')
       this.changed()
       return
     }

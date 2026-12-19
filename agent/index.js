@@ -13,6 +13,7 @@ const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
+const { createPushStore, createPushPublisher } = require('./push')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -267,6 +268,8 @@ function stateChanged() {
 
 const beforeConnect = qaAccountGuard(process.env.PANEL_QA_PRODUCTION_SOCKET)
 
+const pushAlerts = createPushPublisher(createPushStore(DATA_DIR), log)
+
 const botManager = new BotManager({
   state,
   saveNow,
@@ -275,7 +278,8 @@ const botManager = new BotManager({
   log,
   logChanged: botLogsChanged,
   redact,
-  beforeConnect
+  beforeConnect,
+  publishPush: pushAlerts.publish
 })
 
 const scripts = new ScriptManager({
@@ -1017,6 +1021,7 @@ function shutdown(signal) {
   clearInterval(watchdogTimer)
   clearInterval(schedulerTimer)
   scripts.cancelAll()
+  pushAlerts.close()
   botManager.shutdown()
   saveNow()
   server.close()

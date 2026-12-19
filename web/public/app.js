@@ -233,6 +233,7 @@ function showLogin(message) {
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
   syncConsole()
+  if (activePanel === 'notifications') showPanel('overview')
   resetAuth()
   schedulesView.reset()
   scriptTriggerView.reset()
@@ -255,15 +256,16 @@ $('login-form').addEventListener('submit', async (event) => {
   }
 })
 
-$('logout').addEventListener('click', async () => {
-  try { await api('/api/logout', { method: 'POST', body: '{}' }) } catch {}
+async function logout(everywhere) {
+  // The server removes the subscription even if browser APIs are unavailable.
+  let error
+  try { await api(everywhere ? '/api/logout-everywhere' : '/api/logout', { method: 'POST', body: '{}' }) } catch (err) { error = err }
   showLogin()
-})
+  if (error) showError($('login-error'), error.message)
+}
 
-$('logout-everywhere').addEventListener('click', async () => {
-  try { await api('/api/logout-everywhere', { method: 'POST', body: '{}' }) } catch {}
-  showLogin()
-})
+$('logout').addEventListener('click', () => logout(false))
+$('logout-everywhere').addEventListener('click', () => logout(true))
 
 // ---- panel password --------------------------------------------------------
 

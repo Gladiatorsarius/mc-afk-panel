@@ -13,3 +13,24 @@ http.request = function (options, ...args) {
   }
   return request.call(http, options, ...args)
 }
+
+if (process.env.PANEL_TEST_PUSH) {
+  const { response } = require('express')
+  const json = response.json
+  response.json = function (body) {
+    if (this.req.method === 'PUT' && this.req.url === '/api/push' &&
+        this.req.headers['x-test-lose-push-enrollment-reply'] && body.enabled === true) {
+      // Close after the handler saved the registration, before the browser sees a reply.
+      return this.destroy()
+    }
+    return json.call(this, body)
+  }
+
+  const push = require('../agent/push')
+  const { createPushStore } = push
+  push.createPushStore = (dir) => createPushStore(dir, {
+    async send(subscription, payload) {
+      fs.appendFileSync(process.env.PANEL_TEST_PUSH, JSON.stringify({ endpoint: subscription.endpoint, payload: JSON.parse(payload) }) + '\n')
+    }
+  })
+}
