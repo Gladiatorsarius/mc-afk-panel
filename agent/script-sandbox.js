@@ -108,6 +108,10 @@ function launch({ source, call, onLog, wallMs, scope, parent, scopeEnv, libs }) 
       `--property=MemoryMax=${SANDBOX_LIMITS.scopeMemoryBytes}`,
       `--property=TasksMax=${SANDBOX_LIMITS.scopeTasks}`,
       `--property=MemorySwapMax=${SANDBOX_LIMITS.swapBytes}`,
+      // A user script (including PID 1 in its namespace) need not honor SIGTERM.
+      '--property=KillMode=control-group',
+      '--property=KillSignal=SIGKILL',
+      '--property=TimeoutStopSec=5s',
       '--property=RuntimeMaxSec=35s',
       ...(parent ? [`--property=BindsTo=${parent}`, `--property=After=${parent}`] : []),
       '/usr/bin/env', '-i', '/usr/bin/unshare',

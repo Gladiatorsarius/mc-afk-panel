@@ -16,6 +16,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build:script-guard
+      - run: agent/.panel-script-guard --check
+      - run: npm run test:unit
       - name: Start fixture user systemd on the disposable CI guest
         run: |
           set -euo pipefail
@@ -27,7 +29,25 @@ jobs:
           test -S "$XDG_RUNTIME_DIR/bus"
           printf '%s\n' "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" "PANEL_SCRIPT_DISPOSABLE_PRESSURE_TEST=1" >> "$GITHUB_ENV"
           systemd-run --user --scope --quiet --collect -p MemoryMax=268435456 -p MemorySwapMax=0 -p TasksMax=32 /usr/bin/true
-      - run: npx playwright install --with-deps chromium
-      - run: npm test
-      - run: npm run test:browser
+      - name: Check user namespaces in a real disposable scope
+        id: script-namespaces
+        run: |
+          set -euo pipefail
+          if out=$(systemd-run --user --scope --quiet --collect -p MemoryMax=268435456 -p MemorySwapMax=0 -p TasksMax=32 /usr/bin/env -i /usr/bin/unshare --user --map-root-user --mount --net --pid --fork --ipc --uts --propagation private --kill-child /bin/true 2>&1); then
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$out" == 'unshare: write failed /proc/self/uid_map: Operation not permitted' ]]; then
+            printf '%s\n' "$out"
+            echo 'available=false' >> "$GITHUB_OUTPUT"
+            echo '::warning::Scripts systemd, resource-pressure, and browser suites SKIPPED: this hosted runner denies the unprivileged user namespace mapping. These checks have NOT passed.'
+            echo 'Scripts systemd, resource-pressure, and browser suites: **SKIPPED** (hosted runner denies user namespaces).' >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '%s\n' "$out"
+            exit 1
+          fi
+      - if: steps.script-namespaces.outputs.available == 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.script-namespaces.outputs.available == 'true'
+        run: npm run test:scripts:systemd
+      - if: steps.script-namespaces.outputs.available == 'true'
+        run: npm run test:browser
       - run: npm audit --omit=dev --audit-level=high
