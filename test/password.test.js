@@ -5,6 +5,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { createECDH, randomBytes } = require('node:crypto')
+const { createPushStore } = require('../agent/push')
 const { MIN_LENGTH, BLOCKLIST_FILE, loadBlocklist, validatePassword } = require('../scripts/password-policy')
 
 const ROOT = path.join(__dirname, '..')
@@ -57,6 +59,18 @@ function testScript() {
     for (const name of ['password.json', 'session-secret']) {
       assert.equal(fs.statSync(path.join(strongDir, name)).mode & 0o777, 0o600)
     }
+    const push = createPushStore(strongDir)
+    const key = createECDH('prime256v1')
+    key.generateKeys()
+    const id = '0'.repeat(64)
+    push.add(id, {
+      endpoint: 'https://fcm.googleapis.com/fcm/send/password-test',
+      keys: { p256dh: key.getPublicKey().toString('base64url'), auth: randomBytes(16).toString('base64url') }
+    })
+    assert.ok(push.enabled(id))
+    result = runSetPassword('testing-rotation-random-6425', strongDir)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(push.enabled(id), false, 'password rotation revokes browser push registrations')
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

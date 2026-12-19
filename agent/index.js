@@ -10,6 +10,7 @@ const versions = require('./versions')
 const { BotManager } = require('./bots')
 const { VersionProbeManager } = require('./version-probe')
 const webhooks = require('./webhooks')
+const { createPushStore, createPushPublisher } = require('./push')
 const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
 
 const ROOT = path.join(__dirname, '..')
@@ -245,6 +246,8 @@ const versionProbes = new VersionProbeManager({
   redact
 })
 
+const pushAlerts = createPushPublisher(createPushStore(DATA_DIR), log)
+
 const botManager = new BotManager({
   state,
   saveNow,
@@ -252,7 +255,8 @@ const botManager = new BotManager({
   changed: stateChanged,
   log,
   emit: sseBroadcast,
-  probes: versionProbes
+  probes: versionProbes,
+  publishPush: pushAlerts.publish
 })
 
 // ---- accounts --------------------------------------------------------------
@@ -804,6 +808,7 @@ function shutdown(signal) {
   clearInterval(watchdogTimer)
   clearInterval(schedulerTimer)
   versionProbes.shutdown()
+  pushAlerts.close()
   botManager.shutdown()
   saveNow()
   server.close()
