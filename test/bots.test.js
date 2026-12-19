@@ -45,6 +45,7 @@ function fixture(joinCommand = '/login secret') {
 function managerFor(state, probes = null) {
   const events = []
   const logs = []
+  const push = []
   const manager = new BotManager({
     state,
     saveNow() {},
@@ -52,9 +53,10 @@ function managerFor(state, probes = null) {
     changed() {},
     log(line) { logs.push(line) },
     emit(type, data) { events.push({ type, data }) },
+    publishPush(event) { push.push(event) },
     probes
   })
-  return { manager, events, logs }
+  return { manager, events, logs, push }
 }
 
 async function waitFor(check, message, timeout = 5000) {
@@ -73,7 +75,7 @@ async function main() {
 
   try {
     const state = fixture()
-    const { manager, logs } = managerFor(state)
+    const { manager, logs, push } = managerFor(state)
     managers.push(manager)
     const clients = []
     mineflayer.createBot = (options) => {
@@ -103,6 +105,7 @@ async function main() {
     clients[0].end()
     await waitFor(() => manager.runtime(bot).status === 'scheduled', 'post-spawn disconnect did not schedule a retry')
     assert.equal(manager.runtime(bot).attempt, 1)
+    assert.deepEqual(push, [], 'retryable disconnect must not send push')
     manager.runtime(bot).retryAt = 0
     manager.tick()
     await waitFor(() => clients.length === 2 && manager.runtime(bot).status === 'online', 'bot did not reconnect')
@@ -112,6 +115,18 @@ async function main() {
     assert.equal(bot.desiredState, 'stopped')
     assert.equal(manager.runtime(bot).status, 'offline')
     assert.equal(clients.length, 2)
+    assert.deepEqual(push, [], 'manual stop must not send push')
+
+    const alertState = fixture('')
+    const { manager: alertManager, push: alerts } = managerFor(alertState)
+    managers.push(alertManager)
+    const alertBot = alertState.bots[0]
+    alertManager.start(alertBot)
+    alertManager.failed(alertBot, alertManager.runtime(alertBot), new Error('private auth detail'), { cls: 'auth' })
+    assert.deepEqual(alerts, ['needsLogin'])
+    alertManager.failed(alertBot, alertManager.runtime(alertBot), new Error('private fatal detail'), { cls: 'fatal' })
+    assert.deepEqual(alerts, ['needsLogin', 'fatal'])
+
 
     const pinState = fixture('')
     pinState.servers[0].versionCheck = { acceptedVersions: ['1.21.2'], checkedAt: Date.now(), candidates: ['1.21.2'], lastRun: null }

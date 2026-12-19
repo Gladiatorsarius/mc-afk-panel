@@ -11,11 +11,12 @@
     "agent": "node agent/index.js",
     "web": "node web/index.js",
     "set-password": "node scripts/set-password.js",
-    "test": "node test/versions.test.js && node test/version-probe.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/ui-state.test.js && node test/security.test.js && node test/session-stream.test.js && node test/password.test.js && node test/panel.test.js"
+    "test": "node test/versions.test.js && node test/version-probe.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/ui-state.test.js && node test/security.test.js && node test/session-stream.test.js && node test/password.test.js && node --test test/push.test.js && node test/panel.test.js"
   },
   "dependencies": {
     "express": "^4.21.2",
     "minecraft-data": "^3.120.0",
-    "mineflayer": "^4.39.1"
+    "mineflayer": "^4.39.1",
+    "web-push": "4.0.0"
   }
 }

@@ -5,6 +5,7 @@ const http = require('http')
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
+const { createPushStore, isPushBrowserId } = require('../agent/push')
 const {
   SESSION_ABSOLUTE_MS: DEFAULT_SESSION_ABSOLUTE_MS,
   normalizeIp,
@@ -22,8 +23,19 @@ const HOST = '127.0.0.1'
 const PORT = Number(process.env.PANEL_PORT || 3005)
 const SECURE = process.env.PANEL_SECURE === '1'
 const COOKIE = 'panel_session'
+const PUSH_COOKIE = 'panel_push'
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
 const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
+
+// A single explicitly trusted TLS-proxy origin, with no wider host or CORS rules.
+if (process.env.PANEL_HTTPS_ORIGIN) {
+  const origin = URL.parse(process.env.PANEL_HTTPS_ORIGIN)
+  if (!SECURE || !origin || origin.protocol !== 'https:' || origin.origin !== process.env.PANEL_HTTPS_ORIGIN) {
+    throw new Error('PANEL_HTTPS_ORIGIN must be a bare HTTPS origin and requires PANEL_SECURE=1')
+  }
+  ALLOWED_HOSTS.add(origin.host)
+  ALLOWED_ORIGINS.add(origin.origin)
+}
 
 function positiveMs(value) {
   const ms = Number(value)
@@ -44,6 +56,8 @@ const sessions = createSessionStore({
 })
 const loginLimiter = createLoginLimiter({ file: path.join(DATA_DIR, 'login-attempts.json') })
 const securityLog = createSecurityLog({ file: path.join(DATA_DIR, 'security.log') })
+const push = createPushStore(DATA_DIR)
+let nextPushTest = 0
 
 // ---- credentials -----------------------------------------------------------
 
@@ -268,6 +282,59 @@ function revocationFailure(res, action, err) {
   return res.status(500).json({ error: `${action} failed: session revocation could not be persisted` })
 }
 
+function deviceId(req) {
+  const id = parseCookies(req.headers.cookie)[PUSH_COOKIE]
+  return isPushBrowserId(id) ? id : null
+}
+
+function sessionBrowserId(req) {
+  // Tabs in the same new session must get the same initial ID, even if they load at once.
+  return crypto.createHash('sha256').update(`panel-push:${req.sessionId}`).digest('hex')
+}
+
+function deviceCookie(id = '') {
+  return `${PUSH_COOKIE}=${id}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${id ? 31536000 : 0}${SECURE ? '; Secure' : ''}`
+}
+
+app.get('/api/push', requireSession, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  const known = deviceId(req)
+  const id = known || sessionBrowserId(req)
+  if (!known) res.setHeader('Set-Cookie', deviceCookie(id))
+  res.json({ enabled: push.enabled(id), publicKey: push.publicKey() })
+})
+
+app.put('/api/push', requireJson, requireSession, (req, res) => {
+  // Only enroll after the browser already holds the ID it will present on logout.
+  const id = deviceId(req)
+  if (!id) return res.status(409).json({ error: 'Reopen Notifications to set up this browser before enrolling.' })
+  try {
+    push.add(id, req.body)
+  } catch (err) {
+    if (err.status === 400 || err.status === 409) return res.status(err.status).json({ error: err.message })
+    throw err
+  }
+  res.json({ enabled: true })
+})
+
+app.delete('/api/push', requireJson, requireSession, (req, res) => {
+  push.removeBrowser(deviceId(req) || sessionBrowserId(req))
+  res.json({ enabled: false })
+})
+
+app.post('/api/push/test', requireJson, requireSession, async (req, res) => {
+  if (Date.now() < nextPushTest) return res.status(429).json({ error: 'Wait a few seconds before sending another test.' })
+  nextPushTest = Date.now() + 5000
+  try {
+    if (!await push.test(deviceId(req))) {
+      return res.status(409).json({ error: 'This browser is no longer registered. Turn alerts on and try again.' })
+    }
+    res.json({ ok: true })
+  } catch {
+    res.status(502).json({ error: 'The push relay did not accept the test. Try again later.' })
+  }
+})
+
 app.post('/api/logout', requireJson, requireSession, (req, res) => {
   endResponses([req.sessionId])
   try {
@@ -276,6 +343,10 @@ app.post('/api/logout', requireJson, requireSession, (req, res) => {
     return revocationFailure(res, 'logout', err)
   }
   res.setHeader('Set-Cookie', clearSessionCookie())
+  try { push.removeBrowser(deviceId(req) || sessionBrowserId(req)) } catch {
+    return res.status(500).json({ error: 'Signed out, but this browser’s push alerts could not be removed.' })
+  }
+  res.append('Set-Cookie', deviceCookie())
   res.json({ ok: true })
 })
 
@@ -287,6 +358,10 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
     return revocationFailure(res, 'logout everywhere', err)
   }
   res.setHeader('Set-Cookie', clearSessionCookie())
+  try { push.removeAll() } catch {
+    return res.status(500).json({ error: 'Signed out everywhere, but push alerts could not be removed.' })
+  }
+  res.append('Set-Cookie', deviceCookie())
   res.json({ ok: true })
 })
 

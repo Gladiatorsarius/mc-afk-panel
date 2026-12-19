@@ -151,6 +151,38 @@ function accountState(data, id) {
   return data.accounts.find((account) => account.id === id)
 }
 
+async function enrollPush(port, cookie, label, loseReply = false) {
+  const keys = crypto.createECDH('prime256v1')
+  keys.generateKeys()
+  const body = {
+    endpoint: `https://fcm.googleapis.com/fcm/send/push-test-${label}`,
+    keys: { p256dh: keys.getPublicKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') }
+  }
+  const base = { port, path: '/api/push', method: 'PUT', cookie, body }
+  assert.equal((await request(base)).status, 409, 'enrollment must not create a device without an established browser ID')
+  const setup = await request({ port, path: '/api/push', cookie })
+  const newTab = await request({ port, path: '/api/push', cookie })
+  assert.deepEqual(newTab.headers['set-cookie'], setup.headers['set-cookie'], 'initial tabs must agree on a browser ID')
+  assert.match(setup.headers['set-cookie'][0], /; HttpOnly; SameSite=Strict; /)
+  const pushCookie = setup.headers['set-cookie'][0].split(';')[0]
+  assert.match(pushCookie, /^panel_push=[0-9a-f]{64}$/)
+  const known = { ...base, cookie: `${cookie}; ${pushCookie}` }
+  const blocked = await request({ ...known, headers: { origin: 'https://foreign.example' } })
+  assert.equal(blocked.status, 403)
+  if (loseReply) {
+    await assert.rejects(request({ ...known, headers: { 'X-Test-Lose-Push-Enrollment-Reply': '1' } }), { code: 'ECONNRESET' })
+    const recovered = await request({ port, path: '/api/push', cookie: known.cookie })
+    assert.equal(recovered.data.enabled, true, 'the server must have saved the registration before dropping the response')
+    assert.equal(recovered.headers['set-cookie'], undefined, 'the original cookie must still identify the device')
+  } else {
+    const registered = await request(known)
+    assert.equal(registered.status, 200, registered.text)
+    assert.deepEqual(registered.data, { enabled: true })
+    assert.equal(registered.headers['set-cookie'], undefined, 'enrolling must not rotate the browser ID')
+  }
+  return known.cookie
+}
+
 function settingsBody(joinCommand, extra = {}) {
   return {
     joinCommand,
@@ -270,7 +302,10 @@ async function testPanel() {
     PANEL_DATA_DIR: dataDir,
     PANEL_SOCKET: socketPath,
     PANEL_PORT: String(port),
-    PANEL_TEST_HEADERS: headersFile
+    PANEL_TEST_HEADERS: headersFile,
+    PANEL_TEST_PUSH: path.join(dataDir, 'push-test.log'),
+    PANEL_SECURE: '1',
+    PANEL_HTTPS_ORIGIN: 'https://panel.example.com'
   })
   let eventsA = null
   let eventsB = null
@@ -286,6 +321,27 @@ async function testPanel() {
     const cookieB = await login(port)
     assert.notEqual(cookieA, cookieB, 'two sessions received the same cookie')
     assert.equal(cookieA.split('.')[0].split('=')[1].length, 24, 'session ID is not the expected random size')
+
+    assert.equal((await request({ port, path: '/api/push' })).status, 401)
+    assert.equal((await request({ port, path: '/push-worker.js' })).headers['cache-control'], 'no-store')
+    const keyInfo = await request({ port, path: '/api/push', cookie: cookieA, headers: { host: 'panel.example.com' } })
+    assert.equal(keyInfo.status, 200, keyInfo.text)
+    assert.equal(keyInfo.data.enabled, false)
+    assert.equal(keyInfo.data.publicKey.length, 87)
+    assert.equal((await request({ port, path: '/api/push', cookie: cookieA, headers: { host: 'relative.example.com' } })).status, 403)
+    const deviceA = await enrollPush(port, cookieA, 'a', true)
+    const interimDevice = await enrollPush(port, cookieB, 'b')
+    let pushRes = await request({ port, path: '/api/push', cookie: deviceA })
+    assert.deepEqual(pushRes.data, { enabled: true, publicKey: keyInfo.data.publicKey })
+    pushRes = await request({ port, path: '/api/push/test', method: 'POST', cookie: deviceA, body: {}, headers: { host: 'panel.example.com', origin: 'https://panel.example.com' } })
+    assert.equal(pushRes.status, 200, pushRes.text)
+    const relay = JSON.parse(fs.readFileSync(path.join(dataDir, 'push-test.log'), 'utf8'))
+    assert.equal(relay.endpoint, 'https://fcm.googleapis.com/fcm/send/push-test-a')
+    assert.match(relay.payload.body, /can receive mc-panel alerts/)
+    pushRes = await request({ port, path: '/api/push', method: 'DELETE', cookie: interimDevice, body: {} })
+    assert.equal(pushRes.status, 200, pushRes.text)
+    assert.equal((await request({ port, path: '/api/push', cookie: interimDevice })).data.enabled, false)
+    const deviceB = await enrollPush(port, cookieB, 'b')
 
     eventsA = openEvents(port, cookieA)
     eventsB = openEvents(port, cookieB)
@@ -434,16 +490,19 @@ async function testPanel() {
       await movedServer.close()
     }
 
-    res = await request({ port, path: '/api/logout', method: 'POST', cookie: cookieA, body: {} })
+    res = await request({ port, path: '/api/logout', method: 'POST', cookie: deviceA, body: {} })
     assert.equal(res.status, 200, res.text)
     assert.equal((await request({ port, path: '/api/state', cookie: cookieA })).status, 401, 'logout must revoke the session')
     assert.equal((await state(port, cookieB)).bots.length > 0, true, 'logout must not revoke other sessions')
 
     const cookieC = await login(port)
+    assert.equal((await request({ port, path: '/api/push', cookie: cookieC + '; ' + deviceA.split('; ')[1] })).data.enabled, false, 'logout must remove a registration even when its enrollment response was dropped')
+    assert.equal((await request({ port, path: '/api/push', cookie: deviceB })).data.enabled, true)
     res = await request({ port, path: '/api/logout-everywhere', method: 'POST', cookie: cookieC, body: {} })
     assert.equal(res.status, 200, res.text)
     assert.equal((await request({ port, path: '/api/state', cookie: cookieB })).status, 401, 'logout everywhere must revoke other sessions')
     assert.equal((await request({ port, path: '/api/state', cookie: cookieC })).status, 401, 'logout everywhere must revoke the current session')
+    assert.deepEqual(fs.readdirSync(path.join(dataDir, 'push-devices')), [], 'logout everywhere must remove all devices')
     const storedSessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
     assert.deepEqual(storedSessions, {}, 'logout everywhere must clear sessions.json')
 

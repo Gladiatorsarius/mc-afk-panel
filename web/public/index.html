@@ -40,6 +40,7 @@
         <nav class="main-nav" aria-label="Configuration">
           <button type="button" class="nav-item" data-panel="accounts"><span aria-hidden="true">♙</span>Accounts<span class="nav-count" id="nav-account-count">0</span></button>
           <button type="button" class="nav-item" data-panel="servers"><span aria-hidden="true">⌁</span>Servers<span class="nav-count" id="nav-server-count">0</span></button>
+          <button type="button" class="nav-item" data-panel="notifications"><span aria-hidden="true">●</span>Notifications</button>
         </nav>
         <div class="sidebar-footer" id="sidebar-summary">No bots yet</div>
       </aside>
@@ -59,6 +60,23 @@
               <dt>Servers</dt><dd id="f-servers">—</dd>
               <dt>Bots</dt><dd id="f-bots">—</dd>
             </dl>
+          </section>
+        </section>
+
+        <section id="panel-notifications" class="panel" hidden>
+          <div class="panel-heading">
+            <div><p class="eyebrow">Settings</p><h2>Notifications</h2><p>Get a browser alert even when mc-panel is closed.</p></div>
+          </div>
+          <section class="card" aria-labelledby="push-title">
+            <h3 id="push-title">Push alerts on this browser</h3>
+            <p class="muted">Get an alert when a bot needs a fresh Microsoft sign-in or stops and will not reconnect.</p>
+            <p id="push-status" role="status">Checking alerts…</p>
+            <div class="row bulk-actions">
+              <button id="push-enable" type="button" hidden>Turn on alerts</button>
+              <button id="push-disable" type="button" class="ghost" hidden>Turn off alerts</button>
+              <button id="push-test" type="button" class="ghost" hidden>Send a test</button>
+            </div>
+            <p class="error" id="push-error" role="alert"></p>
           </section>
         </section>
 
@@ -226,5 +244,6 @@
 
   <script src="/ui-state.js"></script>
   <script src="/app.js"></script>
+  <script src="/push-settings.js"></script>
 </body>
 </html>
