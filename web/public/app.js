@@ -12,6 +12,9 @@ let botDetailOpen = false
 let settingsDirty = false
 let settingsEditRevision = 0
 let refreshTimer = null
+let refreshRevision = 0
+let commandView = null
+let savingFavorite = false
 let sse = null
 let authRequestRevision = 0
 let activeAuth = null
@@ -201,6 +204,10 @@ async function checkSession() {
 }
 
 function showLogin() {
+  refreshRevision += 1
+  commandView = null
+  $('detail-command-text').value = ''
+  $('detail-command-favorites').replaceChildren()
   $('login-view').hidden = false
   $('app-view').hidden = true
   $('logout').hidden = true
@@ -603,8 +610,10 @@ $('server-form').addEventListener('submit', async (event) => {
 // ---- accounts and shared refresh ------------------------------------------
 
 async function refresh() {
+  const revision = ++refreshRevision
   try {
     const [health, state] = await Promise.all([api('/api/health'), api('/api/state')])
+    if (revision !== refreshRevision) return
     accounts = state.accounts
     servers = state.servers
     bots = state.bots
@@ -621,6 +630,7 @@ async function refresh() {
     renderBotDetail()
     updateAttachmentControls()
   } catch (err) {
+    if (revision !== refreshRevision) return
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
   }
@@ -832,7 +842,10 @@ function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
   const bot = selectedBot()
-  if (!botDetailOpen || !bot) return
+  if (!botDetailOpen || !bot) {
+    if (!bot) commandView = null
+    return
+  }
 
   const account = accounts.find((item) => item.id === bot.accountId)
   const server = servers.find((item) => item.id === bot.serverId)
@@ -850,6 +863,7 @@ function renderBotDetail() {
   $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
   $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
   $('bot-console-output').textContent = (logLines.get(bot.id) || []).join('\n')
+  renderCommandComposer(bot, server)
   if (!settingsDirty) renderSettings(bot)
   renderBotTabs()
 }
@@ -909,19 +923,122 @@ $('command-form').addEventListener('submit', async (event) => {
   }
 })
 
+function favoriteList(server) {
+  return Array.isArray(server?.favoriteCommands) ? server.favoriteCommands : []
+}
+
+function validCommandText(value) {
+  const length = value.trim().length
+  return length > 0 && length <= 256 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
+}
+
+function renderCommandComposer(bot, server) {
+  const picker = $('detail-command-favorites')
+  const input = $('detail-command-text')
+  if (commandView?.botId !== bot.id || commandView?.serverId !== server?.id) {
+    commandView = { botId: bot.id, serverId: server?.id, edit: 0, sending: false }
+    input.value = ''
+    showError($('detail-command-error'), '')
+    $('detail-command-status').textContent = ''
+  }
+  const favorites = favoriteList(server)
+  if (favorites.length + 1 !== picker.options.length ||
+      favorites.some((value, i) => value !== picker.options[i + 1].value)) {
+    picker.replaceChildren(el('option', { value: '', text: favorites.length ? 'Choose a favorite' : 'No favorites yet' }))
+    for (const favorite of favorites) picker.append(el('option', { value: favorite, text: favorite }))
+  }
+  $('favorite-server').textContent = server ? `for ${server.name}` : ''
+  const online = bot.status === 'online'
+  $('command-bot-name').textContent = online ? bot.name : `${bot.name} (offline)`
+  $('detail-command-send').disabled = !online || commandView.sending
+  picker.disabled = favorites.length === 0
+  const toggle = $('favorite-toggle')
+  toggle.textContent = favorites.includes(input.value.trim()) ? 'Remove favorite' : 'Add favorite'
+  toggle.disabled = !server || savingFavorite || !validCommandText(input.value)
+}
+
+function updateCommandComposer() {
+  const bot = selectedBot()
+  if (bot && botDetailOpen && !$('app-view').hidden) renderCommandComposer(bot, servers.find((server) => server.id === bot.serverId))
+}
+
+const commandInput = $('detail-command-text')
+commandInput.addEventListener('input', () => {
+  if (!commandView) return
+  commandView.edit += 1
+  showError($('detail-command-error'), '')
+  $('detail-command-status').textContent = ''
+  updateCommandComposer()
+})
+
+$('detail-command-favorites').addEventListener('change', (event) => {
+  const picker = event.target
+  if (picker.value) {
+    commandInput.value = picker.value
+    commandInput.dispatchEvent(new Event('input'))
+  }
+  picker.value = ''
+})
+
+$('favorite-toggle').addEventListener('click', async () => {
+  const view = commandView
+  const bot = selectedBot()
+  const server = servers.find((item) => item.id === bot?.serverId)
+  if (!botDetailOpen || !view || !server || view.serverId !== server.id || savingFavorite || !validCommandText(commandInput.value)) return
+  const command = commandInput.value.trim()
+  const favorite = !favoriteList(server).includes(command)
+  const edit = view.edit
+  const isCurrent = () => commandView === view && view.edit === edit
+  savingFavorite = true
+  showError($('detail-command-error'), '')
+  $('detail-command-status').textContent = ''
+  updateCommandComposer()
+  try {
+    await api('/api/servers/' + encodeURIComponent(server.id) + '/favorite-commands', {
+      method: 'PATCH', body: JSON.stringify({ command, favorite }), signal: AbortSignal.timeout(8000)
+    })
+    // Another session may have made a newer change while this reply was in flight.
+    if (!$('app-view').hidden) refresh()
+    if (isCurrent()) $('detail-command-status').textContent = favorite ? 'Favorite saved.' : 'Favorite removed.'
+  } catch (err) {
+    if (isCurrent()) showError($('detail-command-error'), err.name === 'TimeoutError' ? 'Save not confirmed. Check the list before trying again.' : err.message)
+  } finally {
+    savingFavorite = false
+    updateCommandComposer()
+  }
+})
+
 $('detail-command-form').addEventListener('submit', async (event) => {
   event.preventDefault()
   const bot = selectedBot()
-  if (!bot) return
-  showError($('bot-error'), '')
+  const view = commandView
+  if (!botDetailOpen || !bot || bot.id !== view?.botId || view.sending) return
+  const status = $('detail-command-status')
+  const error = $('detail-command-error')
+  status.textContent = ''
+  showError(error, '')
+  if (bot.status !== 'online') return showError(error, 'This bot is offline.')
+  if (!validCommandText(commandInput.value)) return showError(error, 'Enter one line, up to 256 characters.')
+  const edit = view.edit
+  const isCurrent = () => commandView === view && view.edit === edit
+  view.sending = true
+  updateCommandComposer()
   try {
-    await api('/api/bots/command', {
+    const result = await api('/api/bots/command', {
       method: 'POST',
-      body: JSON.stringify({ botId: bot.id, command: $('detail-command-text').value })
+      body: JSON.stringify({ botId: bot.id, command: commandInput.value.trim() }),
+      signal: AbortSignal.timeout(8000)
     })
-    $('detail-command-text').value = ''
+    if (!isCurrent()) return
+    if (!result.sent.includes(bot.id)) return showError(error, `Command not sent by ${bot.name}. Check the bot's status.`)
+    commandInput.value = ''
+    view.edit += 1
+    status.textContent = `Sent by ${bot.name}.`
   } catch (err) {
-    showError($('bot-error'), err.message)
+    if (isCurrent()) showError(error, err.name === 'TimeoutError' ? 'Send not confirmed. Check the server before trying again.' : err.message)
+  } finally {
+    view.sending = false
+    updateCommandComposer()
   }
 })
 
