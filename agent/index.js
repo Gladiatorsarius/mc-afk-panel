@@ -9,6 +9,7 @@ const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
 const { ScriptManager } = require('./scripts')
+const { ChatHistory, historyFilter } = require('./chat-history')
 const { VersionProbeManager } = require('./version-probe')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
@@ -65,9 +66,13 @@ function readStateFile(file) {
   return parsed
 }
 
+let botInventoryKnown = false
+
 function loadState() {
   try {
-    return readStateFile(STATE_FILE)
+    const loaded = readStateFile(STATE_FILE)
+    botInventoryKnown = !isNewerState(loaded)
+    return loaded
   } catch (err) {
     if (err.code !== 'ENOENT') log(`state.json unreadable (${err.message}); trying state.json.bak`)
     try {
@@ -246,6 +251,12 @@ const versionProbes = new VersionProbeManager({
   redact
 })
 
+const chatHistory = new ChatHistory(
+  path.join(DATA_DIR, 'chat-history.sqlite'),
+  () => botInventoryKnown ? state.bots.map((bot) => bot.id) : null,
+  log
+)
+
 const botManager = new BotManager({
   state,
   saveNow,
@@ -253,7 +264,8 @@ const botManager = new BotManager({
   changed: stateChanged,
   log,
   emit: sseBroadcast,
-  probes: versionProbes
+  probes: versionProbes,
+  archiveChat: (botId, text) => chatHistory.append(botId, text, redact)
 })
 
 const scripts = new ScriptManager({
@@ -782,6 +794,9 @@ async function route(req, res) {
         if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
           throw new Error('antiIdle and detailedLogs must be booleans')
         }
+        if (body.saveChatHistory !== undefined && typeof body.saveChatHistory !== 'boolean') {
+          throw new Error('saveChatHistory must be a boolean')
+        }
         if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
           throw new Error('extraCommands must be an array with at most 20 commands')
         }
@@ -792,6 +807,12 @@ async function route(req, res) {
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
+      if (body.saveChatHistory === true && bot.settings.saveChatHistory !== true) {
+        try { chatHistory.open() } catch (err) {
+          log(`chat history setup failed (${err.code || 'unknown error'})`)
+          return sendJson(res, 503, { error: 'Saved chat could not be enabled. Check the agent logs.' })
+        }
+      }
       const previous = { joinCommand: bot.joinCommand, settings: bot.settings }
       bot.joinCommand = joinCommand
       bot.settings = {
@@ -800,6 +821,7 @@ async function route(req, res) {
         extraCommands,
         antiIdle: body.antiIdle,
         detailedLogs: body.detailedLogs,
+        saveChatHistory: body.saveChatHistory ?? bot.settings.saveChatHistory,
         webhookUrl,
         version
       }
@@ -830,12 +852,29 @@ async function route(req, res) {
     }
 
     if (parts.length === 2 && method === 'DELETE') {
-      botManager.remove(bot)
+      const previous = state.bots
       state.bots = state.bots.filter((item) => item.id !== bot.id)
-      saveNow()
+      const saved = saveNow()
+      if (!saved.committed) {
+        state.bots = previous
+        return sendJson(res, saved.blocked ? 409 : 500, { error: 'bot removal could not be saved' })
+      }
+      botManager.remove(bot)
+      chatHistory.remove(bot.id)
+      const historyRemoved = chatHistory.flush()
       log(`bot ${bot.id} removed`)
       stateChanged()
-      return sendJson(res, 200, { ok: true })
+      return sendJson(res, 200, { ok: true, historyRemoved })
+    }
+
+    if (parts.length === 3 && parts[2] === 'chat-history' && method === 'GET') {
+      const filter = historyFilter(url.searchParams)
+      try {
+        return sendJson(res, 200, chatHistory.page(bot.id, filter))
+      } catch (err) {
+        log(`chat history read failed (${err.code || 'unknown error'})`)
+        return sendJson(res, 503, { error: 'Saved chat is unavailable. Check the agent logs and try again.' })
+      }
     }
 
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
@@ -892,6 +931,7 @@ server.listen(SOCKET_PATH, () => {
 const watchdogTimer = setInterval(tick, 15000)
 const schedulerTimer = setInterval(() => {
   botManager.tick()
+  chatHistory.flush()
   pruneExpiredAuthCodes()
 }, 1000)
 botManager.restore()
@@ -907,6 +947,7 @@ function shutdown(signal) {
   scripts.cancelAll()
   versionProbes.shutdown()
   botManager.shutdown()
+  chatHistory.close()
   saveNow()
   server.close()
   try {

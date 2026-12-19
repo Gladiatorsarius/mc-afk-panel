@@ -415,12 +415,42 @@ async function testPanel() {
     assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0].joinCommand, '/post-commit', 'post-commit housekeeping did not commit disk')
     fs.rmSync(path.join(control, 'fail-chmod'))
 
+    const history = '/api/bots/bot/chat-history'
+    assert.equal((await request({ port, path: history })).status, 401)
+    assert.equal((await request({ port, path: history + '?to=0&from=1', cookie: cookieA })).status, 400)
+    assert.equal((await request({ port, path: '/api/bots/other/chat-history', cookie: cookieA })).status, 404)
+    assert.equal((await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA,
+      body: settingsBody('/post-commit', { saveChatHistory: 'true' }) })).status, 400)
+    res = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA,
+      body: settingsBody('/post-commit', { saveChatHistory: true, detailedLogs: false }) })
+    assert.equal(res.status, 200, res.text)
+    assert.equal(res.data.settings.saveChatHistory, true)
+    fs.writeFileSync(path.join(control, 'chat-history'), '')
+
     const start = await request({ port, path: '/api/bots/bot/start', method: 'POST', cookie: cookieA, body: {} })
     assert.equal(start.status, 202, start.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'online', 'fake bot did not start')
     const stop = await request({ port, path: '/api/bots/bot/stop', method: 'POST', cookie: cookieA, body: {} })
     assert.equal(stop.status, 200, stop.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
+    await waitFor(async () => {
+      const snapshot = await request({ port, path: history, cookie: cookieA })
+      return snapshot.data?.entries?.length === 2
+    }, 'incoming chat was not archived')
+    const savedChat = await request({ port, path: history, cookie: cookieA })
+    assert.equal(savedChat.headers['cache-control'], 'no-store')
+    assert.deepEqual(savedChat.data.entries.map(({ text }) => text), [
+      'System notice token=[redacted]', 'Incoming Zürich <b>text</b>'
+    ])
+    assert.equal((await request({ port, path: history + '?' + new URLSearchParams({ q: 'zÜRICH' }), cookie: cookieA })).data.entries.length, 1)
+    assert.doesNotMatch(agent.output(), /Incoming Zürich|secret-example/)
+
+    fs.writeFileSync(path.join(control, 'fail-write'), '')
+    res = await request({ port, path: '/api/bots/bot', method: 'DELETE', cookie: cookieA, body: {} })
+    assert.equal(res.status, 500, res.text)
+    fs.rmSync(path.join(control, 'fail-write'))
+    assert.equal((await request({ port, path: history, cookie: cookieA })).data.entries.length, 2,
+      'a failed bot removal must not erase its history')
 
     const movedServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
     try {
@@ -438,6 +468,9 @@ async function testPanel() {
     assert.equal(res.status, 200, res.text)
     assert.equal((await request({ port, path: '/api/state', cookie: cookieA })).status, 401, 'logout must revoke the session')
     assert.equal((await state(port, cookieB)).bots.length > 0, true, 'logout must not revoke other sessions')
+    res = await request({ port, path: '/api/bots/bot', method: 'DELETE', cookie: cookieB, body: {} })
+    assert.deepEqual(res.data, { ok: true, historyRemoved: true })
+    assert.equal((await request({ port, path: history, cookie: cookieB })).status, 404)
 
     const cookieC = await login(port)
     res = await request({ port, path: '/api/logout-everywhere', method: 'POST', cookie: cookieC, body: {} })
