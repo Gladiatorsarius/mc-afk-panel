@@ -14,6 +14,8 @@ const ROOT = path.join(__dirname, '..')
 const NODE = process.execPath
 const PASSWORD = 'browser-test-password-123'
 const PRELOAD = path.join(__dirname, 'panel-preload.js')
+const FIXTURE_RUNNER = process.env.PANEL_BROWSER_FIXTURE_RUNNER === '1'
+const SCREENSHOTS = process.env.PANEL_BROWSER_SCREENSHOTS
 
 function delay(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -127,12 +129,12 @@ async function main() {
     ])
   }
 
-  const agent = spawnPanel(['-r', PRELOAD, path.join(ROOT, 'agent/index.js')], {
-    PANEL_DATA_DIR: dataDir,
-    PANEL_SOCKET: socketPath,
-    PANEL_TEST_CONTROL: control,
-    PANEL_TEST_STATE: stateFile
-  })
+  const spawnAgent = () => spawnPanel([
+    '-r', PRELOAD,
+    ...(FIXTURE_RUNNER ? ['-r', path.join(__dirname, 'script-browser-runner-preload.js')] : []),
+    path.join(ROOT, 'agent/index.js')
+  ], { PANEL_DATA_DIR: dataDir, PANEL_SOCKET: socketPath, PANEL_TEST_CONTROL: control, PANEL_TEST_STATE: stateFile })
+  let agent = spawnAgent()
   const web = spawnPanel([path.join(ROOT, 'web/index.js')], {
     PANEL_DATA_DIR: dataDir,
     PANEL_SOCKET: socketPath,
@@ -162,7 +164,18 @@ async function main() {
     await page.locator('#login-form button[type="submit"]').click()
     await page.locator('#app-view').waitFor({ state: 'visible' })
 
-    await page.locator('[data-panel="scripts"]').click()
+    const libraryTab = () => page.locator('[data-panel="scripts"]').click()
+    const botScripts = async () => {
+      await page.getByRole('button', { name: 'Open BrowserBot', exact: true }).click()
+      await page.locator('[data-bot-tab="scripts"]').click()
+      await page.locator('#bot-script-library').waitFor({ state: 'visible' })
+    }
+    const attachment = page.locator('[data-script-attachment]')
+    const runNow = async () => {
+      await botScripts()
+      await attachment.getByRole('button', { name: 'Run now' }).click()
+    }
+    await libraryTab()
     await page.locator('#script-create-form input[name="name"]').fill('Browser Script')
     await page.locator('#script-create-form button[type="submit"]').click()
     await page.locator('#script-editor-view').waitFor({ state: 'visible' })
@@ -183,9 +196,12 @@ async function main() {
     await page.locator('#script-publish').click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Published revision r1'), 'publish confirmation missing')
     await waitFor(async () => (await page.locator('#script-revisions').textContent()).includes('Revision r1 (published)'), 'published revision not listed')
-    assert.equal(await page.locator('#script-run').isDisabled(), false)
-
-    await page.locator('#script-run').click()
+    assert.equal(await page.locator('#panel-scripts').getByRole('button', { name: /run now|run published/i }).count(), 0)
+    await botScripts()
+    await page.locator('#bot-script-library').selectOption(scriptId)
+    await page.getByRole('button', { name: 'Attach script' }).click()
+    await attachment.waitFor()
+    await runNow()
     await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded'), 'first run did not succeed', 15000)
     await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser run one'), 'first run log missing')
     const firstRun = (await socketRequest(socketPath, '/runs')).data.runs.find((run) => run.scriptId === scriptId)
@@ -193,6 +209,7 @@ async function main() {
     assert.equal(firstRun.status, 'succeeded')
 
     // Edit and publish revision 2 with a long-running script, then cancel it from the UI.
+    await libraryTab()
     const longSource = `log('browser waiting')\nawait new Promise(() => {})`
     await page.locator('#script-source').fill(longSource)
     await page.locator('#script-save').click()
@@ -201,7 +218,7 @@ async function main() {
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Published revision r2'), 'second publish missing')
     await waitFor(async () => (await page.locator('#script-revisions').textContent()).includes('Revision r2 (published)'), 'revision 2 not listed')
 
-    await page.locator('#script-run').click()
+    await runNow()
     await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser waiting'), 'long run log missing')
     await waitFor(async () => {
       const text = await page.locator('#script-run-status').textContent()
@@ -225,6 +242,7 @@ async function main() {
     assert.deepEqual(canceled.logs, ['browser waiting'])
 
     // Roll back to revision 1 and prove the next run uses it.
+    await libraryTab()
     const r1Row = page.locator('#script-revisions .script-revision-item').filter({ hasText: 'Revision r1' })
     await r1Row.locator('button', { hasText: 'Rollback' }).click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('rolled back'), 'rollback confirmation missing')
@@ -236,7 +254,7 @@ async function main() {
     assert.equal(detail.published.revision, 1)
     assert.equal(detail.published.source, firstSource)
 
-    await page.locator('#script-run').click()
+    await runNow()
     await waitFor(async () => {
       const status = await page.locator('#script-run-status').textContent()
       const log = await page.locator('#script-log-output').textContent()
@@ -249,6 +267,7 @@ async function main() {
     assert.deepEqual(finalRun.logs, ['browser run one'])
 
     // A delayed successful save must not mark newer editor text saved or publishable.
+    await libraryTab()
     let releaseSave
     let signalSave
     const saveStarted = new Promise((resolve) => { signalSave = resolve })
@@ -268,8 +287,102 @@ async function main() {
     assert.equal(await page.locator('#script-source').inputValue(), 'log("newer unsaved text")')
     assert.equal((await socketRequest(socketPath, `/scripts/${scriptId}`)).data.draft.source, 'log("capture at save")')
 
+    // Set a 500 ms trigger through the UI; verify repeated bounded runs and stop.
+    await botScripts()
+    await attachment.getByRole('combobox', { name: /trigger for/i }).selectOption('interval')
+    await attachment.getByRole('spinbutton', { name: /interval in milliseconds/i }).fill('500')
+    await attachment.getByRole('button', { name: 'Save trigger' }).click()
+    await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), '500 ms interval was not saved')
+    const beforeRepeat = (await socketRequest(socketPath, '/runs')).data.runs.length
+    await attachment.getByRole('button', { name: 'Start repeat' }).click()
+    await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not start')
+    await waitFor(async () => (await socketRequest(socketPath, '/runs')).data.runs.length >= beforeRepeat + 2, 'repeat did not trigger twice')
+    await attachment.getByRole('button', { name: 'Stop repeat' }).click()
+    await waitFor(async () => /Stopped/.test(await attachment.textContent()), 'repeat did not stop')
+    const afterStop = (await socketRequest(socketPath, '/runs')).data.runs.length
+    await delay(1100)
+    assert.equal((await socketRequest(socketPath, '/runs')).data.runs.length, afterStop, 'repeat continued after Stop')
+
+    // A library request delayed while an attachment SSE event arrives must
+    // still update the picker. The event updates the row before releasing it.
+    const extraScript = await socketRequest(socketPath, '/scripts', 'POST', { name: 'Created in another tab' })
+    assert.equal(extraScript.status, 201)
+    const attachmentPath = `/bots/bot/script-attachments/${scriptId}`
+    let releaseCatalog
+    let signalCatalog
+    const catalogStarted = new Promise((resolve) => { signalCatalog = resolve })
+    const heldCatalog = new Promise((resolve) => { releaseCatalog = resolve })
+    await page.route('**/api/scripts', async (route) => {
+      signalCatalog()
+      await heldCatalog
+      await route.continue()
+    }, { times: 1 })
+    await page.locator('[data-bot-tab="overview"]').click()
+    await page.locator('[data-bot-tab="scripts"]').click()
+    await catalogStarted
+    try {
+      assert.equal((await socketRequest(socketPath, attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 650 })).status, 200)
+      await waitFor(async () => /Every 650 ms/.test(await attachment.textContent()), 'attachment SSE was not applied during the held library request')
+      assert.equal(await page.locator('#bot-script-library option').filter({ hasText: 'Created in another tab' }).count(), 0)
+    } finally {
+      releaseCatalog()
+    }
+    await waitFor(async () => (await page.locator('#bot-script-library option').filter({ hasText: 'Created in another tab' }).count()) === 1,
+      'same-bot attachment SSE discarded the slow library response')
+    assert.equal((await socketRequest(socketPath, attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 500 })).status, 200)
+    await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), 'SSE did not restore the 500 ms setting')
+
+    // Restart while armed; settings persist but execution does not re-arm.
+    await attachment.getByRole('button', { name: 'Start repeat' }).click()
+    await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not re-arm')
+    await stop(agent)
+    agent = spawnAgent()
+    await waitFor(async () => (await socketRequest(socketPath, '/health')).status === 200, 'agent failed to restart')
+    const restored = (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments[0]
+    assert.equal(restored.scriptId, scriptId)
+    assert.equal(restored.trigger, 'interval')
+    assert.equal(restored.intervalMs, 500)
+    assert.equal(restored.active, false)
+    await delay(650)
+    assert.equal((await socketRequest(socketPath, '/runs')).data.runs.length, 0)
+    await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0]?.status === 'online', 'fake bot did not recover after restart')
+
+    for (const width of [320, 390]) {
+      const mobile = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true })
+      const phone = await mobile.newPage()
+      await phone.goto(`http://127.0.0.1:${port}/`)
+      await phone.locator('#password').fill(PASSWORD)
+      await phone.locator('#login-form button[type="submit"]').click()
+      await phone.getByRole('button', { name: 'Open BrowserBot', exact: true }).waitFor()
+      const noOverflow = async () => {
+        const layout = await phone.evaluate(() => ({
+          scroll: document.documentElement.scrollWidth,
+          viewport: window.innerWidth,
+          controls: Math.max(...[...document.querySelectorAll('.top > *')].map((el) => el.getBoundingClientRect().right))
+        }))
+        assert.ok(layout.scroll <= width && layout.viewport <= width && layout.controls <= width + 0.5,
+          `phone layout overflows at ${width}px: ${JSON.stringify(layout)}`)
+      }
+      const screenshot = async (name) => {
+        await noOverflow()
+        if (SCREENSHOTS && width === 390) await phone.screenshot({ path: path.join(SCREENSHOTS, name + '.png'), fullPage: true })
+      }
+      await phone.locator('[data-panel="bots"]').click()
+      assert.equal(await phone.locator('.nav-bots-group').getByRole('button', { name: 'Open BrowserBot', exact: true }).count(), 1)
+      await screenshot('01-bots')
+      await phone.locator('[data-panel="scripts"]').click()
+      await phone.locator('#script-editor-name').waitFor({ state: 'visible' })
+      await screenshot('02-library')
+      await phone.getByRole('button', { name: 'Open BrowserBot', exact: true }).click()
+      await phone.locator('[data-bot-tab="scripts"]').click()
+      await phone.getByText('Published r1 · Every 500 ms · Stopped', { exact: true }).waitFor()
+      await screenshot('03-bot-scripts')
+      await mobile.close()
+
+    }
+
     assert.deepEqual(browserErrors, [], 'browser reported errors')
-    console.log('scripts browser test passed; edit/save/publish/run/cancel/rollback work in Chromium')
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, restart persistence, 320/390px layout`)
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

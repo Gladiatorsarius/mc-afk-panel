@@ -324,3 +324,37 @@ a { color: var(--accent); }
   .item { flex-wrap: wrap; }
   .settings-footer p { max-width: none; }
 }
+
+/* Script library and per-bot trigger controls. */
+.nav-bots-group { min-width: 0; }
+.script-attach-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px 10px; align-items: end; }
+.script-attach-form label { grid-column: 1 / -1; }
+.script-attach-form select { min-width: 0; }
+.script-attachment { display: grid; gap: 8px; padding: 13px 0; border-bottom: 1px solid var(--line); }
+.script-attachment-name { overflow-wrap: anywhere; }
+.script-trigger-settings { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.script-trigger-settings label { display: grid; gap: 4px; min-width: 0; }
+.script-trigger-settings input { width: 130px; max-width: 100%; }
+.script-attachment-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+#bot-tab-scripts > .card + .card { margin-top: 14px; }
+@media (max-width: 800px) {
+  .nav-bots-group { flex: 1 0 100%; }
+  .nav-bots-group > .nav-item { width: 100%; }
+  .nav-bots-group .bot-nav-list { margin: 4px 0 4px 13px; padding-left: 7px; border-left: 1px solid var(--line); }
+}
+@media (max-width: 560px) {
+  .script-attach-form { grid-template-columns: minmax(0, 1fr); }
+  .script-trigger-settings label { flex: 1 1 120px; }
+  .script-trigger-settings input { width: 100%; }
+}
+@media (max-width: 560px) {
+  .top { gap: 7px; }
+  .top h1 { white-space: nowrap; font-size: 15px; }
+  .top .brand-mark { flex: 0 0 24px; height: 24px; }
+  .top button { padding: 8px 7px; font-size: 12px; }
+  .tabs { gap: clamp(9px, 4vw, 22px); }
+}
+@media (max-width: 360px) {
+  .top { flex-wrap: wrap; }
+  .top .agent { white-space: nowrap; }
+}

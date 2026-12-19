@@ -738,6 +738,33 @@ async function route(req, res) {
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
 
+    if (parts[2] === 'script-attachments') {
+      try {
+        if (method === 'GET' && parts.length === 3) {
+          return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
+        }
+        const scriptId = parts[3]
+        if (parts.length === 4 && method === 'PUT') {
+          const body = await readJson(req)
+          if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: 'invalid trigger settings' })
+          scripts.saveAttachment(bot.id, scriptId, body)
+        } else if (parts.length === 4 && method === 'DELETE') {
+          scripts.removeAttachment(bot.id, scriptId)
+        } else if (parts.length === 5 && method === 'POST' && parts[4] === 'run') {
+          return sendJson(res, 202, scripts.runAttachment(bot.id, scriptId))
+        } else if (parts.length === 5 && method === 'POST' && parts[4] === 'start') {
+          scripts.startRepeat(bot.id, scriptId)
+        } else if (parts.length === 5 && method === 'POST' && parts[4] === 'stop') {
+          scripts.findAttachment(bot.id, scriptId)
+          scripts.stopRepeat(bot.id, scriptId)
+        } else return sendJson(res, 404, { error: 'script attachment route not found' })
+        return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
+      } catch (err) {
+        if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
+        throw err
+      }
+    }
+
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })

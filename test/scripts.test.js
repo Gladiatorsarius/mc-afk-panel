@@ -508,6 +508,52 @@ log('one-done')
     assert.equal((await api(`/runs/${longStart.data.runId}`)).data.run.status, 'canceled', 'cancelled run resumed after reconnect')
     assert.equal(descendants(agentPid).some((proc) => proc.cmdline.includes('/app/runner.js')), false)
 
+    // The 500 ms attachment drives real bounded scopes on the fake bot. A
+    // still-running scope spans a tick, without starting a second run.
+    const repeating = await createPublished('Real scope interval', `log('interval-ready'); await new Promise((resolve) => setTimeout(resolve, 1200))`)
+    const attachmentPath = `/bots/bot/script-attachments/${repeating.id}`
+    assert.equal((await api(attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 500 })).status, 200)
+    assert.equal((await api(`${attachmentPath}/start`, 'POST', {})).status, 200)
+    const repeatingRuns = async () => (await api('/runs')).data.runs.filter((run) => run.scriptId === repeating.id)
+    const firstRepeat = await waitFor(async () => {
+      const [run] = await repeatingRuns()
+      if (!run) return null
+      const detail = (await api(`/runs/${run.id}`)).data.run
+      return detail.logs.includes('interval-ready') ? run : null
+    }, 'real interval runner never became ready')
+    const [repeatWorker] = sandboxProcesses(agentPid)
+    assert.ok(repeatWorker)
+    assertScope(agentPid, repeatWorker.pid)
+    await delay(530)
+    assert.equal((await repeatingRuns()).length, 1)
+    assert.equal((await api(`/runs/${firstRepeat.id}`)).data.run.status, 'running')
+    const secondRepeat = await waitFor(async () => {
+      const runs = await repeatingRuns()
+      const run = runs.find((entry) => entry.id !== firstRepeat.id && entry.status === 'running')
+      if (!run) return null
+      const detail = (await api(`/runs/${run.id}`)).data.run
+      return detail.status === 'running' && detail.logs.includes('interval-ready') ? run : null
+    }, 'second real interval runner never became ready', 5000)
+    const [secondWorker] = sandboxProcesses(agentPid)
+    assert.ok(secondWorker && secondWorker.pid !== repeatWorker.pid)
+    const secondGroup = assertScope(agentPid, secondWorker.pid)
+    const stoppedRepeat = await api(`${attachmentPath}/stop`, 'POST', {})
+    assert.equal(stoppedRepeat.status, 200)
+    assert.equal(stoppedRepeat.data.attachments.find((entry) => entry.scriptId === repeating.id).active, false)
+    assert.equal((await api(`/runs/${secondRepeat.id}`)).data.run.status, 'canceled')
+    await waitFor(() => {
+      if (fs.existsSync(`/proc/${secondWorker.pid}`)) return false
+      try {
+        return /^populated 0$/m.test(fs.readFileSync(path.join('/sys/fs/cgroup', secondGroup, 'cgroup.events'), 'utf8'))
+      } catch (err) {
+        if (err.code === 'ENOENT') return true
+        throw err
+      }
+    }, 'stopped interval scope did not drain')
+    await delay(550)
+    assert.equal((await repeatingRuns()).length, 2)
+    console.log('500 ms attachment used real bounded scopes; busy tick skipped and Stop drained the scope')
+
     // Source stays out of SSE and agent logs; run metadata and logs flow over SSE.
     const marker = 'SOURCE_SHOULD_NOT_LEAK_MARKER_42'
     const sseScript = await createPublished('SSE Check', `// ${marker}\nlog('sse-log-line')`)

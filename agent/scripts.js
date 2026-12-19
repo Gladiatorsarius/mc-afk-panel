@@ -10,6 +10,10 @@ const MAX_SOURCE_JSON_BYTES = 12288
 const MAX_NAME_CHARS = 60
 const MAX_REVISIONS = 20
 const MAX_CONCURRENT_RUNS = 2
+const MIN_INTERVAL_MS = 100
+const MAX_INTERVAL_MS = 86400000
+const MAX_ATTACHMENTS_PER_BOT = 32
+const MAX_ACTIVE_INTERVALS = 128
 const MAX_STORED_RUNS = 50
 const MAX_LOG_LINES = 200
 const MAX_LOG_BYTES = 32 * 1024
@@ -170,6 +174,11 @@ class ScriptManager {
     this.sandbox = sandbox || defaultSandbox.runScript
     this.maxConcurrent = Number.isInteger(maxConcurrent) ? maxConcurrent : MAX_CONCURRENT_RUNS
     this.runs = new Map()
+    this.repeats = new Map()
+    this.repeatTimer = null
+    this.dispatchingRepeats = false
+    this.repeatOrder = 0
+    this.attachmentFile = path.join(this.dir, 'bot-attachments.json')
     ensureDir(this.dir)
     if (botManager && typeof botManager.setScripts === 'function') botManager.setScripts(this)
   }
@@ -397,6 +406,175 @@ class ScriptManager {
     }
   }
 
+  // ---- per-bot script attachments ------------------------------------------
+
+  attachmentKey(botId, scriptId) {
+    return JSON.stringify([botId, scriptId])
+  }
+
+  readAttachments() {
+    const rows = readJsonFile(this.attachmentFile)
+    if (rows === null) return []
+    if (!Array.isArray(rows) || rows.some((row) => !row || typeof row.botId !== 'string' ||
+        typeof row.scriptId !== 'string' || !/^[a-f0-9]{12}$/.test(row.scriptId) ||
+        !['manual', 'interval'].includes(row.trigger) || !Number.isSafeInteger(row.intervalMs) ||
+        row.intervalMs < MIN_INTERVAL_MS || row.intervalMs > MAX_INTERVAL_MS)) {
+      throw httpError(500, 'stored script attachments are unreadable')
+    }
+    return rows
+  }
+
+  writeAttachments(rows) {
+    const ids = new Set(this.botManager.state.bots.map((bot) => bot.id))
+    writeAtomic(this.attachmentFile, rows.filter((row) => ids.has(row.botId)))
+  }
+
+  listAttachments(botId) {
+    const library = new Map(this.list().map((script) => [script.id, script]))
+    return this.readAttachments().filter((row) => row.botId === botId).map((row) => ({
+      scriptId: row.scriptId,
+      name: library.get(row.scriptId)?.name || 'Unavailable script',
+      publishedRevision: library.get(row.scriptId)?.publishedRevision || null,
+      trigger: row.trigger,
+      intervalMs: row.intervalMs,
+      active: this.repeats.has(this.attachmentKey(botId, row.scriptId))
+    }))
+  }
+
+  saveAttachment(botId, scriptId, input) {
+    if (!this.rtFor(botId)) throw httpError(404, 'bot not found')
+    this.readMeta(scriptId)
+    const { trigger, intervalMs = 500 } = input
+    if (trigger !== 'manual' && trigger !== 'interval') throw httpError(400, 'choose a manual or interval trigger')
+    if (!Number.isSafeInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS || intervalMs > MAX_INTERVAL_MS) {
+      throw httpError(400, `interval must be ${MIN_INTERVAL_MS} to ${MAX_INTERVAL_MS} milliseconds`)
+    }
+    const rows = this.readAttachments()
+    const index = rows.findIndex((row) => row.botId === botId && row.scriptId === scriptId)
+    if (index < 0 && rows.filter((row) => row.botId === botId).length >= MAX_ATTACHMENTS_PER_BOT) {
+      throw httpError(409, 'this bot has too many script attachments')
+    }
+    const previous = rows[index]
+    if (previous && previous.trigger === trigger && previous.intervalMs === intervalMs) return
+    if (this.repeats.has(this.attachmentKey(botId, scriptId))) throw conflictError('stop the repeat before editing its trigger')
+    const next = { botId, scriptId, trigger, intervalMs }
+    if (index < 0) rows.push(next)
+    else rows[index] = next
+    this.writeAttachments(rows)
+    this.emit('script-attachment', { botId })
+  }
+
+  findAttachment(botId, scriptId) {
+    const entry = this.readAttachments().find((row) => row.botId === botId && row.scriptId === scriptId)
+    if (!entry) throw httpError(404, 'script is not attached to this bot')
+    return entry
+  }
+
+  removeAttachment(botId, scriptId) {
+    this.findAttachment(botId, scriptId)
+    this.writeAttachments(this.readAttachments().filter((row) => row.botId !== botId || row.scriptId !== scriptId))
+    if (!this.stopRepeat(botId, scriptId)) this.emit('script-attachment', { botId })
+  }
+
+  runAttachment(botId, scriptId) {
+    const row = this.findAttachment(botId, scriptId)
+    if (row.trigger !== 'manual') throw conflictError('this attachment uses an interval trigger')
+    return this.startRun(scriptId, botId)
+  }
+
+  startRepeat(botId, scriptId) {
+    const row = this.findAttachment(botId, scriptId)
+    if (row.trigger !== 'interval') throw conflictError('choose an interval trigger before starting')
+    if (!Number.isSafeInteger(row.intervalMs) || row.intervalMs < MIN_INTERVAL_MS || row.intervalMs > MAX_INTERVAL_MS) {
+      throw httpError(400, 'saved script interval is invalid')
+    }
+    if (!this.readPublishedRaw(scriptId)) throw conflictError('publish the script before starting it')
+    const key = this.attachmentKey(botId, scriptId)
+    if (this.repeats.has(key)) return
+    const rt = this.rtFor(botId)
+    if (!rt || rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
+    if (this.repeats.size >= MAX_ACTIVE_INTERVALS) throw httpError(429, 'too many script repeats are active')
+    const now = performance.now()
+    const intervalMs = row.intervalMs
+    this.repeats.set(key, {
+      botId, scriptId, intervalMs,
+      nextAt: now + intervalMs,
+      firstTick: true,
+      lastDispatched: 0
+    })
+    this.scheduleRepeatTick()
+    this.emit('script-attachment', { botId })
+  }
+
+  scheduleRepeatTick() {
+    if (this.dispatchingRepeats) return
+    clearTimeout(this.repeatTimer)
+    this.repeatTimer = null
+    let earliest = Infinity
+    for (const repeat of this.repeats.values()) earliest = Math.min(earliest, repeat.nextAt)
+    if (!Number.isFinite(earliest)) return
+    this.repeatTimer = setTimeout(() => this.dispatchRepeats(), Math.max(1, Math.ceil(earliest - performance.now())))
+    this.repeatTimer.unref()
+  }
+
+  dispatchRepeats() {
+    this.repeatTimer = null
+    this.dispatchingRepeats = true
+    try {
+      const now = performance.now()
+      const due = [...this.repeats.values()].filter((repeat) => repeat.nextAt <= now)
+      due.sort((a, b) => a.lastDispatched - b.lastDispatched || a.nextAt - b.nextAt)
+      for (const repeat of due) {
+        const { botId, scriptId, intervalMs } = repeat
+        if (this.repeats.get(this.attachmentKey(botId, scriptId)) !== repeat) continue
+        // Wait one full interval for the first tick. Then converge to a shared
+        // phase so equal-rate attachments can compete fairly for runner slots.
+        // Never catch up a missed tick, and avoid a short transition interval.
+        if (repeat.firstTick) {
+          repeat.firstTick = false
+          repeat.nextAt = Math.ceil((now + intervalMs) / intervalMs) * intervalMs
+        } else {
+          repeat.nextAt += (Math.floor((now - repeat.nextAt) / intervalMs) + 1) * intervalMs
+        }
+        const rt = this.rtFor(botId)
+        if (!rt || rt.status !== 'online' || !rt.bot) {
+          this.stopRepeat(botId, scriptId)
+          continue
+        }
+        if (rt.scriptRun || rt.scriptReservation || rt.startupGeneration !== rt.connectionGeneration ||
+            this.activeRunCount() >= this.maxConcurrent || this.hasUnfinishedRun(botId)) continue
+        try {
+          this.startRun(scriptId, botId, repeat)
+          repeat.lastDispatched = ++this.repeatOrder
+        } catch (err) {
+          this.stopRepeat(botId, scriptId)
+          this.log(`script repeat stopped for bot ${botId}: ${cleanMessage(err.message, 140)}`)
+        }
+      }
+    } finally {
+      this.dispatchingRepeats = false
+      this.scheduleRepeatTick()
+    }
+  }
+
+  stopRepeat(botId, scriptId, cancel = true) {
+    const key = this.attachmentKey(botId, scriptId)
+    const repeat = this.repeats.get(key)
+    if (!repeat) return false
+    this.repeats.delete(key)
+    this.scheduleRepeatTick()
+    const run = cancel ? this.rtFor(botId)?.scriptRun : null
+    if (run?.repeat === repeat) this.cancelRun(run.id)
+    this.emit('script-attachment', { botId })
+    return true
+  }
+
+  stopBotRepeats(botId) {
+    for (const repeat of this.repeats.values()) {
+      if (repeat.botId === botId) this.stopRepeat(botId, repeat.scriptId, false)
+    }
+  }
+
   // ---- runs ----------------------------------------------------------------
 
   rtFor(botId) {
@@ -444,11 +622,16 @@ class ScriptManager {
 
   activeRunCount() {
     let count = 0
-    for (const run of this.runs.values()) if (run.status === 'running') count++
+    for (const run of this.runs.values()) if (!run.finished) count++
     return count
   }
 
-  startRun(scriptId, botId) {
+  hasUnfinishedRun(botId) {
+    for (const run of this.runs.values()) if (run.botId === botId && !run.finished) return true
+    return false
+  }
+
+  startRun(scriptId, botId, repeat = null) {
     this.readMeta(scriptId)
     const published = this.readPublishedRaw(scriptId)
     if (!published) throw conflictError('publish the script before running it')
@@ -460,6 +643,9 @@ class ScriptManager {
     if (rt.scriptReservation) {
       throw conflictError('this bot is waiting for a cancelled script action to settle', { runId: rt.scriptReservation.runId })
     }
+    if (this.hasUnfinishedRun(botId)) {
+      throw conflictError('this bot is waiting for the previous script run to finish')
+    }
     if (rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
     if (rt.startupGeneration !== rt.connectionGeneration) throw conflictError('bot is still running startup commands')
     if (this.activeRunCount() >= this.maxConcurrent) throw httpError(429, 'too many script runs are active')
@@ -469,6 +655,7 @@ class ScriptManager {
       scriptId,
       revision: published.revision,
       botId,
+      repeat,
       generation: rt.connectionGeneration,
       status: 'running',
       error: null,
@@ -540,6 +727,9 @@ class ScriptManager {
       }
     }
     this.emitRun(run)
+    if (run.status === 'failed' && run.repeat && this.repeats.get(this.attachmentKey(run.botId, run.scriptId)) === run.repeat) {
+      this.stopRepeat(run.botId, run.scriptId, false)
+    }
     this.log(`script run ${run.id} ${run.status}${run.error ? ` (${run.error.code})` : ''}`)
     this.trimRuns()
   }
@@ -548,6 +738,9 @@ class ScriptManager {
     const run = this.runs.get(runId)
     if (!run) return null
     if (run.status !== 'running') return run
+    if (run.repeat && this.repeats.get(this.attachmentKey(run.botId, run.scriptId)) === run.repeat) {
+      this.stopRepeat(run.botId, run.scriptId, false)
+    }
     run.status = 'canceled'
     run.error = { code: 'CANCELLED', message: 'run cancelled' }
     run.endedAt = Date.now()
@@ -593,6 +786,7 @@ class ScriptManager {
   }
 
   onConnectionEnd(bot, rt, generation) {
+    this.stopBotRepeats(bot.id)
     const run = rt.scriptRun
     if (run && run.generation === generation) this.cancelForBot(run.id, 'bot disconnected')
     if (rt.scriptReservation && rt.scriptReservation.generation === generation) {
@@ -604,6 +798,7 @@ class ScriptManager {
   }
 
   onBotStopped(bot, rt) {
+    this.stopBotRepeats(bot.id)
     const run = rt.scriptRun
     if (run) this.cancelForBot(run.id, 'bot stopped')
     if (rt.scriptReservation) {
@@ -615,6 +810,7 @@ class ScriptManager {
   }
 
   cancelAll(message = 'panel shutting down') {
+    for (const repeat of this.repeats.values()) this.stopRepeat(repeat.botId, repeat.scriptId, false)
     for (const run of this.runs.values()) {
       if (run.status === 'running') this.cancelForBot(run.id, message)
       if (run.session) run.session.close()
@@ -633,6 +829,7 @@ class ScriptManager {
     if (rt.scriptReservation && rt.scriptReservation.runId === run.id && run.pending.size === 0) {
       rt.scriptReservation = null
       this.emitRun(run)
+      this.trimRuns()
     }
   }
 
@@ -654,12 +851,8 @@ class ScriptManager {
     if (this.runs.size <= MAX_STORED_RUNS) return
     for (const [id, run] of this.runs) {
       if (this.runs.size <= MAX_STORED_RUNS) break
-      if (run.status === 'running' || this.isReserved(run)) continue
+      if (!run.finished || this.isReserved(run)) continue
       this.runs.delete(id)
-    }
-    for (const [id, run] of this.runs) {
-      if (this.runs.size <= MAX_STORED_RUNS) break
-      if (run.status !== 'running') this.runs.delete(id)
     }
   }
 }

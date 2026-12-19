@@ -31,7 +31,12 @@ let selectedRunId = null
 let selectedRun = null
 let selectedRunLogs = []
 let scriptRunLoadRevision = 0
-let scriptRunBotId = ''
+let botAttachments = []
+let attachmentBotId = null
+let attachmentLoadRevision = 0
+let botScriptCatalogRevision = 0
+const attachmentDrafts = new Map()
+const attachmentPending = new Set()
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -105,6 +110,7 @@ function showPanel(name) {
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
   if (name === 'scripts') loadScriptsPanel()
+  if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -124,13 +130,18 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'scripts', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
 }
 
 function selectBotTab(name) {
   activeBotTab = name
   renderBotTabs()
   if (name === 'console' && selectedBotId) loadLogs(selectedBotId)
+  if (name === 'scripts' && selectedBotId) {
+    showError($('bot-scripts-error'), '')
+    renderAttachments()
+    loadBotScripts()
+  }
 }
 
 for (const button of document.querySelectorAll('[data-bot-tab]')) {
@@ -143,6 +154,14 @@ function selectBot(id) {
     settingsDirty = false
     settingsEditRevision += 1
     activeBotTab = 'overview'
+    attachmentBotId = null
+    attachmentLoadRevision += 1
+    botScriptCatalogRevision += 1
+    selectedRunId = null
+    selectedRun = null
+    selectedRunLogs = []
+    scriptRunLoadRevision += 1
+    $('bot-scripts-status').textContent = ''
     showError($('settings-error'), '')
     $('settings-saved').textContent = ''
   }
@@ -172,6 +191,7 @@ async function checkSession() {
       $('logout-everywhere').hidden = false
       startEvents()
       await refresh()
+      refreshScriptsList().catch(() => {})
     } else {
       showLogin()
     }
@@ -301,22 +321,29 @@ function startEvents() {
     let data = {}
     try { data = JSON.parse(event.data) } catch { return }
     upsertScriptRun(data)
-    if (activePanel !== 'scripts' || data.scriptId !== selectedScriptId) return
+    if (!botScriptsVisible() || data.botId !== selectedBotId) return
+    updateAttachmentControls()
     if (selectedRun && selectedRun.id === data.id) selectedRun = { ...selectedRun, ...data }
     renderScriptRuns()
     if (selectedRunId === data.id && data.status !== 'running') loadScriptRun(data.id, true)
   })
+  sse.addEventListener('script-attachment', (event) => {
+    try {
+      if (botScriptsVisible() && JSON.parse(event.data).botId === selectedBotId) loadBotScripts({ attachmentsOnly: true })
+    } catch {}
+  })
+  sse.addEventListener('open', () => { if (botScriptsVisible()) loadBotScripts() })
   sse.addEventListener('script-log', (event) => {
     let data = {}
     try { data = JSON.parse(event.data) } catch { return }
     if (data.runId !== selectedRunId || typeof data.line !== 'string') return
     selectedRunLogs.push(data.line)
     if (selectedRunLogs.length > 200) selectedRunLogs.shift()
-    if (activePanel === 'scripts' && !scriptLogPaintPending) {
+    if (botScriptsVisible() && !scriptLogPaintPending) {
       scriptLogPaintPending = true
       requestAnimationFrame(() => {
         scriptLogPaintPending = false
-        if (activePanel === 'scripts') renderScriptLogs()
+        if (botScriptsVisible()) renderScriptLogs()
       })
     }
   })
@@ -592,10 +619,7 @@ async function refresh() {
     renderServers(servers)
     renderBots(bots)
     renderBotDetail()
-    if (activePanel === 'scripts') {
-      renderScriptRunBots()
-      renderScriptRuns()
-    }
+    updateAttachmentControls()
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
@@ -963,6 +987,7 @@ function upsertScriptRun(meta) {
   if (index >= 0) scriptRuns[index] = { ...scriptRuns[index], ...meta }
   else scriptRuns.unshift(meta)
   scriptRuns.sort((a, b) => b.startedAt - a.startedAt)
+  if (scriptRuns.length > 50) scriptRuns.length = 50
 }
 
 function renderScriptsList() {
@@ -1045,43 +1070,186 @@ function renderScriptRevisions() {
   }
 }
 
-function renderScriptRunBots() {
-  const select = $('script-run-bot')
-  const online = bots.filter((bot) => bot.status === 'online')
-  select.replaceChildren()
-  if (!online.length) {
-    select.append(el('option', { value: '', text: 'No online bots' }))
-    select.disabled = true
-    scriptRunBotId = ''
-  } else {
-    select.disabled = false
-    for (const bot of online) select.append(el('option', { value: bot.id, text: bot.name }))
-    if (!online.some((bot) => bot.id === scriptRunBotId)) scriptRunBotId = online[0].id
-    select.value = scriptRunBotId
-  }
-  $('script-run').disabled = !online.length || !scriptDetail || !scriptDetail.published
+function botScriptsVisible() {
+  return activePanel === 'bots' && botDetailOpen && activeBotTab === 'scripts' && !!selectedBotId
 }
+
+function attachmentURL(botId, scriptId, action) {
+  const base = `/api/bots/${encodeURIComponent(botId)}/script-attachments`
+  return scriptId ? `${base}/${encodeURIComponent(scriptId)}${action ? `/${action}` : ''}` : base
+}
+
+function renderAttachments() {
+  if (!botScriptsVisible()) return
+  const botId = selectedBotId
+  const list = $('bot-script-attachments')
+  const menu = $('bot-script-library')
+  const attach = $('bot-script-attach').querySelector('button')
+  const choice = menu.value
+  const entries = scriptSummaries.filter((script) => !botAttachments.some((row) => row.scriptId === script.id))
+  menu.replaceChildren(el('option', { value: '', text: entries.length ? 'Choose a script' : 'No unattached scripts' }))
+  for (const script of entries) menu.append(el('option', { value: script.id, text: script.name }))
+  if (entries.some((script) => script.id === choice)) menu.value = choice
+  menu.disabled = attach.disabled = !entries.length || attachmentBotId !== botId
+  list.replaceChildren()
+  if (attachmentBotId !== botId) {
+    list.append(el('p', { class: 'muted small', text: 'Loading attached scripts…' }))
+    return
+  }
+  if (!botAttachments.length) list.append(el('p', { class: 'muted small', text: 'No scripts attached to this bot.' }))
+  for (const row of botAttachments) {
+    const key = JSON.stringify([botId, row.scriptId])
+    const draft = attachmentDrafts.get(key)
+    const trigger = el('select', { 'aria-label': `Trigger for ${row.name}` }, [
+      el('option', { value: 'manual', text: 'Manual' }),
+      el('option', { value: 'interval', text: 'Interval' })
+    ])
+    trigger.value = draft?.trigger || row.trigger
+    const interval = el('input', { type: 'number', min: '100', max: '86400000', step: '1', 'aria-label': `Interval in milliseconds for ${row.name}` })
+    interval.value = draft?.intervalMs ?? row.intervalMs
+    const intervalLabel = el('label', null, ['Every (ms)', interval])
+    const save = el('button', { type: 'submit', class: 'ghost', text: 'Save trigger' })
+    const form = el('form', { class: 'script-trigger-settings' }, [el('label', null, ['Trigger', trigger]), intervalLabel, save])
+    const primaryAction = row.trigger === 'manual' ? 'run' : row.active ? 'stop' : 'start'
+    const primary = el('button', { type: 'button', text: row.trigger === 'manual' ? 'Run now' : row.active ? 'Stop repeat' : 'Start repeat' })
+    const detach = el('button', { type: 'button', class: 'ghost', text: 'Detach' })
+    const availability = el('span', { class: 'muted small' })
+    const settings = () => ({ trigger: trigger.value, intervalMs: trigger.value === 'interval' ? interval.valueAsNumber : row.intervalMs })
+    const update = () => {
+      const pending = attachmentPending.has(key)
+      trigger.disabled = interval.disabled = pending || row.active
+      intervalLabel.hidden = trigger.value !== 'interval'
+      interval.required = trigger.value === 'interval'
+      const edited = trigger.value !== row.trigger || (trigger.value === 'interval' && interval.valueAsNumber !== row.intervalMs)
+      save.disabled = pending || row.active || !edited
+      const bot = selectedBot()
+      const hasRun = scriptRuns.some((run) => run.botId === botId && (run.status === 'running' || run.reserved))
+      primary.disabled = pending || (!row.active && (edited || !row.publishedRevision || bot?.status !== 'online' || (primaryAction === 'run' && hasRun)))
+      detach.disabled = pending
+      availability.textContent = !row.publishedRevision ? 'Publish in the library before running.' : bot?.status !== 'online' ? 'Bot must be online to start.' : ''
+    }
+    const onEdit = () => {
+      attachmentDrafts.set(key, { trigger: trigger.value, intervalMs: interval.value })
+      update()
+    }
+    trigger.addEventListener('change', onEdit)
+    interval.addEventListener('input', onEdit)
+    form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      if (!form.reportValidity()) return
+      mutateAttachment(botId, row.scriptId, 'PUT', null, settings(), update)
+    })
+    primary.addEventListener('click', () => mutateAttachment(botId, row.scriptId, 'POST', primaryAction, {}, update))
+    detach.addEventListener('click', () => mutateAttachment(botId, row.scriptId, 'DELETE', null, {}, update))
+    update()
+    const wrapper = el('article', { class: 'script-attachment', 'data-script-attachment': row.scriptId }, [
+      el('strong', { class: 'script-attachment-name', text: row.name }),
+      el('div', { class: 'muted small', text: [row.publishedRevision ? `Published r${row.publishedRevision}` : 'Not yet published',
+        row.trigger === 'manual' ? 'Manual trigger' : `Every ${row.intervalMs} ms`, row.trigger === 'interval' ? (row.active ? 'Repeating' : 'Stopped') : null].filter(Boolean).join(' · ') }),
+      form,
+      el('div', { class: 'script-attachment-actions' }, [primary, detach]),
+      availability
+    ])
+    wrapper.updateControls = update
+    list.append(wrapper)
+  }
+}
+
+function updateAttachmentControls() {
+  if (botScriptsVisible()) for (const node of $('bot-script-attachments').children) node.updateControls?.()
+}
+
+async function mutateAttachment(botId, scriptId, method, action, body, update) {
+  const key = JSON.stringify([botId, scriptId])
+  if (attachmentPending.has(key)) return
+  attachmentPending.add(key)
+  update?.()
+  showError($('bot-scripts-error'), '')
+  try {
+    const data = await api(attachmentURL(botId, scriptId, action), { method, body: JSON.stringify(body) })
+    if (method === 'PUT' || method === 'DELETE') attachmentDrafts.delete(key)
+    if (selectedBotId !== botId || !botScriptsVisible()) return
+    if (data.run) {
+      if (!scriptRuns.some((run) => run.id === data.run.id && run.status !== 'running')) upsertScriptRun(data.run)
+      await loadScriptRun(data.runId)
+    } else {
+      $('bot-scripts-status').textContent = method === 'DELETE' ? 'Script detached.' : action === 'start' ? 'Repeat started.' : action === 'stop' ? 'Repeat stopped.' : 'Attachment saved.'
+      await loadBotScripts({ attachmentsOnly: true })
+    }
+  } catch (err) {
+    if (selectedBotId === botId && botScriptsVisible()) showError($('bot-scripts-error'), err.message)
+  } finally {
+    attachmentPending.delete(key)
+    updateAttachmentControls()
+  }
+}
+
+async function loadBotScripts({ attachmentsOnly = false } = {}) {
+  if (!botScriptsVisible()) return
+  const botId = selectedBotId
+  const currentBot = () => botScriptsVisible() && selectedBotId === botId
+  const attachmentVersion = ++attachmentLoadRevision
+  const loadAttachments = api(attachmentURL(botId)).then((data) => {
+    if (!currentBot() || attachmentLoadRevision !== attachmentVersion) return
+    const next = data.attachments || []
+    const changed = attachmentBotId !== botId || JSON.stringify(botAttachments) !== JSON.stringify(next)
+    attachmentBotId = botId
+    botAttachments = next
+    if (changed) renderAttachments()
+  }).catch((err) => {
+    if (currentBot() && attachmentLoadRevision === attachmentVersion) showError($('bot-scripts-error'), err.message)
+  })
+  if (attachmentsOnly) return loadAttachments
+
+  // An SSE attachment update invalidates older attachment reads only. It must
+  // not discard the full view's library or run-history refresh for this bot.
+  const catalogVersion = ++botScriptCatalogRevision
+  const loadCatalog = Promise.all([api('/api/scripts'), api('/api/runs')]).then(async ([library, history]) => {
+    if (!currentBot() || botScriptCatalogRevision !== catalogVersion) return
+    scriptSummaries = library.scripts || []
+    $('nav-script-count').textContent = scriptSummaries.length
+    const latest = new Map((history.runs || []).map((run) => [run.id, run]))
+    // Retain newer stream events already received while the list was loading.
+    for (const run of scriptRuns) {
+      const saved = latest.get(run.id)
+      if (saved?.status === 'running' && run.status !== 'running') latest.set(run.id, run)
+      if (!saved && run.startedAt >= Date.now() - 5000) latest.set(run.id, run)
+    }
+    scriptRuns = [...latest.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 50)
+    renderAttachments()
+    await selectLatestBotRun()
+  }).catch((err) => {
+    if (currentBot() && botScriptCatalogRevision === catalogVersion) showError($('bot-scripts-error'), err.message)
+  })
+  await Promise.all([loadAttachments, loadCatalog])
+}
+
+$('bot-script-attach').addEventListener('submit', async (event) => {
+  event.preventDefault()
+  const id = $('bot-script-library').value
+  if (!id || !botScriptsVisible()) return
+  const button = event.currentTarget.querySelector('button')
+  button.disabled = true
+  try { await mutateAttachment(selectedBotId, id, 'PUT', null, { trigger: 'manual', intervalMs: 500 }) }
+  finally { if (button.isConnected) button.disabled = $('bot-script-library').disabled }
+})
 
 function renderScriptLogs() {
   const output = $('script-log-output')
+  output.hidden = !selectedRun
   output.textContent = selectedRunLogs.join('\n')
   output.scrollTop = output.scrollHeight
 }
 
 function renderScriptRuns() {
-  const has = !!(selectedScriptId && scriptDetail)
+  if (!botScriptsVisible()) return
   const list = $('script-run-list')
   list.replaceChildren()
   const cancel = $('script-cancel')
-  cancel.disabled = !(has && selectedRun && selectedRun.scriptId === selectedScriptId && selectedRun.status === 'running')
-  if (!has) {
-    $('script-run-status').textContent = ''
-    selectedRunLogs = []
-    renderScriptLogs()
-    return
-  }
+  cancel.disabled = !(selectedRun && selectedRun.botId === selectedBotId && selectedRun.status === 'running')
+  cancel.hidden = cancel.disabled
   const runs = scriptRuns
-    .filter((run) => run.scriptId === selectedScriptId)
+    .filter((run) => run.botId === selectedBotId)
     .sort((a, b) => b.startedAt - a.startedAt)
     .slice(0, 20)
   for (const run of runs) {
@@ -1093,7 +1261,7 @@ function renderScriptRuns() {
       el('strong', { text: `Run ${run.id.slice(0, 8)}${run.id === selectedRunId ? ' (selected)' : ''}` }),
       el('div', {
         class: 'muted small',
-        text: `${run.status}${run.reserved ? ' · settling' : ''} · r${run.revision} · ${scriptBotName(run.botId)} · ${formatAge(run.startedAt)}`
+        text: `${run.status}${run.reserved ? ' · settling' : ''} · r${run.revision} · ${scriptSummaries.find((script) => script.id === run.scriptId)?.name || 'Script'} · ${formatAge(run.startedAt)}`
       }),
       ...(run.error ? [el('div', { class: 'error small', text: `${run.error.code}: ${run.error.message}` })] : [])
     ])
@@ -1107,13 +1275,13 @@ function renderScriptRuns() {
     list.append(row)
   }
   const status = $('script-run-status')
-  if (selectedRun && selectedRun.scriptId === selectedScriptId) {
+  if (selectedRun && selectedRun.botId === selectedBotId) {
     let text = `Run ${selectedRun.id.slice(0, 8)} · ${selectedRun.status} · revision r${selectedRun.revision} · ${scriptBotName(selectedRun.botId)}`
     if (selectedRun.reserved) text += ' · waiting for cancelled action to settle (bot reserved)'
     if (selectedRun.error) text += ` · ${selectedRun.error.code}: ${selectedRun.error.message}`
     status.textContent = text
   } else {
-    status.textContent = scriptDetail && !scriptDetail.published ? 'Publish this draft before running it.' : 'No runs for this script yet.'
+    status.textContent = runs.length ? 'Select a run for details.' : 'No script runs for this bot yet.'
   }
   renderScriptLogs()
 }
@@ -1129,13 +1297,12 @@ function applyScriptDetail(data, resetEditor) {
   }
   renderScriptEditorChrome()
   renderScriptRevisions()
-  renderScriptRunBots()
 }
 
-async function selectDefaultRunForScript() {
-  if (!selectedScriptId) return
+async function selectLatestBotRun() {
+  if (!botScriptsVisible()) return
   const runs = scriptRuns
-    .filter((run) => run.scriptId === selectedScriptId)
+    .filter((run) => run.botId === selectedBotId)
     .sort((a, b) => b.startedAt - a.startedAt)
   if (selectedRunId && runs.some((run) => run.id === selectedRunId)) {
     const meta = runs.find((run) => run.id === selectedRunId)
@@ -1155,13 +1322,14 @@ async function selectDefaultRunForScript() {
 }
 
 async function loadScriptRun(runId, quiet = false) {
-  if (!runId) return
+  if (!runId || !botScriptsVisible()) return
+  const botId = selectedBotId
   const revision = ++scriptRunLoadRevision
   selectedRunId = runId
   if (!quiet) showError($('script-run-error'), '')
   try {
     const data = await api('/api/runs/' + encodeURIComponent(runId))
-    if (revision !== scriptRunLoadRevision || selectedRunId !== runId) return
+    if (revision !== scriptRunLoadRevision || selectedRunId !== runId || selectedBotId !== botId || !botScriptsVisible() || data.run.botId !== botId) return
     selectedRun = data.run
     selectedRunLogs = Array.isArray(data.run.logs) ? [...data.run.logs] : []
     const meta = { ...data.run }
@@ -1174,21 +1342,14 @@ async function loadScriptRun(runId, quiet = false) {
   }
 }
 
-async function refreshScriptsListAndRuns() {
-  const [listData, runsData] = await Promise.all([api('/api/scripts'), api('/api/runs')])
+async function refreshScriptsList() {
+  const listData = await api('/api/scripts')
   scriptSummaries = listData.scripts || []
-  scriptRuns = runsData.runs || []
-  if (selectedRunId && selectedRun) {
-    const meta = scriptRuns.find((run) => run.id === selectedRunId)
-    if (meta) selectedRun = { ...selectedRun, ...meta }
-  }
   if (selectedScriptId && scriptDetail) {
     const summary = scriptSummaries.find((script) => script.id === selectedScriptId)
     if (summary) scriptDetail.script = summary
   }
   renderScriptsList()
-  renderScriptRunBots()
-  renderScriptRuns()
 }
 
 async function openScript(id) {
@@ -1199,14 +1360,9 @@ async function openScript(id) {
   scriptDetail = null
   scriptEditorBaseVersion = 0
   scriptDraftDirty = false
-  selectedRunId = null
-  selectedRun = null
-  selectedRunLogs = []
-  scriptRunLoadRevision += 1
   const detailRevision = ++scriptDetailLoadRevision
   showError($('scripts-error'), '')
   showError($('script-editor-error'), '')
-  showError($('script-run-error'), '')
   showError($('script-revision-error'), '')
   $('script-editor-status').textContent = ''
   renderScriptsList()
@@ -1215,7 +1371,6 @@ async function openScript(id) {
     const data = await api('/api/scripts/' + encodeURIComponent(id))
     if (detailRevision !== scriptDetailLoadRevision || selectedScriptId !== id) return
     applyScriptDetail(data, true)
-    await selectDefaultRunForScript()
   } catch (err) {
     if (detailRevision !== scriptDetailLoadRevision || selectedScriptId !== id) return
     showError($('scripts-error'), err.message)
@@ -1224,7 +1379,7 @@ async function openScript(id) {
 
 async function loadScriptsPanel() {
   try {
-    await refreshScriptsListAndRuns()
+    await refreshScriptsList()
     if (!selectedScriptId && scriptSummaries.length) {
       await openScript(scriptSummaries[0].id)
     } else if (selectedScriptId && !scriptDetail) {
@@ -1232,11 +1387,8 @@ async function loadScriptsPanel() {
     } else if (selectedScriptId && scriptDetail) {
       renderScriptEditorChrome()
       renderScriptRevisions()
-      renderScriptRunBots()
-      renderScriptRuns()
     } else {
       renderScriptEditorChrome()
-      renderScriptRuns()
     }
   } catch (err) {
     if (err.status === 401) return showLogin()
@@ -1293,7 +1445,7 @@ async function publishScriptDraft() {
     const detail = await api('/api/scripts/' + encodeURIComponent(id))
     if (id !== selectedScriptId) return
     applyScriptDetail(detail, false)
-    await refreshScriptsListAndRuns()
+    await refreshScriptsList()
     $('script-editor-status').textContent = `Published revision r${detail.published.revision}. Active runs keep their revision.`
   } catch (err) {
     if (id !== selectedScriptId) return
@@ -1353,37 +1505,12 @@ async function rollbackScriptRevision(revisionNumber) {
     const detail = await api('/api/scripts/' + encodeURIComponent(id))
     if (id !== selectedScriptId) return
     applyScriptDetail(detail, false)
-    await refreshScriptsListAndRuns()
+    await refreshScriptsList()
     $('script-editor-status').textContent = `Published revision r${revisionNumber} rolled back. The next run uses r${revisionNumber}.`
   } catch (err) {
     if (id !== selectedScriptId) return
     showError($('script-revision-error'), err.status === 409 ?
       'Published revision changed in another tab. Reload the script before rolling back.' : err.message)
-  }
-}
-
-async function startScriptRun() {
-  const id = selectedScriptId
-  if (!id) return
-  const botId = $('script-run-bot').value
-  showError($('script-run-error'), '')
-  if (!botId) {
-    showError($('script-run-error'), 'Choose an online bot.')
-    return
-  }
-  try {
-    const data = await api('/api/scripts/' + encodeURIComponent(id) + '/run', {
-      method: 'POST',
-      body: JSON.stringify({ botId })
-    })
-    upsertScriptRun(data.run)
-    if (id !== selectedScriptId) {
-      renderScriptRuns()
-      return
-    }
-    await loadScriptRun(data.runId)
-  } catch (err) {
-    if (id === selectedScriptId) showError($('script-run-error'), err.message)
   }
 }
 
@@ -1412,7 +1539,7 @@ $('script-create-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({ name: $('script-name').value })
     })
     $('script-name').value = ''
-    await refreshScriptsListAndRuns()
+    await refreshScriptsList()
     await openScript(data.script.id)
   } catch (err) {
     showError($('scripts-error'), err.message)
@@ -1428,13 +1555,6 @@ $('script-source').addEventListener('input', () => {
 $('script-save').addEventListener('click', saveScriptDraft)
 $('script-publish').addEventListener('click', publishScriptDraft)
 $('script-reload').addEventListener('click', reloadScriptDraft)
-$('script-run-form').addEventListener('submit', (event) => {
-  event.preventDefault()
-  startScriptRun()
-})
-$('script-run-bot').addEventListener('change', () => {
-  scriptRunBotId = $('script-run-bot').value
-})
 $('script-cancel').addEventListener('click', () => cancelScriptRun())
 $('script-source').addEventListener('keydown', (event) => {
   if (event.key !== 'Tab') return

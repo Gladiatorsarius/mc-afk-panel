@@ -34,10 +34,12 @@
         <div class="side-label">Panels</div>
         <nav class="main-nav" aria-label="Panels">
           <button type="button" class="nav-item active" data-panel="overview"><span aria-hidden="true">▦</span>Overview</button>
-          <button type="button" class="nav-item" data-panel="bots"><span aria-hidden="true">♟</span>Bots<span class="nav-count" id="nav-bot-count">0</span></button>
+          <div class="nav-bots-group">
+            <button type="button" class="nav-item" data-panel="bots"><span aria-hidden="true">♟</span>Bots<span class="nav-count" id="nav-bot-count">0</span></button>
+            <div class="bot-nav-list" id="bot-nav-list" aria-label="Your bots"></div>
+          </div>
           <button type="button" class="nav-item" data-panel="scripts"><span aria-hidden="true">▤</span>Scripts<span class="nav-count" id="nav-script-count">0</span></button>
         </nav>
-        <div class="bot-nav-list" id="bot-nav-list" aria-label="Your bots"></div>
         <nav class="main-nav" aria-label="Configuration">
           <button type="button" class="nav-item" data-panel="accounts"><span aria-hidden="true">♙</span>Accounts<span class="nav-count" id="nav-account-count">0</span></button>
           <button type="button" class="nav-item" data-panel="servers"><span aria-hidden="true">⌁</span>Servers<span class="nav-count" id="nav-server-count">0</span></button>
@@ -110,6 +112,7 @@
             </div>
             <div class="tabs" role="tablist" aria-label="Bot workspace">
               <button type="button" class="tab active" data-bot-tab="overview" role="tab" aria-selected="true" aria-controls="bot-tab-overview">Overview</button>
+              <button type="button" class="tab" data-bot-tab="scripts" role="tab" aria-selected="false" aria-controls="bot-tab-scripts">Scripts</button>
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
@@ -140,6 +143,32 @@
               <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
             </section>
 
+            <section id="bot-tab-scripts" class="tab-panel" role="tabpanel" hidden>
+              <div class="card">
+                <div class="section-heading">
+                  <div><h3>Attached scripts</h3><p class="muted small">Run a published script once, or start a repeat for this bot.</p></div>
+                </div>
+                <form id="bot-script-attach" class="script-attach-form">
+                  <label for="bot-script-library">Script from library</label>
+                  <select id="bot-script-library" required></select>
+                  <button type="submit">Attach script</button>
+                </form>
+                <p class="error" id="bot-scripts-error" role="alert"></p>
+                <p class="muted small" id="bot-scripts-status" role="status"></p>
+                <div id="bot-script-attachments" class="list"></div>
+                <p class="muted small">Runs are capped at 30 seconds. Busy ticks are skipped. Repeats stop when the bot disconnects or the agent restarts; your trigger settings stay saved.</p>
+              </div>
+              <div class="card">
+                <div class="section-heading">
+                  <div><h3>Run history</h3><p class="muted small">Recent runs and logs for this bot.</p></div>
+                </div>
+                <button type="button" id="script-cancel" class="danger" disabled hidden>Cancel selected run</button>
+                <p class="error" id="script-run-error" role="alert"></p>
+                <div id="script-run-status" class="muted small"></div>
+                <div class="script-run-history" id="script-run-list"></div>
+                <pre id="script-log-output" class="console-output script-log" aria-live="polite" hidden></pre>
+              </div>
+            </section>
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>
               <form id="settings-form" class="card">
                 <div class="section-heading">
@@ -183,7 +212,7 @@
 
         <section id="panel-scripts" class="panel" hidden>
           <div class="panel-heading">
-            <div><p class="eyebrow">Automation</p><h2>Scripts</h2><p>Write, publish and run isolated JavaScript on a live bot.</p></div>
+            <div><p class="eyebrow">Automation</p><h2>Scripts</h2><p>Write and publish JavaScript here. Attach it from a bot’s Scripts tab.</p></div>
           </div>
           <div class="scripts-workspace">
             <aside class="card scripts-library">
@@ -216,20 +245,6 @@
                   </div>
                   <p class="error" id="script-editor-error" role="alert"></p>
                   <p class="muted small" id="script-editor-status" role="status"></p>
-                </section>
-                <section class="card">
-                  <div class="section-heading">
-                    <div><h3>Run</h3><p class="muted small">Runs the currently published revision on a live bot. Published changes apply to the next run only.</p></div>
-                  </div>
-                  <form id="script-run-form" class="script-run-form">
-                    <select id="script-run-bot" aria-label="Bot to run the script on"></select>
-                    <button type="submit" id="script-run">Run published</button>
-                    <button type="button" id="script-cancel" class="danger" disabled>Cancel run</button>
-                  </form>
-                  <p class="error" id="script-run-error" role="alert"></p>
-                  <div id="script-run-status" class="muted small"></div>
-                  <div class="script-run-history" id="script-run-list"></div>
-                  <pre id="script-log-output" class="console-output script-log" aria-live="polite"></pre>
                 </section>
                 <section class="card">
                   <div class="section-heading">

@@ -40,16 +40,18 @@ jobs:
           elif [[ "$out" == 'unshare: write failed /proc/self/uid_map: Operation not permitted' ]]; then
             printf '%s\n' "$out"
             echo 'available=false' >> "$GITHUB_OUTPUT"
-            echo '::warning::Scripts systemd and browser suites SKIPPED: this hosted runner denies the unprivileged user namespace mapping. These checks have NOT passed.'
-            echo 'Scripts systemd and browser suites: **SKIPPED** (hosted runner denies user namespaces).' >> "$GITHUB_STEP_SUMMARY"
+            echo '::warning::Real-sandbox systemd and browser checks SKIPPED: this hosted runner denies the unprivileged user namespace mapping. These checks have NOT passed.'
+            echo 'Real-sandbox systemd and browser checks: **SKIPPED** (hosted runner denies user namespaces).' >> "$GITHUB_STEP_SUMMARY"
           else
             printf '%s\n' "$out"
             exit 1
           fi
-      - if: steps.script-namespaces.outputs.available == 'true'
-        run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium
       - if: steps.script-namespaces.outputs.available == 'true'
         run: npm run test:scripts:systemd
       - if: steps.script-namespaces.outputs.available == 'true'
         run: npm run test:browser
+      - if: steps.script-namespaces.outputs.available == 'false'
+        name: Verify Chromium flows with the fake bot and VM/RPC fixture only
+        run: PANEL_BROWSER_FIXTURE_RUNNER=1 npm run test:browser
       - run: npm audit --omit=dev --audit-level=high
