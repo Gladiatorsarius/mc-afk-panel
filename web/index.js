@@ -24,6 +24,30 @@ const SECURE = process.env.PANEL_SECURE === '1'
 const COOKIE = 'panel_session'
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
 const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
+const PUBLIC_ORIGIN = process.env.PANEL_PUBLIC_ORIGIN || ''
+const PUBLIC_HOST = publicHost(PUBLIC_ORIGIN)
+if (PUBLIC_HOST) ALLOWED_HOSTS.add(PUBLIC_HOST)
+
+function publicHost(origin) {
+  if (!origin) return ''
+  // Only one canonical HTTPS DNS origin, without a port, path, or wildcard.
+  const host = origin.startsWith('https://') ? origin.slice(8) : ''
+  const label = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/
+  const parts = host.split('.')
+  if (host.length > 253 || parts.length < 2 || !parts.every((part) => label.test(part)) ||
+      !/[a-z]/.test(parts.at(-1)) || new URL(origin).origin !== origin) {
+    throw new Error('PANEL_PUBLIC_ORIGIN must be one canonical HTTPS DNS origin')
+  }
+  return host
+}
+
+function publicRequest(req) {
+  return PUBLIC_HOST !== '' && req.headers.host === PUBLIC_HOST
+}
+
+function secureCookie(req) {
+  return SECURE || publicRequest(req)
+}
 
 function positiveMs(value) {
   const ms = Number(value)
@@ -93,17 +117,17 @@ function sign(sessionId, exp) {
   return crypto.createHmac('sha256', secret).update(`session:${sessionId}:${exp}`).digest('base64url')
 }
 
-function createSessionCookie() {
+function createSessionCookie(req) {
   const sessionId = crypto.randomBytes(18).toString('base64url')
   const exp = Date.now() + SESSION_ABSOLUTE_MS
   const signature = sign(sessionId, exp)
   if (!signature) return null
   sessions.create(sessionId)
-  return `${COOKIE}=${sessionId}.${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_ABSOLUTE_MS / 1000)}${SECURE ? '; Secure' : ''}`
+  return `${COOKIE}=${sessionId}.${exp}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_ABSOLUTE_MS / 1000)}${secureCookie(req) ? '; Secure' : ''}`
 }
 
-function clearSessionCookie() {
-  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${SECURE ? '; Secure' : ''}`
+function clearSessionCookie(req) {
+  return `${COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureCookie(req) ? '; Secure' : ''}`
 }
 
 function parseCookies(header) {
@@ -186,7 +210,8 @@ function requireJson(req, res, next) {
   if (!/^application\/json\b/i.test(String(req.headers['content-type'] || ''))) {
     return res.status(415).json({ error: 'JSON required' })
   }
-  if (!ALLOWED_ORIGINS.has(String(req.headers.origin || ''))) {
+  const origin = req.headers.origin
+  if (publicRequest(req) ? origin !== PUBLIC_ORIGIN : !ALLOWED_ORIGINS.has(origin)) {
     return res.status(403).json({ error: 'origin not allowed' })
   }
   next()
@@ -256,15 +281,15 @@ app.post('/api/login', requireJson, (req, res) => {
   }
   loginLimiter.succeed(ip)
   securityLog.write('login_success', ip)
-  const cookie = createSessionCookie()
+  const cookie = createSessionCookie(req)
   if (!cookie) return res.status(503).json({ error: 'password not set; run npm run set-password' })
   res.setHeader('Set-Cookie', cookie)
   res.json({ ok: true })
 })
 
-function revocationFailure(res, action, err) {
+function revocationFailure(req, res, action, err) {
   console.error(`${action} session revocation was not persisted: ${err.message}`)
-  res.setHeader('Set-Cookie', clearSessionCookie())
+  res.setHeader('Set-Cookie', clearSessionCookie(req))
   return res.status(500).json({ error: `${action} failed: session revocation could not be persisted` })
 }
 
@@ -273,9 +298,9 @@ app.post('/api/logout', requireJson, requireSession, (req, res) => {
   try {
     sessions.delete(req.sessionId)
   } catch (err) {
-    return revocationFailure(res, 'logout', err)
+    return revocationFailure(req, res, 'logout', err)
   }
-  res.setHeader('Set-Cookie', clearSessionCookie())
+  res.setHeader('Set-Cookie', clearSessionCookie(req))
   res.json({ ok: true })
 })
 
@@ -284,9 +309,9 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
   try {
     sessions.deleteAll()
   } catch (err) {
-    return revocationFailure(res, 'logout everywhere', err)
+    return revocationFailure(req, res, 'logout everywhere', err)
   }
-  res.setHeader('Set-Cookie', clearSessionCookie())
+  res.setHeader('Set-Cookie', clearSessionCookie(req))
   res.json({ ok: true })
 })
 

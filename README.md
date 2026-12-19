@@ -34,6 +34,8 @@ ssh -N -L 3005:127.0.0.1:3005 paul@<vps>
 
 Then visit <http://localhost:3005>. The web service has no public listener and no application TLS.
 
+For an HTTPS reverse proxy or tunnel, opt in with `PANEL_PUBLIC_ORIGIN=https://panel.example.com` on the `panel-web` service (one exact DNS name, no path or port). The proxy must terminate HTTPS and forward that hostname in `Host` without rewriting the browser's `Origin`. The app remains on loopback and only accepts that exact HTTPS origin for write requests to the public hostname. Public-host cookies are always Secure; local login keeps its existing behavior. No forwarding header is trusted to set the host or client IP, so the app's login limiter treats requests from a local proxy as sharing its local address. Use a private access policy or an edge login rate limit where appropriate.
+
 ## Scripts
 
 Write and publish a script in the **Scripts** library, then open **Bots → your bot → Scripts** to attach it. A **Manual** attachment has a **Run now** button. An **Interval** attachment repeats after you press **Start repeat**; set an integer interval from 100 to 86,400,000 ms (for example, 500 ms). The first tick waits a full interval; later ticks align to a shared schedule. Keep each script to one pass through its work rather than looping in the script. Every trigger starts a normal sandboxed run with the same 30-second cap. A tick is skipped if the bot is busy or all runner slots are in use; missed ticks are never queued.
