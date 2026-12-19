@@ -95,7 +95,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 
 | Path | Contents |
 |---|---|
-| `data/state.json` + `.bak` | accounts, servers, bots, settings, desired state |
+| `data/state.json` + `.bak` | accounts, servers, bots, settings, schedules, desired state |
 | `data/auth/<hash>/` | Microsoft token cache per account; deleting it forces a new sign-in |
 | `data/password.json` | panel password hash (scrypt) |
 | `data/session-secret` | cookie signing key |
@@ -103,6 +103,16 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 | `data/login-attempts.json` | per-IP failed-login counters and lock expiries, 0600 |
 | `data/security.log` | login failures, lockouts, and successes (JSON lines), 0600 |
 | `data/agent.sock` | agent unix socket, 0600 |
+
+### Schedules
+
+Open **Schedules**, select a bot, and set a local date, time and time zone. A job can start the bot, stop it, submit a command list, or set an uptime window. Run it once, daily, or weekly. For an evening window that ends the next morning, set the end time earlier than the start time. Each bot can have one active uptime window and up to 12 schedules overall.
+
+- The agent runs schedules without an open dashboard. The list shows the next action and its last result. Use bots only on servers that permit them.
+- Jobs follow the zone's local clock. If a clock time falls in a daylight saving gap, it runs at the first valid instant after the gap. Repeated clock times use the first occurrence. An uptime window with no duration after adjustment is skipped.
+- A window sends a start and a stop; it does not lock controls between those times. After downtime, the agent applies only the latest missed window edge. Changing a window's timing replaces its pending actions. Pausing or deleting it cancels them. None of these changes stops a running bot. Start still needs a valid Microsoft sign-in and an available server.
+- Other jobs over one minute late are marked missed. Commands run in list order only while the bot is online, without auto-starting the bot or retrying interrupted sends. If jobs share a clock time, start requests come first and stops last. Submission is not an acknowledgement from Minecraft. Commands are stored in panel state, so don't include secrets.
+- The agent must be up and able to save state to send actions. Automatic backup recovery pauses command jobs to avoid replaying a command whose run record was lost. Review schedules and desired bot state after recovering or manually restoring an older backup.
 
 ### Environment overrides
 

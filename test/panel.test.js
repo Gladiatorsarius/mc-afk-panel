@@ -232,6 +232,8 @@ async function testPanel() {
   const stateFile = path.join(dataDir, 'state.json')
   const control = path.join(dataDir, 'control')
   const headersFile = path.join(dataDir, 'upstream.jsonl')
+  const clockFile = path.join(dataDir, 'clock')
+  const chatFile = path.join(dataDir, 'chats.jsonl')
   fs.mkdirSync(control)
   writeCredentials(dataDir)
   const fakeServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
@@ -241,6 +243,7 @@ async function testPanel() {
     version: 2,
     settings: { staggerMs: 2000, futureGlobal: { keep: true } },
     accounts: [
+      { id: 'account-buffer', label: 'Pending save', needsLogin: true, lastError: 'previous sign-in error', createdAt: now },
       { id: 'account-a', label: 'Account A', name: null, needsLogin: true, lastError: null, createdAt: now },
       { id: 'account-b', label: 'Account B', name: null, needsLogin: true, lastError: null, createdAt: now },
       { id: 'account-short', label: 'Short code', name: null, needsLogin: true, lastError: null, createdAt: now },
@@ -264,7 +267,9 @@ async function testPanel() {
     PANEL_DATA_DIR: dataDir,
     PANEL_SOCKET: socketPath,
     PANEL_TEST_CONTROL: control,
-    PANEL_TEST_STATE: stateFile
+    PANEL_TEST_STATE: stateFile,
+    PANEL_TEST_CLOCK: clockFile,
+    PANEL_TEST_CHATS: chatFile
   })
   const web = spawnPanel(['-r', WEB_PRELOAD, path.join(ROOT, 'web/index.js')], {
     PANEL_DATA_DIR: dataDir,
@@ -422,6 +427,64 @@ async function testPanel() {
     assert.equal(stop.status, 200, stop.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
 
+    // Drive the real agent scheduler through the authenticated web proxy with a test-only clock and fake bot.
+    const schedulePath = '/api/bots/bot/schedules'
+    const advance = (time) => {
+      fs.writeFileSync(clockFile + '.tmp', String(Date.parse(`2040-06-01T${time}:00Z`)))
+      fs.renameSync(clockFile + '.tmp', clockFile)
+    }
+    const job = (time, action, commands) => ({ date: '2040-06-01', time, action, zone: 'UTC', repeat: 'once', commands })
+    const scheduleCall = (method = 'GET', body, id = '', extra = {}) => request({
+      port, path: schedulePath + id, method, body, cookie: cookieA, ...extra
+    })
+    advance('10:00')
+    assert.equal((await scheduleCall('GET', undefined, '', { cookie: undefined })).status, 401)
+    assert.equal((await scheduleCall('POST', job('10:01', 'start'), '', { headers: { origin: 'https://not-panel.test' } })).status, 403)
+    assert.equal((await scheduleCall('POST', null)).status, 400)
+    fs.writeFileSync(path.join(control, 'fail-write'), '')
+    assert.equal((await scheduleCall('POST', job('10:01', 'start'))).status, 500)
+    assert.deepEqual((await scheduleCall()).data.schedules, [])
+    fs.rmSync(path.join(control, 'fail-write'))
+
+    // Sign-in clears an unrelated account error in memory and queues the normal delayed write.
+    const signIn = await request({ port, path: '/api/accounts/account-buffer/login', method: 'POST', cookie: cookieA, body: {} })
+    assert.equal(signIn.status, 202, signIn.text)
+    const savedAccountError = () => accountState(JSON.parse(fs.readFileSync(stateFile, 'utf8')), 'account-buffer').lastError
+    assert.equal(savedAccountError(), 'previous sign-in error', 'unrelated save was not pending')
+    fs.writeFileSync(path.join(control, 'fail-write-once'), '')
+    assert.equal((await scheduleCall('POST', job('10:01', 'start'))).status, 500)
+    assert.deepEqual((await scheduleCall()).data.schedules, [])
+    await waitFor(() => savedAccountError() === null, 'failed schedule write canceled an unrelated queued save')
+
+    for (const planned of [job('10:01', 'commands', ['/offline']), job('10:02', 'start'),
+      job('10:03', 'commands', ['/a', '/b']), job('10:04', 'stop')]) {
+      const added = await scheduleCall('POST', planned)
+      assert.equal(added.status, 201, added.text)
+    }
+    let scheduled = (await scheduleCall()).data.schedules
+    const lastId = '/' + scheduled.at(-1).id
+    assert.equal((await scheduleCall('PATCH', { enabled: false }, lastId)).status, 200)
+    assert.equal((await scheduleCall()).data.schedules.at(-1).next, null)
+    assert.equal((await scheduleCall('PUT', job('10:04', 'stop'), lastId)).status, 200)
+    assert.equal((await scheduleCall('PATCH', { enabled: true }, lastId)).status, 200)
+    assert.equal((await state(port, cookieA)).bots[0].schedules, undefined, 'commands leaked into fleet state')
+    advance('10:01')
+    await waitFor(async () => /offline/.test((await scheduleCall()).data.schedules[0].last?.message), 'offline command job did not show a result')
+    advance('10:02')
+    await waitFor(async () => botState(await state(port, cookieA)).status === 'online', 'scheduled start did not connect the fake bot')
+    advance('10:03')
+    await waitFor(async () => /Submitted 2 of 2/.test((await scheduleCall()).data.schedules[2].last?.message), 'scheduled commands were not submitted')
+    const scheduledChats = fs.readFileSync(chatFile, 'utf8').trim().split('\n').map(JSON.parse)
+    assert.deepEqual(scheduledChats.filter((line) => ['/offline', '/a', '/b'].includes(line)), ['/a', '/b'])
+    advance('10:04')
+    await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'scheduled stop did not stop the fake bot')
+    const savedScheduleState = JSON.parse(fs.readFileSync(stateFile, 'utf8')).bots[0]
+    assert.equal(savedScheduleState.desiredState, 'stopped')
+    assert.equal(savedScheduleState.schedules.at(-1).last.action, 'stop')
+    assert.equal((await scheduleCall('DELETE', {}, lastId)).status, 200)
+    assert.equal((await scheduleCall()).data.schedules.length, 3)
+    fs.rmSync(clockFile)
+
     const movedServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
     try {
       const moved = await request({ port, path: '/api/servers/server', method: 'PATCH', cookie: cookieA, body: { port: movedServer.port } })
@@ -476,7 +539,7 @@ async function testPanel() {
     assert.equal(logEntries.filter((entry) => entry.event === 'login_locked').length, 1, 'lockout must be logged once')
     assert.equal(logEntries.some((entry) => entry.ip === '127.0.0.1'), true, 'logs must record the socket IP')
 
-    console.log('panel integration tests passed; sessions/probes/settings are isolated and atomic, limiter resists header spoofing, security log is private')
+    console.log('panel integration tests passed; sessions/probes/settings/schedules are isolated and atomic, limiter resists header spoofing, security log is private')
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

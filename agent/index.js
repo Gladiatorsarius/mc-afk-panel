@@ -8,6 +8,7 @@ const net = require('net')
 const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
+const { Schedules } = require('./schedules')
 const { VersionProbeManager } = require('./version-probe')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
@@ -64,6 +65,8 @@ function readStateFile(file) {
   return parsed
 }
 
+let recoveredBackup = false
+
 function loadState() {
   try {
     return readStateFile(STATE_FILE)
@@ -71,7 +74,8 @@ function loadState() {
     if (err.code !== 'ENOENT') log(`state.json unreadable (${err.message}); trying state.json.bak`)
     try {
       const backup = readStateFile(STATE_FILE + '.bak')
-      log('recovered state from state.json.bak')
+      recoveredBackup = true
+      log('recovered state from state.json.bak; scheduled command jobs will be paused')
       return backup
     } catch (bakErr) {
       if (bakErr.code !== 'ENOENT') log(`state.json.bak unreadable (${bakErr.message}); starting with empty state`)
@@ -253,6 +257,52 @@ const botManager = new BotManager({
   log,
   emit: sseBroadcast,
   probes: versionProbes
+})
+
+const schedules = new Schedules({
+  state,
+  pauseCommands: recoveredBackup,
+  saveNow() {
+    const pendingSave = saveTimer !== null
+    const saved = saveNow()
+    // A failed schedule write rolls its own state back synchronously; keep prior queued work.
+    if (pendingSave && !saved.committed) save()
+    return saved
+  },
+  readOnly: () => isNewerState(state),
+  changed: () => sseBroadcast('state', { at: Date.now() }),
+  completed() {
+    // Optional seam for web push. No schedule details or command content leave the agent.
+    if (typeof pushAlerts !== 'undefined' && typeof pushAlerts?.publish === 'function') {
+      Promise.resolve().then(() => pushAlerts.publish('jobCompleted')).catch(() => log('could not queue job completion notice'))
+    }
+  },
+  log,
+  prepare(bot, action, commands) {
+    if (action === 'commands') {
+      if (botManager.describe(bot).status !== 'online') return { message: 'Skipped: bot was offline' }
+      return {
+        message: 'Command delivery not confirmed; not retried',
+        run() {
+          let sent = 0
+          for (const command of commands) {
+            if (!botManager.command([bot.id], command).length) break
+            sent++
+          }
+          return { message: `Submitted ${sent} of ${commands.length} commands`, completed: sent === commands.length }
+        }
+      }
+    }
+    if (action === 'start' && versionProbes.hasConflict(bot.accountId, findServer(bot.serverId))) {
+      return { message: 'Skipped: a version check was running' }
+    }
+    const alreadySaved = { alreadySaved: true }
+    return action === 'start' ? {
+      message: 'Start requested', desiredState: 'running', run: () => botManager.start(bot, 0, alreadySaved)
+    } : {
+      message: 'Stop requested', desiredState: 'stopped', run: () => botManager.stop(bot, alreadySaved)
+    }
+  }
 })
 
 // ---- accounts --------------------------------------------------------------
@@ -664,6 +714,21 @@ async function route(req, res) {
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
 
+    if (parts[2] === 'schedules') {
+      if (parts.length === 3 && method === 'GET') return sendJson(res, 200, { schedules: schedules.list(bot) })
+      if ((parts.length === 3 && method === 'POST') ||
+        (parts.length === 4 && ['PUT', 'PATCH', 'DELETE'].includes(method))) {
+        try {
+          const body = method === 'DELETE' ? null : await readJson(req)
+          if (!state.bots.includes(bot)) return sendJson(res, 404, { error: 'bot not found' })
+          schedules.edit(bot, method, parts[3], body)
+          return sendJson(res, method === 'POST' ? 201 : 200, { schedules: schedules.list(bot) })
+        } catch (err) {
+          return sendJson(res, err.status || 400, { error: err.message })
+        }
+      }
+    }
+
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
@@ -790,6 +855,7 @@ server.listen(SOCKET_PATH, () => {
 
 const watchdogTimer = setInterval(tick, 15000)
 const schedulerTimer = setInterval(() => {
+  schedules.tick()
   botManager.tick()
   pruneExpiredAuthCodes()
 }, 1000)
