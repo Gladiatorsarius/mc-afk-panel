@@ -42,6 +42,7 @@ Then visit <http://localhost:3005>. The web service has no public listener and n
 4. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
 5. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
 6. Select a bot and open **Bot settings** to configure only that bot. The version dropdown defaults to **Auto**; an explicit choice is available only after that bot's server accepted it in a completed probe. Its console and overview are in the same workspace.
+7. In a bot's **Console**, enter a command (for example `/home`) and press **Add favorite**. Favorites are shared by bots on that server profile. Choosing a favorite fills the editable command for the bot shown, without sending it. Press **Send** when ready, or **Remove favorite** to remove the exact command from that profile. Up to 20 can be saved; they are never run on join or reconnect.
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
 
