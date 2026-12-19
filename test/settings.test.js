@@ -60,6 +60,7 @@ function testMigration() {
     assert.equal(bot.settings.antiIdle, true)
     assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
     assert.equal(bot.settings.detailedLogs, true)
+    assert.equal(bot.settings.saveChatHistory, false, 'live logging does not opt in to recording')
     assert.equal(bot.settings.version, null)
   }
   assert.deepEqual(state.servers[0].versionCheck, { acceptedVersions: [], checkedAt: null, candidates: [], lastRun: null })
@@ -73,6 +74,7 @@ function testMigration() {
     antiIdle: false,
     webhookUrl: '',
     detailedLogs: false,
+    saveChatHistory: false,
     version: null
   })
 
@@ -112,7 +114,11 @@ async function main() {
     ]
   }
   const logs = []
-  const manager = new BotManager({ state, saveNow() {}, save() {}, changed() {}, log(line) { logs.push(line) }, emit() {} })
+  const archived = []
+  const manager = new BotManager({
+    state, saveNow() {}, save() {}, changed() {}, log(line) { logs.push(line) }, emit() {},
+    archiveChat(botId, text) { archived.push({ botId, text }) }
+  })
   const clients = []
   const webhookCalls = []
   mineflayer.createBot = (options) => {
@@ -139,6 +145,8 @@ async function main() {
     assert.equal(clients[1].physicsEnabled, false)
     assert.equal(webhookCalls.length, 0)
     clients[0].emit('chat', 'Steve', 'hello')
+    clients[0].emit('message', { toString: () => 'not opted in yet' }, 'chat')
+    assert.deepEqual(archived, [])
     assert.equal(logs.some((line) => line.includes('<Steve> hello')), false)
 
     bot.settings.antiIdle = true
@@ -163,6 +171,7 @@ async function main() {
       joinDelayMs: 50,
       extraCommands: ['/extra-one', '/extra-two'],
       detailedLogs: true,
+      saveChatHistory: true,
       webhookUrl: 'http://example.invalid/hook'
     })
     manager.start(bot)
@@ -176,6 +185,9 @@ async function main() {
     assert.equal(webhookCalls.some((call) => call.payload.botId === other.id), false)
     clients[2].emit('chat', 'Steve', 'details')
     assert.ok(logs.some((line) => line.includes('<Steve> details')))
+    clients[0].emit('message', { toString: () => 'old socket after replacement' }, 'chat')
+    clients[2].emit('message', { unsigned: { toString: () => 'shown chat' }, toString: () => 'hidden component' }, 'chat')
+    assert.deepEqual(archived, [{ botId: bot.id, text: 'shown chat' }])
 
     webhooks.send = async () => { throw new Error('expected webhook failure') }
     manager.notify(bot, 'test')

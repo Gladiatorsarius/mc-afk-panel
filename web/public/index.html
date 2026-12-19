@@ -110,6 +110,7 @@
             <div class="tabs" role="tablist" aria-label="Bot workspace">
               <button type="button" class="tab active" data-bot-tab="overview" role="tab" aria-selected="true" aria-controls="bot-tab-overview">Overview</button>
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
+              <button type="button" class="tab" data-bot-tab="history" role="tab" aria-selected="false" aria-controls="bot-tab-history">Chat history</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
 
@@ -139,6 +140,24 @@
               <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
             </section>
 
+            <section id="bot-tab-history" class="card tab-panel" role="tabpanel" hidden>
+              <h3>Chat history</h3>
+              <p id="history-capture" class="muted"></p>
+              <form id="history-filter" class="history-filter">
+                <label>Contains text<input id="history-search" type="search" maxlength="150" placeholder="Search saved chat" autocomplete="off"></label>
+                <label>From (local time)<input id="history-from" type="datetime-local"></label>
+                <label>Before (local time)<input id="history-to" type="datetime-local"></label>
+                <button type="submit">Search</button>
+              </form>
+              <p id="history-status" class="muted" role="status" tabindex="-1"></p>
+              <p id="history-error" class="error" role="alert"></p>
+              <ol id="history-entries" class="history-entries"></ol>
+              <div class="row history-controls" aria-label="Chat history pages">
+                <button type="button" id="history-newest" class="ghost">Refresh newest</button>
+                <button type="button" id="history-older" class="ghost" disabled>Older messages</button>
+              </div>
+            </section>
+
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>
               <form id="settings-form" class="card">
                 <div class="section-heading">
@@ -161,6 +180,8 @@
                 </div>
                 <div class="check"><input id="anti-idle" type="checkbox"><label for="anti-idle">Anti-idle (enable physics and periodic look changes)</label></div>
                 <div class="check"><input id="detailed-logs" type="checkbox"><label for="detailed-logs">Detailed chat and command logs</label></div>
+                <div class="check"><input id="save-chat-history" type="checkbox" aria-describedby="save-chat-history-help"><label for="save-chat-history">Save incoming chat for this bot</label></div>
+                <p id="save-chat-history-help" class="muted small">Keeps up to 5,000 messages locally. Turning this off stops new recording but keeps existing history.</p>
                 <div class="check"><input id="webhook-enabled" type="checkbox"><label for="webhook-enabled">Webhook notifications for this bot</label></div>
                 <div id="webhook-field" class="setting-field" hidden>
                   <label for="webhook-url">HTTP(S) webhook URL</label>

@@ -9,6 +9,7 @@ function defaultBotSettings() {
     antiIdle: false,
     webhookUrl: '',
     detailedLogs: false,
+    saveChatHistory: false,
     version: null
   }
 }
@@ -37,6 +38,7 @@ function migrateBotSettings(state) {
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
       detailedLogs: current.detailedLogs !== undefined ? current.detailedLogs : legacy.detailedLogs === true,
+      saveChatHistory: current.saveChatHistory === true,
       version: current.version !== undefined ? current.version : defaults.version
     }
   }
