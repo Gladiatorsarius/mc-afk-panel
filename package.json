@@ -12,10 +12,13 @@
     "web": "node web/index.js",
     "set-password": "node scripts/set-password.js",
     "test": "npm run test:unit && npm run test:scripts:systemd",
-    "test:unit": "node test/versions.test.js && node test/version-probe.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/ui-state.test.js && node test/security.test.js && node test/public-origin.test.js && node test/session-stream.test.js && node test/password.test.js && node test/panel.test.js && node test/script-actions.test.js && node test/script-attachments.test.js",
+    "test:unit": "node test/versions.test.js && node test/version-probe.test.js && node test/backoff.test.js && node test/authqueue.test.js && node test/bots.test.js && node test/bulk.test.js && node test/settings.test.js && node test/ui-state.test.js && node test/security.test.js && node test/public-origin.test.js && node test/session-stream.test.js && node test/password.test.js && node test/panel.test.js && node test/script-actions.test.js && node test/script-attachments.test.js && node --test test/live-view.test.js",
     "test:scripts:systemd": "node test/scripts.test.js",
     "build:script-guard": "cc -static -O2 -Wall -Wextra -Werror deploy/panel-script-guard.c -o agent/.panel-script-guard",
-    "test:browser": "node test/browser.test.js"
+    "test:browser": "node test/browser.test.js",
+    "build:viewer": "node scripts/build-viewer.js",
+    "test:viewer": "node --test test/live-view-worker.test.js test/prepare-viewer-art.test.js",
+    "prepare:viewer-art": "node scripts/prepare-viewer-art.js"
   },
   "dependencies": {
     "express": "^4.21.2",
@@ -23,6 +26,12 @@
     "mineflayer": "^4.39.1"
   },
   "devDependencies": {
-    "playwright": "^1.66.1"
+    "buffer": "6.0.3",
+    "esbuild": "0.28.2",
+    "playwright": "^1.66.1",
+    "pngjs": "7.0.0",
+    "prismarine-viewer": "1.33.0",
+    "three": "0.128.0",
+    "vec3": "0.1.10"
   }
 }

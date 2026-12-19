@@ -9,6 +9,8 @@ const auth = require('./auth')
 const versions = require('./versions')
 const { BotManager } = require('./bots')
 const { ScriptManager } = require('./scripts')
+const { createLiveView } = require('./live-view')
+const liveView = createLiveView()
 const { VersionProbeManager } = require('./version-probe')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
@@ -763,6 +765,18 @@ async function route(req, res) {
         if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
         throw err
       }
+    }
+
+    if (parts.length === 3 && parts[2] === 'live-view' && method === 'GET') {
+      if (!requestSessionId(req) || req.headers['x-panel-live-view'] !== '1') {
+        return sendJson(res, 403, { error: 'verified panel viewer required' })
+      }
+      if (!liveView.open(res, () => {
+        if (!state.bots.includes(bot)) return null
+        const runtime = botManager.runtime(bot)
+        return runtime.status === 'online' ? runtime.bot : null
+      })) return sendJson(res, 409, { error: 'Another tab is using Live View' })
+      return
     }
 
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {

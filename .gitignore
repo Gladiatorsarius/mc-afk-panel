@@ -3,3 +3,5 @@ data/
 *.log
 
 /agent/.panel-script-guard
+web/viewer-assets/
+web/.viewer-assets-*/
