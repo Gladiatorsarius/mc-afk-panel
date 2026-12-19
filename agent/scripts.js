@@ -480,8 +480,7 @@ class ScriptManager {
       pending: new Set(),
       session: null,
       kill: null,
-      finished: false,
-      pid: null
+      finished: false
     }
     rt.scriptRun = run
     this.runs.set(run.id, run)
@@ -504,7 +503,6 @@ class ScriptManager {
       return { runId: run.id, run: this.runMeta(run) }
     }
     run.kill = () => handle.kill()
-    run.pid = handle.pid
     handle.promise.then(
       (result) => this.finishRun(run, result),
       (err) => this.finishRun(run, { ok: false, error: sandboxErrorPayload(err) })

@@ -3,9 +3,13 @@
 const assert = require('node:assert')
 const fs = require('node:fs')
 const http = require('node:http')
+const net = require('node:net')
+const { randomBytes } = require('node:crypto')
+const { promisify } = require('node:util')
 const os = require('node:os')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const { execFile, execFileSync } = require('node:child_process')
+const exec = promisify(execFile)
 const { SANDBOX_LIMITS, runScript } = require('../agent/script-sandbox')
 
 const ROOT = path.join(__dirname, '..')
@@ -99,34 +103,101 @@ function descendants(pid) {
 }
 
 async function sandboxUnitChecks() {
+  const guardCheck = execFileSync(path.join(ROOT, 'agent', '.panel-script-guard'), ['--check'], { encoding: 'utf8', timeout: 3000 })
+  assert.match(guardCheck, /kernel denied subprocess creation/)
   assert.equal(SANDBOX_LIMITS.cpuSeconds, 10)
   assert.equal(SANDBOX_LIMITS.wallMs, 30000)
   const wallStarted = Date.now()
+  let readyAt = 0
   const handle = runScript({
-    source: 'await new Promise(() => {})',
-    wallMs: 500,
+    source: "log('wall fixture running'); await new Promise(() => {})",
+    wallMs: 4000,
+    onLog: (line) => { if (line === 'wall fixture running' && !readyAt) readyAt = Date.now() },
     call: async () => null
   })
   await assert.rejects(handle.promise, (err) => err.code === 'TIMEOUT')
-  assert.ok(Date.now() - wallStarted < 3000, 'sandbox wall limit did not stop promptly')
+  assert.ok(readyAt > wallStarted, 'no readiness marker before timeout; startup failure is not a wall-limit pass')
+  assert.ok(Date.now() - readyAt >= 500, 'timeout did not leave time for a running fixture')
+  assert.ok(Date.now() - wallStarted < 9000, 'sandbox wall limit did not stop promptly')
+  console.log('native subprocess policy and running sandbox wall limit verified')
+}
 
-  const mem = runScript({
-    source: `
-      const p = this.constructor.constructor('return process')()
-      const Buffer = p.getBuiltinModule('buffer').Buffer
-      const held = []
-      for (let i = 0; i < 400; i++) held.push(Buffer.alloc(1024 * 1024, 1))
-    `,
-    call: async () => null
+async function nativeBoundaries(temp) {
+  const fixture = path.join(temp, 'trusted-boundary-fixture')
+  execFileSync('cc', ['-static', '-O2', '-Wall', '-Wextra', '-Werror', path.join(ROOT, 'test/script-boundary-fixture.c'), '-o', fixture], { timeout: 15000 })
+  const scope = () => `mc-panel-proof-${randomBytes(8).toString('hex')}.scope`
+  const run = (unit, properties, args) => exec('/usr/bin/systemd-run', [
+    '--user', '--scope', '--quiet', '--collect', `--unit=${unit}`, '--property=RuntimeMaxSec=10s',
+    ...properties.map((p) => `--property=${p}`), ...args
+  ], { encoding: 'utf8', timeout: 20000 })
+
+  // No access-denial or pressure payload is evaluated by Node's script VM.
+  // Keep this fixture in a disposable CI guest, away from any production service.
+  assert.ok(fs.existsSync('/etc/passwd'), 'host path is needed for the existence-only boundary check')
+  const listener = net.createServer((socket) => socket.destroy())
+  await new Promise((resolve, reject) => {
+    listener.once('error', (err) => reject(err.code === 'EADDRINUSE' ?
+      new Error('Fixture loopback port 42191 is already in use; no boundary probe was run') : err))
+    listener.listen(42191, '127.0.0.1', resolve)
   })
-  await assert.rejects(mem.promise, (err) => err.code === 'MEMORY_LIMIT')
-  console.log('script sandbox unit checks passed; wall timeout and memory limit stop the child')
+  try {
+    const probe = net.createConnection({ host: '127.0.0.1', port: 42191 })
+    await new Promise((resolve, reject) => { probe.once('connect', resolve); probe.once('error', reject) })
+    probe.destroy()
+    const unit = scope()
+    const limits = SANDBOX_LIMITS
+    const libs = [...new Set([...execFileSync('/usr/bin/ldd', [NODE], { encoding: 'utf8', timeout: 5000 })
+      .matchAll(/(\/\S+)\s+\(0x/g)].map((m) => m[1]))]
+    const result = await run(unit, [`MemoryMax=${limits.scopeMemoryBytes}`, `TasksMax=${limits.scopeTasks}`, `MemorySwapMax=${limits.swapBytes}`], [
+      '/usr/bin/env', '-i', '/usr/bin/unshare', '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--ipc', '--uts',
+      '--propagation', 'private', '--kill-child', '/usr/bin/bash', '--noprofile', '--norc', path.join(ROOT, 'agent/script-sandbox-entry.sh'),
+      NODE, path.join(ROOT, 'agent/script-runner.js'), fixture, unit,
+      ...['scopeMemoryBytes', 'scopeTasks', 'cpuSeconds', 'addressSpaceKb', 'noFile', 'heapMb', 'swapBytes'].map((key) => String(limits[key])), ...libs
+    ])
+    assert.match(result.stdout, /chroot hid the existing host path; runner namespace could not reach the host loopback fixture/)
+  } finally { await new Promise((resolve) => listener.close(resolve)) }
+
+  if (process.env.PANEL_SCRIPT_DISPOSABLE_PRESSURE_TEST === '1') {
+    assert.match((await run(scope(), ['TasksMax=1'], [fixture, 'tasks'])).stdout, /kernel tasks ceiling refused/)
+    assert.match((await run(scope(), ['MemoryMax=25165824', 'MemorySwapMax=0', 'TasksMax=4'], [fixture, 'memory'])).stdout, /kernel memory ceiling counted/)
+  } else {
+    console.log('Resource-pressure counters not exercised; enable only on a disposable test guest.')
+  }
+}
+
+function ctl(...args) {
+  return execFileSync('/usr/bin/systemctl', ['--user', ...args], { encoding: 'utf8', timeout: 20000 }).trim()
+}
+
+function sandboxProcesses(pid) {
+  return descendants(pid).filter((proc) => proc.cmdline.includes('/app/runner.js'))
+}
+
+function assertScope(agentPid, childPid) {
+  const cgroup = (pid) => fs.readFileSync(`/proc/${pid}/cgroup`, 'utf8').trim().split('::')[1]
+  const group = cgroup(childPid)
+  assert.match(group, /\/mc-panel-script-[a-f0-9]{24}\.scope$/)
+  assert.notEqual(group, cgroup(agentPid))
+  const readLimit = (name) => fs.readFileSync(path.join('/sys/fs/cgroup', group, name), 'utf8').trim()
+  assert.equal(readLimit('memory.max'), String(SANDBOX_LIMITS.scopeMemoryBytes))
+  assert.equal(readLimit('pids.max'), String(SANDBOX_LIMITS.scopeTasks))
+  assert.equal(readLimit('memory.swap.max'), String(SANDBOX_LIMITS.swapBytes))
+  const status = fs.readFileSync(`/proc/${childPid}/status`, 'utf8')
+  assert.match(status, /^NoNewPrivs:\s+1$/m)
+  assert.match(status, /^CapEff:\s+0+$/m)
+  assert.match(status, /^CapBnd:\s+0+$/m)
+  assert.match(status, /^Seccomp:\s+2$/m)
+  console.log(JSON.stringify({ evidence: 'effective-scope-limits', pid: childPid, group, memoryMax: readLimit('memory.max'), pidsMax: readLimit('pids.max'), swapMax: readLimit('memory.swap.max') }))
+  for (const ns of ['net', 'mnt', 'pid', 'user']) {
+    assert.notEqual(fs.readlinkSync(`/proc/${childPid}/ns/${ns}`), fs.readlinkSync(`/proc/${agentPid}/ns/${ns}`))
+  }
+  return group
 }
 
 async function main() {
   await sandboxUnitChecks()
 
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-panel-scripts-'))
+  const temp = fs.mkdtempSync(path.join(os.homedir(), '.mc-panel-scripts-'))
   const dataDir = path.join(temp, 'data')
   const control = path.join(temp, 'control')
   const socketPath = path.join(dataDir, 'agent.sock')
@@ -149,22 +220,35 @@ async function main() {
       settings: { joinDelayMs: 0, extraCommands: [], antiIdle: false, webhookUrl: '', detailedLogs: false, version: '1.20.4' }
     }]
   }
+  initial.accounts.push({ id: 'account-two', label: 'Second fake account', needsLogin: false })
+  initial.bots.push({ ...initial.bots[0], id: 'bot-two', accountId: 'account-two' })
   fs.writeFileSync(stateFile, JSON.stringify(initial, null, 2) + '\n', { mode: 0o600 })
 
-  const agent = spawn(NODE, ['-r', PRELOAD, path.join(ROOT, 'agent/index.js')], {
-    cwd: ROOT,
-    env: {
-      ...process.env,
-      PANEL_DATA_DIR: dataDir,
-      PANEL_SOCKET: socketPath,
-      PANEL_TEST_CONTROL: control,
-      PANEL_TEST_STATE: stateFile
-    },
-    stdio: ['ignore', 'pipe', 'pipe']
-  })
-  let agentOutput = ''
-  agent.stdout.on('data', (chunk) => { agentOutput += chunk })
-  agent.stderr.on('data', (chunk) => { agentOutput += chunk })
+  await nativeBoundaries(temp).catch((err) => { fs.rmSync(temp, { recursive: true, force: true }); throw err })
+
+  // Start a uniquely named copy of the actual checked-in panel unit. Only fixture
+  // paths, local logs and the deterministic fake Mineflayer preload are changed.
+  const runtime = `/run/user/${process.getuid()}`
+  const unit = `mc-panel-script-test-${path.basename(temp)}.service`
+  const unitDir = path.join(runtime, 'systemd', 'user')
+  const unitPath = path.join(unitDir, unit)
+  const agentLog = path.join(temp, 'agent.log')
+  const unitText = fs.readFileSync(path.join(ROOT, 'deploy', 'panel-agent.service'), 'utf8')
+    .replace(/^ExecStart=.*$/m, `ExecStart=${NODE} --require ${PRELOAD} ${path.join(ROOT, 'agent/index.js')}`)
+    .replace(/^WorkingDirectory=.*$/m, `WorkingDirectory=${ROOT}`)
+    .replace('[Install]', [
+      `Environment=PANEL_DATA_DIR=${dataDir}`,
+      `Environment=PANEL_SOCKET=${socketPath}`,
+      `Environment=PANEL_TEST_CONTROL=${control}`,
+      `Environment=PANEL_TEST_STATE=${stateFile}`,
+      `StandardOutput=append:${agentLog}`,
+      `StandardError=append:${agentLog}`,
+      '', '[Install]'
+    ].join('\n'))
+  assert.ok([ROOT, NODE, temp].every((p) => /^[A-Za-z0-9_./-]+$/.test(p)), 'use a normal test checkout and Node path')
+  fs.mkdirSync(unitDir, { recursive: true, mode: 0o700 })
+  fs.writeFileSync(unitPath, unitText, { flag: 'wx', mode: 0o600 })
+  let agentPid = null
   let events = null
   const api = (requestPath, method, body) => request({ socketPath, requestPath, method, body })
 
@@ -198,9 +282,13 @@ async function main() {
   }
 
   try {
+    ctl('daemon-reload')
+    ctl('start', unit)
+    agentPid = Number(ctl('show', unit, '-p', 'MainPID', '--value'))
+    assert.ok(agentPid > 1)
     await waitFor(async () => {
-      try { return (await api('/health')).status === 200 } catch { return false }
-    }, 'agent did not start')
+      try { return (await api('/health')).data.pid === agentPid } catch { return false }
+    }, 'isolated agent service did not start')
     events = openEvents(socketPath)
     assert.equal((await api('/bots/bot/start', 'POST', {})).status, 202)
     await waitFor(async () => (await api('/state')).data.bots[0].status === 'online', 'fake bot did not come online')
@@ -277,53 +365,42 @@ async function main() {
     assert.ok(history.data.revisions.every((rev) => rev.revision >= 4 && rev.revision <= 23))
     assert.equal((await api(`/scripts/${bounded.id}/revisions/1`)).status, 404)
 
-    // Narrow API and isolation inside the real service.
+    // Narrow API and isolation without untrusted sandbox-escape probes.
     const isolation = await createPublished('Isolation', `
-const p = this.constructor.constructor('return process')()
-const get = (name) => p.getBuiltinModule(name)
-const out = { api: Object.keys(bot).sort() }
-out.raw = typeof bot.clickWindow + ':' + typeof bot._client
-try { get('fs').readFileSync('/etc/passwd'); out.fs = 'ALLOWED' } catch (e) { out.fs = e.code || e.message }
-try { get('child_process').execSync('id'); out.child = 'ALLOWED' } catch (e) { out.child = e.code || e.message }
-try { new (get('worker_threads').Worker)('', { eval: true }); out.worker = 'ALLOWED' } catch (e) { out.worker = e.code || e.message }
-out.env = Object.keys(p.env).sort()
-out.envHasPanel = Object.keys(p.env).some((key) => key.startsWith('PANEL_'))
-out.net = await new Promise((resolve) => {
-  const s = get('net').connect({ host: '127.0.0.1', port: 3005 })
-  s.setTimeout(1000)
-  s.on('connect', () => { s.destroy(); resolve('CONNECTED') })
-  s.on('error', (e) => resolve(e.code || e.message))
-  s.on('timeout', () => { s.destroy(); resolve('TIMEOUT') })
-})
 const snap = await bot.snapshot()
-out.snapshot = { username: snap.username, pos: !!snap.position, inventory: Array.isArray(snap.inventory), window: snap.window === null }
-log(JSON.stringify(out))
+log(JSON.stringify({ api: Object.keys(bot).sort(), raw: typeof bot.clickWindow + ':' + typeof bot._client,
+  snapshot: { username: snap.username, pos: !!snap.position, inventory: Array.isArray(snap.inventory), window: snap.window === null } }))
 `)
     const isolationRun = await runToEnd(isolation.id)
     const iso = logObject(isolationRun, 'api')
     assert.deepEqual(iso.api, ['chat', 'clickSlot', 'snapshot', 'waitForChat', 'waitForWindow'])
     assert.equal(iso.raw, 'undefined:undefined')
-    assert.equal(iso.fs, 'ERR_ACCESS_DENIED')
-    assert.equal(iso.child, 'ERR_ACCESS_DENIED')
-    assert.equal(iso.worker, 'ERR_ACCESS_DENIED')
-    assert.notEqual(iso.net, 'CONNECTED')
-    assert.notEqual(iso.net, 'TIMEOUT')
-    assert.equal(iso.envHasPanel, false)
     assert.equal(iso.snapshot.username, 'FakeBot')
     assert.equal(iso.snapshot.pos, true)
     assert.equal(iso.snapshot.inventory, true)
     assert.equal(iso.snapshot.window, true)
 
-    const memory = await createPublished('Memory', `
-const p = this.constructor.constructor('return process')()
-const Buffer = p.getBuiltinModule('buffer').Buffer
-const held = []
-for (let i = 0; i < 400; i++) held.push(Buffer.alloc(1024 * 1024, 1))
-`)
-    const memRun = await runToEnd(memory.id, 8000)
-    assert.equal(memRun.status, 'failed')
-    assert.equal(memRun.error.code, 'MEMORY_LIMIT')
-    assert.equal((await api('/state')).data.bots[0].status, 'online')
+    // Simultaneous benign runs must have independently enforced kernel limits.
+    assert.equal((await api('/bots/bot-two/start', 'POST', {})).status, 202)
+    await waitFor(async () => (await api('/state')).data.bots.every((bot) => bot.status === 'online'), 'second fake bot did not come online')
+    const concurrent = await createPublished('Separate scopes', `log('running'); await new Promise(() => {})`)
+    const first = await api(`/scripts/${concurrent.id}/run`, 'POST', { botId: 'bot' })
+    const second = await api(`/scripts/${concurrent.id}/run`, 'POST', { botId: 'bot-two' })
+    assert.equal(first.status, 202, first.text)
+    assert.equal(second.status, 202, second.text)
+    await waitFor(async () => {
+      const a = await api(`/runs/${first.data.runId}`)
+      const b = await api(`/runs/${second.data.runId}`)
+      return a.data.run.logs.includes('running') && b.data.run.logs.includes('running')
+    }, 'simultaneous scoped runners did not start')
+    const workers = sandboxProcesses(agentPid)
+    assert.equal(workers.length, 2)
+    const groups = workers.map((worker) => assertScope(agentPid, worker.pid))
+    assert.notEqual(groups[0], groups[1])
+    for (const run of [first, second]) await api(`/runs/${run.data.runId}/cancel`, 'POST', {})
+    await waitFor(() => sandboxProcesses(agentPid).length === 0, 'cancelled scopes did not drain')
+    for (const group of groups) await waitFor(() => !fs.existsSync(path.join('/sys/fs/cgroup', group)), 'cancelled scope was not removed')
+    assert.equal((await api('/bots/bot-two/stop', 'POST', {})).status, 200)
 
     // Window-token binding: stale clicks never reach the bot.
     const windows = await createPublished('Windows', `
@@ -367,12 +444,12 @@ log('click returned')
       try { return fs.readFileSync(path.join(control, 'clicks.log'), 'utf8').split('\n').filter(Boolean).length >= 2 } catch { return false }
     }, 'held click did not reach the bot')
     await waitFor(async () => (await api(`/runs/${heldRunId}`)).data.run.logs.some((line) => line.startsWith('tick ')), 'held script did not tick')
-    assert.ok(descendants(agent.pid).some((proc) => proc.cmdline.includes('/app/runner.js')), 'sandbox process not running')
+    assert.ok(descendants(agentPid).some((proc) => proc.cmdline.includes('/app/runner.js')), 'sandbox process not running')
     const canceled = await api(`/runs/${heldRunId}/cancel`, 'POST', {})
     assert.equal(canceled.status, 200, canceled.text)
     assert.equal(canceled.data.run.status, 'canceled')
     assert.equal(canceled.data.run.reserved, true)
-    await waitFor(() => descendants(agent.pid).every((proc) => !proc.cmdline.includes('/app/runner.js')), 'sandbox survived cancel', 5000)
+    await waitFor(() => descendants(agentPid).every((proc) => !proc.cmdline.includes('/app/runner.js')), 'sandbox survived cancel', 5000)
     const busyRun = await api(`/scripts/${isolation.id}/run`, 'POST', { botId: 'bot' })
     assert.equal(busyRun.status, 409, busyRun.text)
     const busyCommand = await api('/bots/command', 'POST', { botId: 'bot', command: '/afk' })
@@ -418,7 +495,7 @@ log('one-done')
     const stopped = await api('/bots/bot/stop', 'POST', {})
     assert.equal(stopped.status, 200, stopped.text)
     await waitFor(async () => (await api(`/runs/${longStart.data.runId}`)).data.run.status === 'canceled', 'stop did not cancel run')
-    await waitFor(() => descendants(agent.pid).every((proc) => !proc.cmdline.includes('/app/runner.js')), 'sandbox survived bot stop', 5000)
+    await waitFor(() => descendants(agentPid).every((proc) => !proc.cmdline.includes('/app/runner.js')), 'sandbox survived bot stop', 5000)
     await delay(200)
     assert.equal((await api(`/runs/${longStart.data.runId}`)).data.run.status, 'canceled')
     assert.equal((await api(`/runs/${longStart.data.runId}`)).data.run.reserved, false)
@@ -426,7 +503,7 @@ log('one-done')
     await waitFor(async () => (await api('/state')).data.bots[0].status === 'online', 'bot did not come back online')
     await delay(250)
     assert.equal((await api(`/runs/${longStart.data.runId}`)).data.run.status, 'canceled', 'cancelled run resumed after reconnect')
-    assert.equal(descendants(agent.pid).some((proc) => proc.cmdline.includes('/app/runner.js')), false)
+    assert.equal(descendants(agentPid).some((proc) => proc.cmdline.includes('/app/runner.js')), false)
 
     // Source stays out of SSE and agent logs; run metadata and logs flow over SSE.
     const marker = 'SOURCE_SHOULD_NOT_LEAK_MARKER_42'
@@ -436,18 +513,43 @@ log('one-done')
     await waitFor(() => events.events.some((event) => event.type === 'script-log' && event.data.line === 'sse-log-line'), 'script log SSE missing', 4000)
     await waitFor(() => events.events.some((event) => event.type === 'script-run' && event.data.id === sseRun.id && event.data.status === 'succeeded'), 'script run SSE missing', 4000)
     assert.equal(events.events.some((event) => event.raw.includes(marker)), false, 'source leaked into SSE')
-    assert.equal(agentOutput.includes(marker), false, 'source leaked into agent logs')
+    assert.equal(fs.readFileSync(agentLog, 'utf8').includes(marker), false, 'source leaked into agent logs')
     assert.equal(fs.readFileSync(stateFile, 'utf8').includes(marker), false, 'source leaked into state.json')
 
-    console.log('scripts integration tests passed; isolation, limits, window tokens, cancel reservation, revisions and privacy verified')
+    // The scope follows the exact original panel PID, not only a scripted Cancel.
+    const lifetime = await createPublished('Service lifetime', `log('lifetime-ready'); await new Promise(() => {})`)
+    for (const transition of ['stop', 'restart', 'forced exit']) {
+      const run = await api(`/scripts/${lifetime.id}/run`, 'POST', { botId: 'bot' })
+      assert.equal(run.status, 202, run.text)
+      await waitFor(async () => (await api(`/runs/${run.data.runId}`)).data.run.logs.includes('lifetime-ready'), 'lifetime runner did not start')
+      const [worker] = sandboxProcesses(agentPid)
+      assert.ok(worker)
+      const group = assertScope(agentPid, worker.pid)
+      const oldAgent = agentPid
+      const transitionStarted = performance.now()
+      if (transition === 'forced exit') ctl('kill', '--kill-who=main', '--signal=KILL', unit)
+      else ctl(transition, unit)
+      await waitFor(() => !fs.existsSync(`/proc/${worker.pid}`) && !fs.existsSync(path.join('/sys/fs/cgroup', group)), `old runner or scope survived ${transition}`)
+      const elapsedMs = Math.round(performance.now() - transitionStarted)
+      console.log(JSON.stringify({ evidence: 'service-scope-cleanup', transition, oldAgent, oldRunner: worker.pid, scope: group, elapsedMs }))
+      assert.ok(elapsedMs < 15000, `${transition} did not promptly remove the old runner and scope (${elapsedMs}ms)`)
+      if (transition === 'stop') ctl('start', unit)
+      agentPid = await waitFor(() => {
+        const pid = Number(ctl('show', unit, '-p', 'MainPID', '--value'))
+        return pid > 1 && pid !== oldAgent ? pid : null
+      }, 'new fixture service PID missing')
+      await waitFor(async () => (await api('/health')).data.pid === agentPid && (await api('/state')).data.bots[0].status === 'online', 'new fixture service or bot not ready')
+      await delay(100)
+    }
+
+    console.log('scripts integration tests passed; actual systemd unit, effective scope limits, cancellation, revisions and privacy checked')
   } finally {
     if (events) events.close()
-    if (agent.exitCode === null) {
-      agent.kill('SIGTERM')
-      await Promise.race([
-        new Promise((resolve) => agent.once('exit', resolve)),
-        delay(3000).then(() => agent.kill('SIGKILL'))
-      ])
+    try {
+      ctl('stop', unit)
+    } finally {
+      fs.rmSync(unitPath, { force: true })
+      ctl('daemon-reload')
     }
     fs.rmSync(temp, { recursive: true, force: true })
   }

@@ -15,6 +15,18 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build:script-guard
+      - name: Start fixture user systemd on the disposable CI guest
+        run: |
+          set -euo pipefail
+          uid=$(id -u)
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          test -S "$XDG_RUNTIME_DIR/bus"
+          printf '%s\n' "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" "PANEL_SCRIPT_DISPOSABLE_PRESSURE_TEST=1" >> "$GITHUB_ENV"
+          systemd-run --user --scope --quiet --collect -p MemoryMax=268435456 -p MemorySwapMax=0 -p TasksMax=32 /usr/bin/true
       - run: npx playwright install --with-deps chromium
       - run: npm test
       - run: npm run test:browser

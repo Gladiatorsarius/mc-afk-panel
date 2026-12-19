@@ -1,11 +1,18 @@
 'use strict'
 
-const { spawn, execFileSync } = require('child_process')
+const { spawn, execFile } = require('child_process')
+const { promisify } = require('util')
+const { randomBytes } = require('crypto')
 const fs = require('fs')
 const path = require('path')
 
 const NODE = process.execPath
 const RUNNER = path.join(__dirname, 'script-runner.js')
+const GUARD = path.join(__dirname, '.panel-script-guard')
+const ENTRY = path.join(__dirname, 'script-sandbox-entry.sh')
+const SYSTEMD_RUN = '/usr/bin/systemd-run'
+const exec = promisify(execFile)
+const SYSTEMCTL = '/usr/bin/systemctl'
 const MAX_PROTOCOL_LINE = 64 * 1024
 const MAX_LOG_LINE = 512
 const MAX_REPLY_BYTES = 64 * 1024
@@ -14,59 +21,28 @@ const SANDBOX_LIMITS = {
   wallMs: 30000,
   cpuSeconds: 10,
   addressSpaceKb: 1228800,
+  scopeMemoryBytes: 256 * 1024 * 1024,
+  scopeTasks: 32,
   noFile: 32,
   heapMb: 96,
-  fileSize: 0,
-  core: 0
+  swapBytes: 0
 }
 
-const WRAPPER = `
-set -euo pipefail
-NODE=$1
-RUNNER=$2
-shift 2
-ROOT=/tmp/mc-script-root
-/usr/bin/mount -t tmpfs -o nosuid,nodev,size=2m tmpfs /tmp
-/bin/mkdir -p "$ROOT/app"
-: > "$ROOT/node"
-/usr/bin/mount --bind "$NODE" "$ROOT/node"
-/usr/bin/mount -o remount,bind,ro "$ROOT/node"
-: > "$ROOT/app/runner.js"
-/usr/bin/mount --bind "$RUNNER" "$ROOT/app/runner.js"
-/usr/bin/mount -o remount,bind,ro "$ROOT/app/runner.js"
-for lib in "$@"; do
-  DIR="\${lib%/*}"
-  /bin/mkdir -p "$ROOT$DIR"
-  : > "$ROOT$lib"
-  /usr/bin/mount --bind "$lib" "$ROOT$lib"
-  /usr/bin/mount -o remount,bind,ro "$ROOT$lib"
-done
-ulimit -t ${SANDBOX_LIMITS.cpuSeconds}
-ulimit -v ${SANDBOX_LIMITS.addressSpaceKb}
-ulimit -n ${SANDBOX_LIMITS.noFile}
-ulimit -f ${SANDBOX_LIMITS.fileSize}
-ulimit -c ${SANDBOX_LIMITS.core}
-exec /usr/sbin/chroot "$ROOT" /node --permission --max-old-space-size=${SANDBOX_LIMITS.heapMb} /app/runner.js
-`
-
-let cachedLibs = null
+let libsPromise
 
 function nodeLibs() {
-  if (cachedLibs) return cachedLibs
-  let output
-  try {
-    output = execFileSync('/usr/bin/ldd', [NODE], { encoding: 'utf8', timeout: 5000 })
-  } catch (err) {
-    throw sandboxError('SANDBOX_UNAVAILABLE', `could not resolve Node shared libraries: ${err.message}`)
+  if (!libsPromise) {
+    libsPromise = exec('/usr/bin/ldd', [NODE], { encoding: 'utf8', timeout: 5000 })
+      .then(({ stdout }) => {
+        const libs = [...new Set([...stdout.matchAll(/(\/\S+)\s+\(0x/g)].map((m) => m[1]))]
+        if (!libs.length) throw new Error('no Node shared libraries were found')
+        return libs
+      }).catch((err) => {
+        libsPromise = null
+        throw sandboxError('SANDBOX_UNAVAILABLE', `could not resolve Node shared libraries: ${err.message}`)
+      })
   }
-  const libs = []
-  for (const line of output.split('\n')) {
-    const match = line.match(/(\/\S+)\s+\(0x/)
-    if (match) libs.push(match[1])
-  }
-  if (!libs.length) throw sandboxError('SANDBOX_UNAVAILABLE', 'could not resolve Node shared libraries')
-  cachedLibs = [...new Set(libs)]
-  return cachedLibs
+  return libsPromise
 }
 
 function sandboxError(code, message, extra) {
@@ -76,8 +52,8 @@ function sandboxError(code, message, extra) {
   return err
 }
 
-function cleanErrorMessage(value) {
-  return String(value == null ? '' : value).split(/\r?\n/)[0].slice(0, 300)
+function cleanErrorMessage(value, max = 300) {
+  return String(value == null ? '' : value).split(/\r?\n/)[0].slice(0, max)
 }
 
 function runScript(options) {
@@ -88,25 +64,60 @@ function runScript(options) {
   if (typeof source !== 'string') throw sandboxError('INVALID_SCRIPT', 'script source must be a string')
   if (typeof call !== 'function') throw sandboxError('INVALID_ARGUMENT', 'call handler is required')
 
-  let libs
-  try {
-    libs = nodeLibs()
-  } catch (err) {
-    const failed = Promise.reject(err)
-    failed.catch(() => {})
-    return { pid: null, kill() {}, promise: failed }
+  const scope = `mc-panel-script-${randomBytes(12).toString('hex')}.scope`
+  const parent = process.env.PANEL_SCRIPT_PARENT_UNIT
+  const runtimeDir = `/run/user/${process.getuid()}`
+  const scopeEnv = { XDG_RUNTIME_DIR: runtimeDir, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtimeDir}/bus` }
+  // Cancellation and reservation callers still receive an immediate handle while
+  // the first dependency check runs off the event loop. Closing that handle
+  // before the async check finishes prevents any process from being launched.
+  let live = null
+  let canceled = false
+  const promise = (async () => {
+    if (process.env.NODE_ENV === 'production' && !parent) {
+      throw sandboxError('SANDBOX_UNAVAILABLE', 'production Scripts requires the panel systemd service')
+    }
+    if (parent && !/^[a-zA-Z0-9_.@-]+\.service$/.test(parent)) {
+      throw sandboxError('SANDBOX_UNAVAILABLE', 'invalid parent systemd service name')
+    }
+    try {
+      fs.accessSync(GUARD, fs.constants.X_OK)
+      if (!fs.statSync(path.join(runtimeDir, 'bus')).isSocket()) throw new Error('not a socket')
+    } catch {
+      throw sandboxError('SANDBOX_UNAVAILABLE', 'script guard and delegated user systemd are required')
+    }
+    const libs = await nodeLibs()
+    if (canceled) throw sandboxError('CANCELLED', 'script run was cancelled')
+    live = launch({ source, call, onLog, wallMs, scope, parent, scopeEnv, libs })
+    return live.promise
+  })()
+  promise.catch(() => {})
+  return {
+    get pid() { return live?.pid ?? null },
+    kill() { canceled = true; live?.kill() },
+    promise
   }
+}
 
+function launch({ source, call, onLog, wallMs, scope, parent, scopeEnv, libs }) {
   let child
   try {
-    child = spawn('/usr/bin/unshare', [
+    child = spawn(GUARD, [
+      '--bind-parent', String(process.pid), SYSTEMD_RUN,
+      '--user', '--scope', '--quiet', '--collect', `--unit=${scope}`,
+      `--property=MemoryMax=${SANDBOX_LIMITS.scopeMemoryBytes}`,
+      `--property=TasksMax=${SANDBOX_LIMITS.scopeTasks}`,
+      `--property=MemorySwapMax=${SANDBOX_LIMITS.swapBytes}`,
+      '--property=RuntimeMaxSec=35s',
+      ...(parent ? [`--property=BindsTo=${parent}`, `--property=After=${parent}`] : []),
+      '/usr/bin/env', '-i', '/usr/bin/unshare',
       '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--ipc', '--uts',
       '--propagation', 'private', '--kill-child',
-      '/usr/bin/bash', '--noprofile', '--norc', '-c', WRAPPER, 'sandbox', NODE, RUNNER, ...libs
-    ], {
-      stdio: ['pipe', 'ignore', 'pipe', 'pipe'],
-      env: {}
-    })
+      '/usr/bin/bash', '--noprofile', '--norc', ENTRY, NODE, RUNNER, GUARD, scope,
+      ...['scopeMemoryBytes', 'scopeTasks', 'cpuSeconds', 'addressSpaceKb', 'noFile', 'heapMb', 'swapBytes']
+        .map((key) => String(SANDBOX_LIMITS[key])),
+      ...libs
+    ], { stdio: ['pipe', 'ignore', 'pipe', 'pipe'], env: scopeEnv })
   } catch (err) {
     const failed = Promise.reject(sandboxError('SANDBOX_UNAVAILABLE', `could not start sandbox: ${err.message}`))
     failed.catch(() => {})
@@ -120,6 +131,7 @@ function runScript(options) {
   let protocol = ''
   let stderr = ''
   let finishTimer = null
+  let stopping = false
   let resolvePromise
   let rejectPromise
 
@@ -137,9 +149,20 @@ function runScript(options) {
     if (stderr.length < 1024) stderr += String(chunk).slice(0, 1024 - stderr.length)
   })
 
+  function stopScope() {
+    if (stopping) return
+    stopping = true
+    try { child.kill('SIGKILL') } catch {}
+    const stoppingUnit = spawn(SYSTEMCTL, ['--user', 'stop', '--no-block', scope], {
+      stdio: 'ignore', env: scopeEnv
+    })
+    stoppingUnit.on('error', () => {})
+    stoppingUnit.unref()
+  }
+
   const timer = setTimeout(() => {
     timedOut = true
-    try { child.kill('SIGKILL') } catch {}
+    stopScope()
   }, wallMs)
 
   function settle(err, result) {
@@ -201,9 +224,7 @@ function runScript(options) {
           message: typeof error.message === 'string' ? error.message.slice(0, 300) : 'script failed'
         }
       }
-      finishTimer = setTimeout(() => {
-        try { child.kill('SIGKILL') } catch {}
-      }, 500)
+      finishTimer = setTimeout(stopScope, 500)
     }
   }
 
@@ -211,7 +232,7 @@ function runScript(options) {
   proto.on('data', (chunk) => {
     protocol += chunk
     if (protocol.length > MAX_PROTOCOL_LINE) {
-      try { child.kill('SIGKILL') } catch {}
+      stopScope()
       protocol = ''
       return
     }
@@ -228,7 +249,8 @@ function runScript(options) {
     settle(sandboxError('SANDBOX_UNAVAILABLE', `could not start sandbox: ${err.message}`))
   })
 
-  child.on('exit', (code, signal) => {
+  // The last RPC result can arrive after the process exits, but before pipes close.
+  child.on('close', (code, signal) => {
     clearTimeout(timer)
     if (killed) return settle(sandboxError('CANCELLED', 'script run was cancelled'))
     if (timedOut) return settle(sandboxError('TIMEOUT', `script exceeded the ${Math.round(wallMs / 1000)}s wall limit`))
@@ -236,8 +258,10 @@ function runScript(options) {
       if (doneMessage.ok) return settle(null, { ok: true })
       return settle(null, { ok: false, error: doneMessage.error })
     }
-    if (signal === 'SIGXCPU' || signal === 'SIGKILL') {
-      return settle(sandboxError('CPU_LIMIT', `script exceeded the ${SANDBOX_LIMITS.cpuSeconds}s CPU limit`))
+    if (signal === 'SIGXCPU') return settle(sandboxError('CPU_LIMIT', `script exceeded the ${SANDBOX_LIMITS.cpuSeconds}s CPU limit`))
+    if (signal === 'SIGKILL' || code === 137) return settle(sandboxError('RESOURCE_LIMIT', 'script runner was killed; inspect systemd scope limits'))
+    if (code === 70 || code === 78 || /Failed to (start|connect)|script scope limits not enforced/.test(stderr)) {
+      return settle(sandboxError('SANDBOX_UNAVAILABLE', `script guard or delegated scope limits could not be established${stderr ? ': ' + cleanErrorMessage(stderr, 180) : ''}`))
     }
     if (signal === 'SIGABRT' || signal === 'SIGSEGV') {
       return settle(sandboxError('MEMORY_LIMIT', 'script exceeded the memory limit or aborted'))
@@ -255,7 +279,7 @@ function runScript(options) {
     kill() {
       if (settled) return
       killed = true
-      try { child.kill('SIGKILL') } catch {}
+      stopScope()
     },
     promise
   }

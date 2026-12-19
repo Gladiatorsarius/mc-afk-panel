@@ -1,6 +1,6 @@
 # mc-panel
 
-Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No database, build step, Docker, Bedrock, live view, map, or per-bot workers.
+Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No database, Docker, Bedrock, live view, map, or per-bot workers. Only the optional Scripts runner needs a native guard build.
 
 See [PLAN.md](PLAN.md) for the locked architecture and phase plan, and `reports/` for verification evidence and unverified items.
 
@@ -33,6 +33,16 @@ ssh -N -L 3005:127.0.0.1:3005 paul@<vps>
 ```
 
 Then visit <http://localhost:3005>. The web service has no public listener and no application TLS.
+
+## Scripts runner prerequisites (draft)
+
+Do not merge or deploy this branch until isolated panel-service verification is complete. Scripts adds a build step for its Linux subprocess guard only. On supported Linux x86-64/arm64, use `npm run build:script-guard`; it requires a host C compiler and static libc development files. The binary is built locally, not committed. The systemd user manager must have usable cgroup v2 memory and pids controllers. A run fails closed if the guard, user bus or effective limits are unavailable. In production the runner requires the checked-in panel systemd service's unit binding.
+
+Each run gets its own systemd scope: **256 MiB RAM**, **no swap**, and **32 tasks** (native threads count), separate from the panel service's 1 GiB cap. The launcher checks the kernel settings before running script code, enters the existing namespace/chroot, drops Linux capabilities and installs the subprocess filter. Systemd binds the scope's lifetime to the panel unit; the host launcher also binds to the original panel PID. A short scope runtime limit is a final backstop.
+
+The kernel policy denies creation of a new process, not execution of a new image inside the existing process. The trusted launcher must still be able to replace itself with Node. Native Node/libuv threads are allowed; the runner's `node --permission` invocation does not grant child-process or JavaScript Worker permissions. Node denies those JS APIs rather than the kernel filter treating their calls as a distinct type of thread. Namespaces and the restricted tmpfs root with read-only executable and library bindings are separate controls.
+
+The full Scripts test starts an isolated copy of the checked-in panel unit with fake bots. It checks native subprocess denial, a ready runner timing out, two independent scopes with effective limits, a trusted native file/network boundary fixture, cancellation and stop/restart/forced-exit cleanup. The disposable CI guest additionally runs small trusted cgroup counter checks for RAM and task enforcement; keep those opt-in checks off a production VPS. No real Minecraft account or live bot is used. Local checks do not replace target-host verification.
 
 ## Use
 
