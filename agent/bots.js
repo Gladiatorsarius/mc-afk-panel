@@ -88,6 +88,7 @@ class BotManager {
         joinTimer: null,
         resetTimer: null,
         connectionGeneration: 0,
+        startupGeneration: null,
         windowBinding: null,
         windowToken: 0,
         scriptRun: null,
@@ -365,12 +366,14 @@ class BotManager {
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.
       client.on('error', (err) => {
+        if (rt.bot !== client) return
         rt.lastError = String(err && err.message ? err.message : err).slice(0, 300)
         this.logBot(bot, `error: ${rt.lastError}`)
         if (!rt.spawnedThisAttempt) finish(err)
       })
 
       client.on('kicked', (reason) => {
+        if (rt.bot !== client) return
         rt.kickReason = reasonText(reason).slice(0, 300)
         this.logBot(bot, `kicked: ${rt.kickReason}`)
       })
@@ -382,7 +385,7 @@ class BotManager {
       })
 
       client.once('spawn', () => {
-        if (settled) {
+        if (settled || rt.bot !== client) {
           try { client.end() } catch {}
           return
         }
@@ -409,6 +412,7 @@ class BotManager {
       client.on('end', (reason) => {
         clearTimeout(connectTimer)
         clearTimeout(joinTimer)
+        if (rt.connectionGeneration !== generation) return
         if (rt.bot === client) {
           rt.bot = null
           connectionEnded()
@@ -443,10 +447,7 @@ class BotManager {
 
   runJoin(bot, rt, client) {
     if (rt.status !== 'online' || rt.bot !== client) return
-    if (rt.scriptRun || rt.scriptReservation) {
-      this.logBot(bot, 'on-join commands skipped: script run is active or settling')
-      return
-    }
+    const generation = rt.connectionGeneration
     const commands = [bot.joinCommand, ...bot.settings.extraCommands]
       .map((command) => String(command || '').trim())
       .filter(Boolean)
@@ -457,6 +458,9 @@ class BotManager {
       } catch (err) {
         this.logBot(bot, `on-join command failed: ${err.message}`)
       }
+    }
+    if (rt.bot === client && rt.connectionGeneration === generation && rt.status === 'online') {
+      rt.startupGeneration = generation
     }
   }
 

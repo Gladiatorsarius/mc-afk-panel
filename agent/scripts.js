@@ -17,6 +17,9 @@ const MAX_LOG_LINE = 512
 const MAX_WAIT_MS = 30000
 const MAX_CHAT_CHARS = 256
 const MAX_SLOT_INDEX = 64
+const MAX_QUEUED_ACTIONS = 32
+// Mineflayer 4.39.1 delays some clicks for 500ms after digging, before it selects the window.
+const CLICK_DIG_COOLDOWN_MS = 500
 const MAX_INVENTORY_ITEMS = 46
 const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot'])
 
@@ -457,6 +460,7 @@ class ScriptManager {
       throw conflictError('this bot is waiting for a cancelled script action to settle', { runId: rt.scriptReservation.runId })
     }
     if (rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
+    if (rt.startupGeneration !== rt.connectionGeneration) throw conflictError('bot is still running startup commands')
     if (this.activeRunCount() >= this.maxConcurrent) throw httpError(429, 'too many script runs are active')
 
     const run = {
@@ -671,6 +675,8 @@ class ScriptSession {
     this.generation = generation
     this.closed = false
     this.waiters = new Set()
+    this.actionTail = Promise.resolve()
+    this.actionCount = 0
     this.onChat = (username, message) => this.handleChat(username, message)
     this.onWindowOpen = () => this.handleWindow()
     client.on('chat', this.onChat)
@@ -765,6 +771,22 @@ class ScriptSession {
     }
   }
 
+  queueAction(fn) {
+    if (this.actionCount >= MAX_QUEUED_ACTIONS) throw codedError('BUSY', 'too many pending bot actions')
+    this.actionCount++
+    const queued = this.actionTail.then(() => {
+      if (this.closed || this.run.status !== 'running' || this.rt.scriptRun !== this.run) {
+        throw codedError('CANCELLED', 'run is no longer active')
+      }
+      if (!this.validConnection() || this.rt.status !== 'online') {
+        throw codedError('DISCONNECTED', 'bot is not connected')
+      }
+      return fn()
+    }).finally(() => { this.actionCount-- })
+    this.actionTail = queued.catch(() => {})
+    return queued
+  }
+
   async trackAction(fn) {
     let promise
     try {
@@ -797,7 +819,7 @@ class ScriptSession {
       if (!text || text.length > MAX_CHAT_CHARS || /[\r\n]/.test(params.text)) {
         throw codedError('INVALID_PARAMS', 'invalid chat text')
       }
-      return this.trackAction(() => this.client.chat(text)).then(() => null)
+      return this.queueAction(() => this.trackAction(() => this.client.chat(text))).then(() => null)
     }
 
     if (method === 'snapshot') {
@@ -824,15 +846,22 @@ class ScriptSession {
       if (slot < 0 || slot >= MAX_SLOT_INDEX || button < 0 || button > 2 || mode < 0 || mode > 6) {
         throw codedError('INVALID_PARAMS', 'clickSlot arguments are out of range')
       }
-      const binding = this.rt.windowBinding
-      if (!binding || binding.token !== token || binding.generation !== this.generation ||
-          this.client.currentWindow !== binding.window || binding.window.id !== binding.id) {
-        throw codedError('STALE_WINDOW', 'window changed; take a fresh snapshot before clicking')
-      }
-      if (!Array.isArray(binding.window.slots) || slot >= binding.window.slots.length) {
-        throw codedError('INVALID_PARAMS', 'slot is out of range for the open window')
-      }
-      return this.trackAction(() => this.client.clickWindow(slot, button, mode)).then(() => null)
+      return this.queueAction(() => {
+        const binding = this.rt.windowBinding
+        if (!binding || binding.token !== token || binding.generation !== this.generation ||
+            this.client.currentWindow !== binding.window || binding.window.id !== binding.id) {
+          throw codedError('STALE_WINDOW', 'window changed; take a fresh snapshot before clicking')
+        }
+        if (!Array.isArray(binding.window.slots) || slot >= binding.window.slots.length) {
+          throw codedError('INVALID_PARAMS', 'slot is out of range for the open window')
+        }
+        // Reject before entering Mineflayer's asynchronous delay, which could select a different window.
+        if (slot >= this.client.QUICK_BAR_START && this.client.lastDigTime != null &&
+            Date.now() - this.client.lastDigTime < CLICK_DIG_COOLDOWN_MS) {
+          throw codedError('BUSY', 'wait for the post-dig click cooldown and take a fresh snapshot')
+        }
+        return this.trackAction(() => this.client.clickWindow(slot, button, mode))
+      }).then(() => null)
     }
 
     throw codedError('UNKNOWN_METHOD', 'method not allowed')
