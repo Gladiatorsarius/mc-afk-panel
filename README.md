@@ -1,6 +1,6 @@
 # mc-panel
 
-Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No database, Docker, Bedrock, live view, map, or per-bot workers. Only the optional Scripts runner needs a native guard build.
+Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No external database, Docker, Bedrock, live view, map, or per-bot workers. Only the optional Scripts runner needs a native guard build.
 
 See [PLAN.md](PLAN.md) for the locked architecture and phase plan, and `reports/` for verification evidence and unverified items.
 
@@ -92,6 +92,13 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
    stays out of Git; without it the slots show the item's initials). Then open a bot's **Server menu** tab to see
    the menu that its server has already opened. On Java 1.21.8, chest-style windows (including lobby selectors), 3×3 dispensers, hoppers, and shulker boxes let you tap a slot to send a normal left-click. Slots are drawn like a Minecraft chest with the real item icons, and hovering or tapping one shows its name, count and enchantments. The panel shows the carried stack and keeps player slots in a separate section. The tab does not open menus or run scripts, and "Click sent" is not an acceptance message from the Minecraft server. Use it only on servers that permit bots.
 
+### Catch up on saved chat
+
+1. For a bot you want to record, enable **Save incoming chat for this bot** in **Bot settings** and save. It is off by default and separate from Detailed Logs. Only new messages are captured.
+2. Open that bot’s **Chat history** tab, even if it is stopped. Enter text and/or a local time range and select **Search**. The start is inclusive, the end is exclusive, and text matching is case-insensitive across all retained messages.
+3. Use **Older messages** to page back. **Refresh newest** rereads the newest page matching the last search. History is separate from the live Console and does not poll automatically.
+
+The agent keeps the newest 5,000 records per opted-in bot, up to 1,024 UTF-16 units per message, in a local SQLite file. It records chat and notices received from Minecraft, excluding action-bar overlays and messages identified as coming from the bot itself. The panel does not archive submitted commands; a Minecraft server can reflect a command in a notice it sends back. Records are committed about once per second and on normal agent shutdown, so an abrupt termination can lose the uncommitted batch. Disabling recording leaves existing history readable. Removing a bot removes its history from the active database; copies in backups are separate.
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, and no webhooks by default. Changing settings does not require a web restart; anti-idle applies immediately, a different Minecraft version reconnects that bot at once, and the other join settings apply on the next join or reconnect.
 
 **Chat** is on by default and labels incoming messages as **Player**, **Server**, or **Unknown**. Server echoes and blank lines are retained. Action-bar and HUD updates are not chat and are excluded. **Debug** has its own history for connection activity, including join attempts, kick/rejection reasons and retries, plus outgoing manual and on-join command outcomes without command text or arguments. Sent means the command was submitted to the local client, not that the server accepted it. Each view keeps the most recent 100 entries in memory; nothing is saved as a chat archive. In Chat, consecutive identical messages from the same known source use one entry and show a count such as `message x100`. Another Chat entry breaks the group; elapsed time and Debug activity do not.
@@ -141,7 +148,7 @@ PATH=/home/paul/.local/node22/bin:$PATH npm run set-password   # rotate; ends ev
 - When signed in, use panel **Settings → Change password**. Enter the current password and the new password twice. The new password follows the same rules as `set-password`. The CLI is the recovery path if you forget the current password.
 - A password change replaces the hash and cookie signing key together. All browser sessions must sign in again; bots keep running. Wrong current-password attempts have their own per-IP lockout (5 in a minute, then 60 seconds).
 - Sessions are server-side records in `data/sessions.json`: they expire after 24 hours idle or 7 days absolute, **Sign out** deletes the current session, and **Sign out everywhere** deletes all of them.
-- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `auth/<id>/` token caches, `password.json`, `session-secret` on older installs, `sessions.json`, `login-attempts.json`, `password-change-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
+- **Backup:** stop the agent, copy `data/` (it holds `state.json`, `state.json.bak`, `chat-history.sqlite` (if used), `auth/<id>/` token caches, `password.json`, `session-secret` on older installs, `sessions.json`, `login-attempts.json`, `password-change-attempts.json`, `security.log`), start the agent. `data/` is equivalent to your accounts — treat a backup of it like a password.
 - **Reset:** stop both units, move `data/` aside (or delete it), run `npm run set-password`, start both units. The panel comes back empty; old bots are not restored.
 - **Uninstall:** `systemctl --user disable --now panel-agent panel-web`, delete the two unit files, `systemctl --user daemon-reload`, remove the directory.
 
@@ -160,6 +167,7 @@ After the first password change in the updated panel, its signing key lives in `
 | `data/login-attempts.json` | per-IP failed-login counters and lock expiries, 0600 |
 | `data/password-change-attempts.json` | per-IP failed current-password counters and lock expiries, 0600 |
 | `data/security.log` | login and password-change failures, lockouts, and successes (JSON lines), 0600 |
+| `data/chat-history.sqlite` | local saved chat, if used, 0600; may contain private player messages |
 | `data/agent.sock` | agent unix socket, 0600 |
 
 ### Schedules

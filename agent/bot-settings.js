@@ -8,6 +8,7 @@ function defaultBotSettings() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+    saveChatHistory: false,
     version: null
   }
 }
@@ -31,6 +32,7 @@ function migrateBotSettings(state) {
       antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
+      saveChatHistory: current.saveChatHistory === true,
       version: current.version !== undefined ? current.version : defaults.version
     }
     delete bot.settings.detailedLogs

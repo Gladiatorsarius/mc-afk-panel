@@ -61,6 +61,7 @@ function testMigration() {
     assert.equal(bot.settings.antiIdle, true)
     assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
     assert.equal(Object.hasOwn(bot.settings, 'detailedLogs'), false)
+    assert.equal(bot.settings.saveChatHistory, false, 'live logging does not opt in to recording')
     assert.equal(bot.settings.version, null)
   }
   assert.equal(Object.hasOwn(state.servers[0], 'versionCheck'), false, 'the probe snapshot must be dropped')
@@ -73,6 +74,7 @@ function testMigration() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+    saveChatHistory: false,
     version: null
   })
 
@@ -112,7 +114,11 @@ async function main() {
     ]
   }
   const logs = []
-  const manager = new BotManager({ state, saveNow() {}, save() {}, changed() {}, log(line) { logs.push(line) }, emit() {} })
+  const archived = []
+  const manager = new BotManager({
+    state, saveNow() {}, save() {}, changed() {}, log(line) { logs.push(line) }, emit() {},
+    archiveChat(botId, text) { archived.push({ botId, text }) }
+  })
   const clients = []
   const webhookCalls = []
   mineflayer.createBot = (options) => {
@@ -141,6 +147,7 @@ async function main() {
     clients[0].emit('message', 'collected by default', 'system')
     assert.deepEqual(manager.botLogs(bot, 'chat').map(({ type, text }) => [type, text]), [['system', 'collected by default']])
     assert.ok(manager.botLogs(bot, 'debug').some((line) => line.text === 'sent (on join): command'))
+    assert.deepEqual(archived, [])
 
     bot.settings.antiIdle = true
     manager.applySettings(bot)
@@ -163,6 +170,7 @@ async function main() {
     Object.assign(bot.settings, {
       joinDelayMs: 50,
       extraCommands: ['/extra-one', '/extra-two'],
+      saveChatHistory: true,
       webhookUrl: 'http://example.invalid/hook'
     })
     manager.start(bot)
@@ -220,6 +228,12 @@ async function main() {
     bot.settings.detailedLogs = false
     active.emit('message', 'always collected', 'system')
     assert.equal(manager.botLogs(bot, 'chat').at(-1).text, 'always collected')
+    const archivedTexts = archived.map((entry) => entry.text)
+    assert.ok(archivedTexts.includes('visible'), 'a signed chat component was not archived')
+    assert.equal(archivedTexts.includes('Action bar'), false, 'an action-bar line was archived')
+    assert.equal(archivedTexts.includes('Local echo simulation'), false, 'a local echo was archived')
+    assert.equal(archivedTexts.includes('Self echo by sender ID'), false, "the bot's own message was archived")
+    assert.ok(archived.every((entry) => entry.botId === bot.id))
 
     webhooks.send = async () => { throw new Error('expected webhook failure') }
     manager.notify(bot, 'test')

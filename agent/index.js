@@ -12,6 +12,7 @@ const { ScriptManager } = require('./scripts')
 const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
+const { ChatHistory, historyFilter } = require('./chat-history')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -69,10 +70,13 @@ function readStateFile(file) {
 }
 
 let recoveredBackup = false
+let botInventoryKnown = false
 
 function loadState() {
   try {
-    return readStateFile(STATE_FILE)
+    const loaded = readStateFile(STATE_FILE)
+    botInventoryKnown = !isNewerState(loaded)
+    return loaded
   } catch (err) {
     if (err.code !== 'ENOENT') log(`state.json unreadable (${err.message}); trying state.json.bak`)
     try {
@@ -268,6 +272,12 @@ function stateChanged() {
 
 const beforeConnect = qaAccountGuard(process.env.PANEL_QA_PRODUCTION_SOCKET)
 
+const chatHistory = new ChatHistory(
+  path.join(DATA_DIR, 'chat-history.sqlite'),
+  () => botInventoryKnown ? state.bots.map((bot) => bot.id) : null,
+  log
+)
+
 const botManager = new BotManager({
   state,
   saveNow,
@@ -277,7 +287,8 @@ const botManager = new BotManager({
   logChanged: botLogsChanged,
   inventoryReset: (data) => sseBroadcast('inventory-reset', data),
   redact,
-  beforeConnect
+  beforeConnect,
+  archiveChat: (botId, text) => chatHistory.append(botId, text, redact)
 })
 
 const scripts = new ScriptManager({
@@ -910,6 +921,9 @@ async function route(req, res) {
         if (typeof body.antiIdle !== 'boolean') {
           throw new Error('antiIdle must be a boolean')
         }
+        if (body.saveChatHistory !== undefined && typeof body.saveChatHistory !== 'boolean') {
+          throw new Error('saveChatHistory must be a boolean')
+        }
         if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
           throw new Error('extraCommands must be an array with at most 20 commands')
         }
@@ -920,6 +934,12 @@ async function route(req, res) {
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
+      if (body.saveChatHistory === true && bot.settings.saveChatHistory !== true) {
+        try { chatHistory.open() } catch (err) {
+          log(`chat history setup failed (${err.code || 'unknown error'})`)
+          return sendJson(res, 503, { error: 'Saved chat could not be enabled. Check the agent logs.' })
+        }
+      }
       const previous = { joinCommand: bot.joinCommand, settings: bot.settings }
       bot.joinCommand = joinCommand
       bot.settings = {
@@ -927,6 +947,7 @@ async function route(req, res) {
         joinDelayMs,
         extraCommands,
         antiIdle: body.antiIdle,
+        saveChatHistory: body.saveChatHistory ?? bot.settings.saveChatHistory,
         webhookUrl,
         version
       }
@@ -957,13 +978,30 @@ async function route(req, res) {
     }
 
     if (parts.length === 2 && method === 'DELETE') {
-      botManager.remove(bot)
+      const previous = state.bots
       state.bots = state.bots.filter((item) => item.id !== bot.id)
+      const saved = saveNow()
+      if (!saved.committed) {
+        state.bots = previous
+        return sendJson(res, saved.blocked ? 409 : 500, { error: 'bot removal could not be saved' })
+      }
+      botManager.remove(bot)
       scripts.triggers.invalidate()
-      saveNow()
+      chatHistory.remove(bot.id)
+      const historyRemoved = chatHistory.flush()
       log(`bot ${bot.id} removed`)
       stateChanged()
-      return sendJson(res, 200, { ok: true })
+      return sendJson(res, 200, { ok: true, historyRemoved })
+    }
+
+    if (parts.length === 3 && parts[2] === 'chat-history' && method === 'GET') {
+      const filter = historyFilter(url.searchParams)
+      try {
+        return sendJson(res, 200, chatHistory.page(bot.id, filter))
+      } catch (err) {
+        log(`chat history read failed (${err.code || 'unknown error'})`)
+        return sendJson(res, 503, { error: 'Saved chat is unavailable. Check the agent logs and try again.' })
+      }
     }
 
     if (method === 'GET' && url.pathname === `/bots/${bot.id}/inventory`) {
@@ -1028,6 +1066,7 @@ const schedulerTimer = setInterval(() => {
   schedules.tick()
   botManager.tick()
   scripts.tickTriggers()
+  chatHistory.flush()
   pruneExpiredAuthCodes()
 }, 1000)
 botManager.restore()
@@ -1042,6 +1081,7 @@ function shutdown(signal) {
   clearInterval(schedulerTimer)
   scripts.cancelAll()
   botManager.shutdown()
+  chatHistory.close()
   saveNow()
   server.close()
   try {
