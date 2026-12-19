@@ -150,7 +150,7 @@ class BotManager {
     return Math.round(delay * (1 - JITTER + Math.random() * JITTER * 2))
   }
 
-  start(bot, index = 0) {
+  start(bot, index = 0, { alreadySaved = false } = {}) {
     const rt = this.runtime(bot)
     if (this.probes && this.probes.hasConflict(bot.accountId, this.server(bot))) {
       const error = new Error('version check is running for this account and server')
@@ -158,7 +158,7 @@ class BotManager {
       throw error
     }
     bot.desiredState = 'running'
-    this.saveNow()
+    if (!alreadySaved) this.saveNow()
     if (rt.bot || rt.status === 'connecting' || rt.status === 'online') {
       this.changed()
       return
@@ -171,10 +171,10 @@ class BotManager {
     this.changed()
   }
 
-  stop(bot) {
+  stop(bot, { alreadySaved = false } = {}) {
     const rt = this.runtime(bot)
     bot.desiredState = 'stopped'
-    this.saveNow()
+    if (!alreadySaved) this.saveNow()
     clearTimeout(rt.joinTimer)
     clearTimeout(rt.resetTimer)
     rt.retryAt = 0
@@ -185,7 +185,7 @@ class BotManager {
     if (client) {
       try { client.quit('stopped from panel') } catch { try { client.end() } catch {} }
     }
-    this.logBot(bot, 'stopped by user')
+    this.logBot(bot, alreadySaved ? 'stopped by schedule' : 'stopped by user')
     this.changed()
   }
 

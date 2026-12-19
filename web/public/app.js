@@ -79,6 +79,8 @@ function updateBadge(node, status) {
   if (status === 'needsLogin' || status === 'fatal' || status === 'scheduled' || status === 'connecting') node.classList.add('warn')
 }
 
+const schedulesView = createSchedulesView({ $, el, api, showError })
+
 // ---- navigation ------------------------------------------------------------
 
 function showPanel(name) {
@@ -90,6 +92,7 @@ function showPanel(name) {
     else button.removeAttribute('aria-current')
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
+  if (name === 'schedules') schedulesView.refresh(bots)
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
 }
 
@@ -172,6 +175,7 @@ function showLogin() {
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
   resetAuth()
+  schedulesView.reset()
   if (sse) { sse.close(); sse = null }
 }
 
@@ -555,6 +559,7 @@ async function refresh() {
     renderServers(servers)
     renderBots(bots)
     renderBotDetail()
+    if (activePanel === 'schedules') schedulesView.refresh(bots)
   } catch (err) {
     if (err.status === 401) return showLogin()
     setAgent(false, 'agent offline')
