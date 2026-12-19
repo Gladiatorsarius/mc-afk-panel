@@ -4,6 +4,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const { validatePassword } = require('./password-policy')
+const { createPushStore } = require('../agent/push')
 
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(__dirname, '..', 'data')
 const PASSWORD_FILE = path.join(DATA_DIR, 'password.json')
@@ -96,7 +97,13 @@ async function main() {
   fs.writeFileSync(SECRET_FILE, crypto.randomBytes(32).toString('hex') + '\n', { mode: 0o600 })
   fs.chmodSync(SECRET_FILE, 0o600)
 
-  console.log(`Password set in ${PASSWORD_FILE}; all sessions invalidated.`)
+  try {
+    createPushStore(DATA_DIR).removeAll()
+  } catch {
+    throw new Error('Password changed and sessions invalidated, but push registrations could not be removed.')
+  }
+
+  console.log(`Password set in ${PASSWORD_FILE}; all sessions and push registrations invalidated.`)
 }
 
 main().catch((err) => {
