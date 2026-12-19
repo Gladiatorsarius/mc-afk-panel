@@ -79,6 +79,16 @@ function updateBadge(node, status) {
   if (status === 'needsLogin' || status === 'fatal' || status === 'scheduled' || status === 'connecting') node.classList.add('warn')
 }
 
+const setServerMenuBot = createServerMenuPanel(api)
+
+function syncServerMenu() {
+  const visible = activePanel === 'bots' && botDetailOpen && activeBotTab === 'menu' &&
+    !$('app-view').hidden && !document.hidden
+  setServerMenuBot(visible ? selectedBotId : null)
+}
+
+document.addEventListener('visibilitychange', syncServerMenu)
+
 // ---- navigation ------------------------------------------------------------
 
 function showPanel(name) {
@@ -90,6 +100,7 @@ function showPanel(name) {
     else button.removeAttribute('aria-current')
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
+  syncServerMenu()
   if (name === 'bots' && botDetailOpen && activeBotTab === 'console' && selectedBotId) loadLogs(selectedBotId)
 }
 
@@ -110,7 +121,8 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'console', 'menu', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  syncServerMenu()
 }
 
 function selectBotTab(name) {
@@ -171,6 +183,7 @@ function showLogin() {
   $('app-view').hidden = true
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
+  syncServerMenu()
   resetAuth()
   if (sse) { sse.close(); sse = null }
 }
@@ -767,7 +780,10 @@ function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
   const bot = selectedBot()
-  if (!botDetailOpen || !bot) return
+  if (!botDetailOpen || !bot) {
+    setServerMenuBot(null)
+    return
+  }
 
   const account = accounts.find((item) => item.id === bot.accountId)
   const server = servers.find((item) => item.id === bot.serverId)
