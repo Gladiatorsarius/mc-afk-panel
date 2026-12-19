@@ -287,6 +287,17 @@ async function testPanel() {
     assert.notEqual(cookieA, cookieB, 'two sessions received the same cookie')
     assert.equal(cookieA.split('.')[0].split('=')[1].length, 24, 'session ID is not the expected random size')
 
+    const inventoryPath = '/api/bots/bot/inventory'
+    assert.equal((await request({ port, path: inventoryPath })).status, 401, 'inventory bypassed sign-in')
+    const offlineInventory = await request({ port, path: inventoryPath, cookie: cookieA })
+    assert.equal(offlineInventory.status, 200)
+    assert.equal(offlineInventory.headers['cache-control'], 'no-store')
+    assert.deepEqual(offlineInventory.data, { status: 'offline', botStatus: 'offline' })
+    assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, headers: { origin: 'https://cross-origin.invalid' } })).status, 403)
+    assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, headers: { host: 'not-local.invalid' } })).status, 403)
+    assert.equal((await request({ port, path: '/api/bots/no-such-bot/inventory', cookie: cookieA })).status, 404)
+    assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, method: 'POST', body: {} })).status, 404)
+
     eventsA = openEvents(port, cookieA)
     eventsB = openEvents(port, cookieB)
     await delay(100)
@@ -418,9 +429,12 @@ async function testPanel() {
     const start = await request({ port, path: '/api/bots/bot/start', method: 'POST', cookie: cookieA, body: {} })
     assert.equal(start.status, 202, start.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'online', 'fake bot did not start')
+    assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'unsupported', botStatus: 'online' })
     const stop = await request({ port, path: '/api/bots/bot/stop', method: 'POST', cookie: cookieA, body: {} })
     assert.equal(stop.status, 200, stop.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
+    assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'offline', botStatus: 'offline' })
+    await waitFor(() => eventsA.events.some((event) => event.type === 'inventory-reset' && event.data.botId === 'bot'), 'inventory clear event missing')
 
     const movedServer = await startFakeStatusServer({ protocol: 765, version: '1.20.4' })
     try {
@@ -446,6 +460,9 @@ async function testPanel() {
     assert.equal((await request({ port, path: '/api/state', cookie: cookieC })).status, 401, 'logout everywhere must revoke the current session')
     const storedSessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
     assert.deepEqual(storedSessions, {}, 'logout everywhere must clear sessions.json')
+    for (const cookie of [cookieA, cookieB]) {
+      assert.equal((await request({ port, path: inventoryPath, cookie })).status, 401, 'inventory accepted a revoked session')
+    }
 
     for (let i = 0; i < 5; i++) {
       res = await request({

@@ -101,6 +101,9 @@ function startFakeAgent(socketPath) {
   return new Promise((resolve, reject) => {
     server.once('error', reject)
     server.listen(socketPath, () => resolve({
+      dropStreams() {
+        for (const socket of sockets) socket.destroy()
+      },
       close() {
         for (const socket of sockets) socket.destroy()
         return new Promise((done) => server.close(done))
@@ -187,10 +190,32 @@ async function runCase(label, env) {
     assert.equal(login.status, 200, login.text)
     const cookie = String(login.headers['set-cookie'][0]).split(';')[0]
 
+    const sessionsFile = path.join(dataDir, 'sessions.json')
+    const inventoryPath = '/api/bots/bot/inventory'
+    const original = fs.readFileSync(sessionsFile, 'utf8')
+    const stat = fs.statSync(sessionsFile)
     stream = await openStream(port, cookie)
     assert.equal(stream.closed, false, `${label}: stream must be open before the session deadline`)
+    if (label === 'idle') {
+      agent.dropStreams()
+      await waitFor(() => stream.closed, 'first event stream did not drop')
+      stream = await openStream(port, cookie)
+      assert.equal(stream.closed, false, 'the authenticated event stream did not reconnect')
+      for (let i = 0; i < 3; i++) {
+        await delay(45)
+        const inventory = await request({ port, path: inventoryPath, cookie })
+        assert.equal(inventory.status, 200)
+        assert.equal(inventory.headers['cache-control'], 'no-store')
+      }
+      assert.equal(fs.readFileSync(sessionsFile, 'utf8'), original, 'inventory or events advanced the session timestamp')
+      const after = fs.statSync(sessionsFile)
+      assert.equal(after.ino, stat.ino, 'inventory or events replaced the sessions file')
+      assert.equal(after.mtimeMs, stat.mtimeMs, 'inventory or events rewrote the sessions file')
+    }
     await waitFor(() => stream.closed, `${label}: open stream did not close at the session deadline`, 4000)
-    const sessions = JSON.parse(fs.readFileSync(path.join(dataDir, 'sessions.json'), 'utf8')).sessions
+    assert.equal((await request({ port, path: inventoryPath, cookie })).status, 401, 'inventory accepted an expired session')
+    assert.equal((await request({ port, path: '/api/events', cookie })).status, 401, 'events accepted an expired session')
+    const sessions = JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions
     assert.deepEqual(sessions, {}, `${label}: expired session must be deleted from disk`)
   } catch (err) {
     err.message += `\nweb output:\n${web.output()}`
@@ -244,11 +269,11 @@ async function runRevocationPersistenceFailure(label, route) {
 }
 
 async function main() {
-  await runCase('idle', { PANEL_TEST_SESSION_IDLE_MS: '300' })
+  await runCase('idle', { PANEL_TEST_SESSION_IDLE_MS: '750' })
   await runCase('absolute', { PANEL_TEST_SESSION_ABSOLUTE_MS: '1200' })
   await runRevocationPersistenceFailure('logout', '/api/logout')
   await runRevocationPersistenceFailure('logout-everywhere', '/api/logout-everywhere')
-  console.log('session stream tests passed; expiry and failed-revocation teardown close open streams')
+  console.log('session stream tests passed; expiry and failed-revocation teardown close streams; inventory reads and event reconnects do not refresh sessions')
 }
 
 main().catch((err) => {
