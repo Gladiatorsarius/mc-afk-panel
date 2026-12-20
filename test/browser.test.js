@@ -290,7 +290,11 @@ async function main() {
 
     // Set a 500 ms trigger through the UI; verify repeated bounded runs and stop.
     await botScripts()
+    const restartOnConnect = attachment.getByRole('checkbox', { name: 'Restart repeat when the bot connects' })
+    assert.equal(await restartOnConnect.isVisible(), false, 'manual trigger exposed the interval checkbox')
     await attachment.getByRole('combobox', { name: /trigger for/i }).selectOption('interval')
+    await restartOnConnect.waitFor()
+    assert.equal(await restartOnConnect.isChecked(), false, 'new interval must default to off')
     await attachment.getByRole('spinbutton', { name: /interval in milliseconds/i }).fill('500')
     await attachment.getByRole('button', { name: 'Save trigger' }).click()
     await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), '500 ms interval was not saved')
@@ -336,6 +340,8 @@ async function main() {
     // Restart while armed; settings persist but execution does not re-arm.
     await attachment.getByRole('button', { name: 'Start repeat' }).click()
     await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not re-arm')
+    // Leave the UI before deliberately taking its event-stream backend offline.
+    await page.goto('about:blank')
     await stop(agent)
     agent = spawnAgent()
     await waitFor(async () => (await socketRequest(socketPath, '/health')).status === 200, 'agent failed to restart')
@@ -347,6 +353,34 @@ async function main() {
     await delay(650)
     assert.equal((await socketRequest(socketPath, '/runs')).data.runs.length, 0)
     await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0]?.status === 'online', 'fake bot did not recover after restart')
+    await delay(2700)
+    assert.equal((await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments[0].active, false,
+      'unchecked repeat re-armed on the new agent')
+
+    // Enable only the checkbox, save it, and verify it re-arms on a fresh agent.
+    await page.goto(`http://127.0.0.1:${port}/`)
+    await botScripts()
+    await restartOnConnect.check()
+    await attachment.getByRole('button', { name: 'Save trigger' }).click()
+    const readAttachment = async () => (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments[0]
+    await waitFor(async () => (await readAttachment()).restartOnConnect === true, 'checkbox value not saved')
+    // Leave the UI before deliberately taking its event-stream backend offline.
+    await page.goto('about:blank')
+    await stop(agent)
+    agent = spawnAgent()
+    await waitFor(async () => (await socketRequest(socketPath, '/health')).status === 200, 'agent failed to restart with checkbox on')
+    const optedIn = await readAttachment()
+    assert.equal(optedIn.active, false, 'repeat was already running before spawn')
+    assert.equal(optedIn.restartOnConnect, true, 'checkbox value did not survive process restart')
+    await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0]?.status === 'online', 'fake bot did not spawn with checkbox on')
+    assert.equal((await readAttachment()).active, false, 'repeat armed immediately on spawn')
+    await waitFor(async () => (await readAttachment()).active, 'checked repeat did not re-arm after process restart')
+    await waitFor(async () => (await socketRequest(socketPath, '/runs')).data.runs.some((run) => run.scriptId === scriptId),
+      're-armed repeat did not invoke the script')
+    await page.goto(`http://127.0.0.1:${port}/`)
+    await botScripts()
+    await attachment.getByRole('button', { name: 'Stop repeat' }).click()
+    await waitFor(async () => !(await readAttachment()).active, 'could not stop the re-armed repeat')
 
     for (const width of [320, 390]) {
       const mobile = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true })
@@ -366,7 +400,10 @@ async function main() {
       }
       const screenshot = async (name) => {
         await noOverflow()
-        if (SCREENSHOTS && width === 390) await phone.screenshot({ path: path.join(SCREENSHOTS, name + '.png'), fullPage: true })
+        if (SCREENSHOTS && (width === 390 || name === '03-bot-scripts')) {
+          const suffix = width === 390 ? '' : `-${width}px`
+          await phone.screenshot({ path: path.join(SCREENSHOTS, name + suffix + '.png'), fullPage: true })
+        }
       }
       await phone.locator('[data-panel="bots"]').click()
       assert.equal(await phone.locator('.nav-bots-group').getByRole('button', { name: 'Open BrowserBot', exact: true }).count(), 1)
@@ -377,6 +414,7 @@ async function main() {
       await phone.getByRole('button', { name: 'Open BrowserBot', exact: true }).click()
       await phone.locator('[data-bot-tab="scripts"]').click()
       await phone.getByText('Published r1 · Every 500 ms · Stopped', { exact: true }).waitFor()
+      assert.equal(await phone.getByRole('checkbox', { name: 'Restart repeat when the bot connects' }).isChecked(), true)
       await screenshot('03-bot-scripts')
       await mobile.close()
 
@@ -406,8 +444,8 @@ async function main() {
     await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded') &&
       (await page.locator('#script-log-output').textContent()).includes(LARGE_WINDOW_LOG), 'four-row result missing in the UI run details')
 
-    assert.deepEqual(browserErrors, [], 'browser reported errors')
-    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, restart persistence, 320/390px layout, four-row high-slot transfer`)
+    assert.deepEqual(browserErrors, [], `browser reported errors: ${JSON.stringify(browserErrors)}`)
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, opt-in restart persistence, 320/390px layout, four-row high-slot transfer`)
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

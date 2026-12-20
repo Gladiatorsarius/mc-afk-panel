@@ -14,6 +14,7 @@ const MIN_INTERVAL_MS = 100
 const MAX_INTERVAL_MS = 86400000
 const MAX_ATTACHMENTS_PER_BOT = 32
 const MAX_ACTIVE_INTERVALS = 128
+const REPEAT_CONNECT_DELAY_MS = 2000
 const MAX_STORED_RUNS = 50
 const MAX_LOG_LINES = 200
 const MAX_LOG_BYTES = 32 * 1024
@@ -176,6 +177,7 @@ class ScriptManager {
     this.maxConcurrent = Number.isInteger(maxConcurrent) ? maxConcurrent : MAX_CONCURRENT_RUNS
     this.runs = new Map()
     this.repeats = new Map()
+    this.pendingRepeatStarts = new Map()
     this.repeatTimer = null
     this.dispatchingRepeats = false
     this.repeatOrder = 0
@@ -419,6 +421,7 @@ class ScriptManager {
     if (!Array.isArray(rows) || rows.some((row) => !row || typeof row.botId !== 'string' ||
         typeof row.scriptId !== 'string' || !/^[a-f0-9]{12}$/.test(row.scriptId) ||
         !['manual', 'interval'].includes(row.trigger) || !Number.isSafeInteger(row.intervalMs) ||
+        (row.restartOnConnect !== undefined && typeof row.restartOnConnect !== 'boolean') ||
         row.intervalMs < MIN_INTERVAL_MS || row.intervalMs > MAX_INTERVAL_MS)) {
       throw httpError(500, 'stored script attachments are unreadable')
     }
@@ -438,6 +441,7 @@ class ScriptManager {
       publishedRevision: library.get(row.scriptId)?.publishedRevision || null,
       trigger: row.trigger,
       intervalMs: row.intervalMs,
+      restartOnConnect: row.trigger === 'interval' && row.restartOnConnect === true,
       active: this.repeats.has(this.attachmentKey(botId, row.scriptId))
     }))
   }
@@ -445,7 +449,10 @@ class ScriptManager {
   saveAttachment(botId, scriptId, input) {
     if (!this.rtFor(botId)) throw httpError(404, 'bot not found')
     this.readMeta(scriptId)
-    const { trigger, intervalMs = 500 } = input
+    const { trigger, intervalMs = 500, restartOnConnect } = input
+    if (restartOnConnect !== undefined && typeof restartOnConnect !== 'boolean') {
+      throw httpError(400, 'restart on connect must be a boolean')
+    }
     if (trigger !== 'manual' && trigger !== 'interval') throw httpError(400, 'choose a manual or interval trigger')
     if (!Number.isSafeInteger(intervalMs) || intervalMs < MIN_INTERVAL_MS || intervalMs > MAX_INTERVAL_MS) {
       throw httpError(400, `interval must be ${MIN_INTERVAL_MS} to ${MAX_INTERVAL_MS} milliseconds`)
@@ -456,9 +463,13 @@ class ScriptManager {
       throw httpError(409, 'this bot has too many script attachments')
     }
     const previous = rows[index]
-    if (previous && previous.trigger === trigger && previous.intervalMs === intervalMs) return
-    if (this.repeats.has(this.attachmentKey(botId, scriptId))) throw conflictError('stop the repeat before editing its trigger')
-    const next = { botId, scriptId, trigger, intervalMs }
+    const autoStart = trigger === 'interval' && (restartOnConnect ?? previous?.restartOnConnect ?? false)
+    const sameTrigger = previous?.trigger === trigger && previous.intervalMs === intervalMs
+    if (sameTrigger && (previous.restartOnConnect === true) === autoStart) return
+    if (!sameTrigger && this.repeats.has(this.attachmentKey(botId, scriptId))) {
+      throw conflictError('stop the repeat before editing its trigger or interval')
+    }
+    const next = { botId, scriptId, trigger, intervalMs, restartOnConnect: autoStart }
     if (index < 0) rows.push(next)
     else rows[index] = next
     this.writeAttachments(rows)
@@ -484,7 +495,11 @@ class ScriptManager {
   }
 
   startRepeat(botId, scriptId) {
-    const row = this.findAttachment(botId, scriptId)
+    return this.armRepeat(this.findAttachment(botId, scriptId))
+  }
+
+  armRepeat(row) {
+    const { botId, scriptId } = row
     if (row.trigger !== 'interval') throw conflictError('choose an interval trigger before starting')
     if (!Number.isSafeInteger(row.intervalMs) || row.intervalMs < MIN_INTERVAL_MS || row.intervalMs > MAX_INTERVAL_MS) {
       throw httpError(400, 'saved script interval is invalid')
@@ -559,6 +574,8 @@ class ScriptManager {
   }
 
   stopRepeat(botId, scriptId, cancel = true) {
+    // Honor Stop during the grace period even if nothing is running yet.
+    this.pendingRepeatStarts.get(botId)?.suppressed.add(scriptId)
     const key = this.attachmentKey(botId, scriptId)
     const repeat = this.repeats.get(key)
     if (!repeat) return false
@@ -570,7 +587,13 @@ class ScriptManager {
     return true
   }
 
+  cancelRepeatOnConnect(botId) {
+    clearTimeout(this.pendingRepeatStarts.get(botId)?.timer)
+    this.pendingRepeatStarts.delete(botId)
+  }
+
   stopBotRepeats(botId) {
+    this.cancelRepeatOnConnect(botId)
     for (const repeat of this.repeats.values()) {
       if (repeat.botId === botId) this.stopRepeat(botId, repeat.scriptId, false)
     }
@@ -786,6 +809,35 @@ class ScriptManager {
     }
   }
 
+  onBotOnline(bot, rt, generation) {
+    this.cancelRepeatOnConnect(bot.id)
+    const pending = { suppressed: new Set(), timer: null }
+    pending.timer = setTimeout(() => {
+      if (this.pendingRepeatStarts.get(bot.id) !== pending) return
+      this.pendingRepeatStarts.delete(bot.id)
+      if (rt.connectionGeneration !== generation || rt.status !== 'online' || !rt.bot || this.rtFor(bot.id) !== rt) return
+      let attachments
+      try {
+        attachments = this.readAttachments()
+      } catch (err) {
+        this.log(`could not read repeats for bot ${bot.id}: ${cleanMessage(err.message, 140)}`)
+        return
+      }
+      for (const row of attachments) {
+        const { botId, scriptId, trigger, restartOnConnect } = row
+        if (botId !== bot.id || trigger !== 'interval' || restartOnConnect !== true ||
+            pending.suppressed.has(scriptId) || this.repeats.has(this.attachmentKey(botId, scriptId))) continue
+        try {
+          this.armRepeat(row)
+        } catch (err) {
+          this.log(`could not start repeat ${scriptId} on connect for bot ${botId}: ${cleanMessage(err.message, 140)}`)
+        }
+      }
+    }, REPEAT_CONNECT_DELAY_MS)
+    pending.timer.unref()
+    this.pendingRepeatStarts.set(bot.id, pending)
+  }
+
   onConnectionEnd(bot, rt, generation) {
     this.stopBotRepeats(bot.id)
     const run = rt.scriptRun
@@ -811,6 +863,7 @@ class ScriptManager {
   }
 
   cancelAll(message = 'panel shutting down') {
+    for (const botId of this.pendingRepeatStarts.keys()) this.cancelRepeatOnConnect(botId)
     for (const repeat of this.repeats.values()) this.stopRepeat(repeat.botId, repeat.scriptId, false)
     for (const run of this.runs.values()) {
       if (run.status === 'running') this.cancelForBot(run.id, message)

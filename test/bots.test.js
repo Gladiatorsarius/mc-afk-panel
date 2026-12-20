@@ -2,10 +2,14 @@
 
 const assert = require('node:assert')
 const { EventEmitter } = require('node:events')
+const { mkdtempSync, rmSync } = require('node:fs')
+const { tmpdir } = require('node:os')
+const { join } = require('node:path')
 const mineflayer = require('mineflayer')
 const auth = require('../agent/auth')
 const versions = require('../agent/versions')
 const { BotManager } = require('../agent/bots')
+const { ScriptManager } = require('../agent/scripts')
 const { defaultBotSettings } = require('../agent/bot-settings')
 
 class FakeClient extends EventEmitter {
@@ -70,6 +74,7 @@ async function main() {
   const originalEnsure = versions.ensureServerVersion
   versions.ensureServerVersion = async (server) => ({ version: server.version, cached: true })
   const managers = []
+  const scriptDir = mkdtempSync(join(tmpdir(), 'mc-bot-reconnect-'))
 
   try {
     const state = fixture()
@@ -84,6 +89,22 @@ async function main() {
     }
 
     const bot = state.bots[0]
+    const scripts = new ScriptManager({ dir: scriptDir, botManager: manager })
+    function attach(name, trigger, restartOnConnect) {
+      const { id } = scripts.create(name)
+      const draft = scripts.saveDraft(id, { baseVersion: 1, source: 'log("fixture")' })
+      scripts.publish(id, { draftVersion: draft.version, basePublished: 0 })
+      // Long intervals let us check repeat state without launching a runner.
+      scripts.saveAttachment(bot.id, id, { trigger, intervalMs: 60000, restartOnConnect })
+      return id
+    }
+    const enabled = attach('Enabled', 'interval', true)
+    const disabled = attach('Disabled', 'interval', false)
+    const manual = attach('Manual', 'manual', true)
+    const prearmed = attach('Prearmed', 'interval', true)
+    const manuallyStopped = attach('Manually stopped', 'interval', true)
+    const stoppedBeforeStart = attach('Stopped before start', 'interval', true)
+    const active = (id) => scripts.listAttachments(bot.id).find((row) => row.scriptId === id).active
     manager.start(bot)
     manager.tick()
     await waitFor(() => manager.runtime(bot).status === 'online', 'bot did not spawn')
@@ -93,7 +114,23 @@ async function main() {
     assert.equal(clients[0].options.viewDistance, 2)
     assert.equal(clients[0].options.physicsEnabled, false)
     assert.ok(logs.some((line) => line.includes('with version 1.20.4')), 'connect log has no explicit version')
+    scripts.startRepeat(bot.id, prearmed)
+    scripts.startRepeat(bot.id, manuallyStopped)
+    assert.equal(scripts.stopRepeat(bot.id, manuallyStopped), true)
+    assert.equal(active(manuallyStopped), false, 'Stop did not disarm the repeat')
+    assert.equal(scripts.stopRepeat(bot.id, stoppedBeforeStart), false, 'there was no active repeat to stop')
+    const prearmedRepeat = scripts.repeats.get(scripts.attachmentKey(bot.id, prearmed))
+    const performanceAtSpawn = performance.now()
+    assert.equal(active(enabled), false, 'repeat armed immediately on first spawn')
     await waitFor(() => clients[0].chats.length === 1, 'on-join command was not sent')
+    assert.equal(active(enabled), false, 'repeat armed before the two-second delay')
+    await waitFor(() => active(enabled), 'enabled repeat did not arm')
+    assert.ok(performance.now() - performanceAtSpawn >= 1950, 'repeat armed too soon')
+    assert.equal(active(disabled), false, 'disabled repeat armed')
+    assert.equal(active(manuallyStopped), false, 'auto-start undid Stop on the same connection')
+    assert.equal(active(stoppedBeforeStart), false, 'auto-start ignored Stop before any Start')
+    assert.equal(active(manual), false, 'manual trigger armed')
+    assert.equal(scripts.repeats.get(scripts.attachmentKey(bot.id, prearmed)), prearmedRepeat, 'spawn replaced an already active repeat')
     assert.equal(clients[0].chats[0].command, '/login secret')
     const joinDelay = clients[0].chats[0].at - manager.runtime(bot).onlineAt
     assert.ok(joinDelay >= 1400, 'join command fired before the fixed delay')
@@ -106,12 +143,28 @@ async function main() {
     manager.runtime(bot).retryAt = 0
     manager.tick()
     await waitFor(() => clients.length === 2 && manager.runtime(bot).status === 'online', 'bot did not reconnect')
-    await waitFor(() => clients[1].chats.length === 1, 'on-join command did not repeat after reconnect')
+    assert.equal(active(enabled), false, 'the old repeat was not disarmed on disconnect')
+    // Drop this connection during its delay, then check that only the next
+    // connection's delay can arm a repeat.
+    clients[1].end()
+    assert.equal(scripts.pendingRepeatStarts.has(bot.id), false, 'disconnect left a pending auto-start')
+    manager.runtime(bot).retryAt = 0
+    manager.tick()
+    await waitFor(() => clients.length === 3 && manager.runtime(bot).status === 'online', 'bot did not reconnect after second drop')
+    await waitFor(() => clients[2].chats.length === 1, 'on-join command did not repeat after reconnect')
+    assert.equal(active(enabled), false, 'reconnect armed before the delay')
+    await waitFor(() => active(enabled), 'enabled repeat did not re-arm after kick and reconnect')
+    assert.ok(Date.now() - manager.runtime(bot).onlineAt >= 2000, 'reconnect armed too soon')
+    assert.equal(active(disabled), false, 'disabled repeat armed after reconnect')
+    assert.equal(active(manuallyStopped), true, 'Stop on the old connection suppressed auto-start after reconnect')
+    assert.equal(active(stoppedBeforeStart), true, 'Stop before an arm suppressed auto-start after reconnect')
+    assert.equal(active(manual), false, 'manual trigger armed after reconnect')
     manager.stop(bot)
     manager.tick()
     assert.equal(bot.desiredState, 'stopped')
     assert.equal(manager.runtime(bot).status, 'offline')
-    assert.equal(clients.length, 2)
+    assert.equal(clients.length, 3)
+    assert.equal(active(enabled), false, 'explicit bot stop left an active repeat')
 
     const pinState = fixture('')
     pinState.servers[0].versionCheck = { acceptedVersions: ['1.21.2'], checkedAt: Date.now(), candidates: ['1.21.2'], lastRun: null }
@@ -204,6 +257,7 @@ async function main() {
     console.log('bot state-machine tests passed')
   } finally {
     for (const manager of managers) manager.shutdown()
+    rmSync(scriptDir, { recursive: true, force: true })
     mineflayer.createBot = originalCreateBot
     versions.ensureServerVersion = originalEnsure
   }

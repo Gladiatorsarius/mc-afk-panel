@@ -69,11 +69,24 @@ async function main() {
     await delay(540)
     assert.equal(started.length, 4, 'failure must disarm the repeat')
 
+    assert.throws(() => manager.saveAttachment(bot.id, id, { trigger: 'interval', restartOnConnect: 'true' }), { status: 400 })
+    manager.startRepeat(bot.id, id)
+    const repeat = manager.repeats.get(manager.attachmentKey(bot.id, id))
+    manager.saveAttachment(bot.id, id, { trigger: 'interval', intervalMs: 500, restartOnConnect: true })
+    assert.equal(manager.repeats.get(manager.attachmentKey(bot.id, id)), repeat, 'changing the checkbox must not reset an active interval')
+    manager.stopRepeat(bot.id, id)
+    manager.saveAttachment(bot.id, id, { trigger: 'interval', intervalMs: 480 })
+    assert.equal(manager.listAttachments(bot.id)[0].restartOnConnect, true, 'an older caller may omit the flag')
     const reopened = new ScriptManager({ dir, botManager })
     assert.deepEqual(reopened.listAttachments(bot.id), [{
-      scriptId: id, name: 'Fixture script', publishedRevision: 1, trigger: 'interval', intervalMs: 500, active: false
+      scriptId: id, name: 'Fixture script', publishedRevision: 1, trigger: 'interval', intervalMs: 480, restartOnConnect: true, active: false
     }])
-    assert.equal(fs.statSync(path.join(dir, 'bot-attachments.json')).mode & 0o777, 0o600)
+    const savedFile = path.join(dir, 'bot-attachments.json')
+    assert.equal(fs.statSync(savedFile).mode & 0o777, 0o600)
+    const oldRows = JSON.parse(fs.readFileSync(savedFile))
+    delete oldRows[0].restartOnConnect
+    fs.writeFileSync(savedFile, JSON.stringify(oldRows))
+    assert.equal(reopened.listAttachments(bot.id)[0].restartOnConnect, false, 'old rows must default to off')
     reopened.removeAttachment(bot.id, id)
     assert.deepEqual(reopened.listAttachments(bot.id), [])
     console.log('script attachments: persistence, manual dispatch, repeat skip/no overlap, stop/teardown, and failure disarm passed')

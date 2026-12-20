@@ -346,6 +346,8 @@ a { color: var(--accent); }
 .script-trigger-settings { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .script-trigger-settings label { display: grid; gap: 4px; min-width: 0; }
 .script-trigger-settings input { width: 130px; max-width: 100%; }
+.script-trigger-settings .script-repeat-on-connect { display: flex; flex: 1 1 240px; align-items: center; gap: 8px; }
+.script-trigger-settings .script-repeat-on-connect input { width: auto; margin: 0; }
 .script-attachment-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 #bot-tab-scripts > .card + .card { margin-top: 14px; }
 @media (max-width: 800px) {

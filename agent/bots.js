@@ -406,6 +406,7 @@ class BotManager {
         const delay = this.joinDelay(bot)
         joinTimer = setTimeout(() => this.runJoin(bot, rt, client), delay)
         rt.joinTimer = joinTimer
+        this.scripts?.onBotOnline(bot, rt, generation)
         finish(null)
       })
 

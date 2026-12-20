@@ -1314,20 +1314,30 @@ function renderAttachments() {
     const interval = el('input', { type: 'number', min: '100', max: '86400000', step: '1', 'aria-label': `Interval in milliseconds for ${row.name}` })
     interval.value = draft?.intervalMs ?? row.intervalMs
     const intervalLabel = el('label', null, ['Every (ms)', interval])
+    const restartOnConnect = el('input', { type: 'checkbox' })
+    restartOnConnect.checked = draft?.restartOnConnect ?? (row.restartOnConnect === true)
+    const restartLabel = el('label', { class: 'script-repeat-on-connect' }, [restartOnConnect, 'Restart repeat when the bot connects'])
     const save = el('button', { type: 'submit', class: 'ghost', text: 'Save trigger' })
-    const form = el('form', { class: 'script-trigger-settings' }, [el('label', null, ['Trigger', trigger]), intervalLabel, save])
+    const form = el('form', { class: 'script-trigger-settings' }, [el('label', null, ['Trigger', trigger]), intervalLabel, restartLabel, save])
     const primaryAction = row.trigger === 'manual' ? 'run' : row.active ? 'stop' : 'start'
     const primary = el('button', { type: 'button', text: row.trigger === 'manual' ? 'Run now' : row.active ? 'Stop repeat' : 'Start repeat' })
     const detach = el('button', { type: 'button', class: 'ghost', text: 'Detach' })
     const availability = el('span', { class: 'muted small' })
-    const settings = () => ({ trigger: trigger.value, intervalMs: trigger.value === 'interval' ? interval.valueAsNumber : row.intervalMs })
+    const settings = () => ({
+      trigger: trigger.value,
+      intervalMs: trigger.value === 'interval' ? interval.valueAsNumber : row.intervalMs,
+      restartOnConnect: trigger.value === 'interval' && restartOnConnect.checked
+    })
     const update = () => {
       const pending = attachmentPending.has(key)
       trigger.disabled = interval.disabled = pending || row.active
-      intervalLabel.hidden = trigger.value !== 'interval'
+      intervalLabel.hidden = restartLabel.hidden = trigger.value !== 'interval'
       interval.required = trigger.value === 'interval'
-      const edited = trigger.value !== row.trigger || (trigger.value === 'interval' && interval.valueAsNumber !== row.intervalMs)
-      save.disabled = pending || row.active || !edited
+      restartOnConnect.disabled = pending
+      const next = settings()
+      const triggerEdited = next.trigger !== row.trigger || next.intervalMs !== row.intervalMs
+      const edited = triggerEdited || next.restartOnConnect !== (row.restartOnConnect === true)
+      save.disabled = pending || (row.active && triggerEdited) || !edited
       const bot = selectedBot()
       const hasRun = scriptRuns.some((run) => run.botId === botId && (run.status === 'running' || run.reserved))
       primary.disabled = pending || (!row.active && (edited || !row.publishedRevision || bot?.status !== 'online' || (primaryAction === 'run' && hasRun)))
@@ -1335,11 +1345,12 @@ function renderAttachments() {
       availability.textContent = !row.publishedRevision ? 'Publish in the library before running.' : bot?.status !== 'online' ? 'Bot must be online to start.' : ''
     }
     const onEdit = () => {
-      attachmentDrafts.set(key, { trigger: trigger.value, intervalMs: interval.value })
+      attachmentDrafts.set(key, { trigger: trigger.value, intervalMs: interval.value, restartOnConnect: restartOnConnect.checked })
       update()
     }
     trigger.addEventListener('change', onEdit)
     interval.addEventListener('input', onEdit)
+    restartOnConnect.addEventListener('change', onEdit)
     form.addEventListener('submit', (event) => {
       event.preventDefault()
       if (!form.reportValidity()) return
