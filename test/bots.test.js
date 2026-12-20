@@ -159,6 +159,19 @@ async function main() {
     assert.equal(active(manuallyStopped), true, 'Stop on the old connection suppressed auto-start after reconnect')
     assert.equal(active(stoppedBeforeStart), true, 'Stop before an arm suppressed auto-start after reconnect')
     assert.equal(active(manual), false, 'manual trigger armed after reconnect')
+    assert.equal(manager.runtime(bot).bot, clients[2])
+    clients[2].emit('message', 'first replacement message', 'system')
+    clients[0].emit('end', 'stale close from replaced socket')
+    clients[0].emit('message', 'stale chat from replaced socket', 'system')
+    clients[0].emit('kicked', 'stale kick from replaced socket')
+    clients[0].emit('error', new Error('stale error from replaced socket'))
+    clients[0].options.onMsaCode({ user_code: 'SYNTHETIC-CODE-MUST-NOT-LOG' })
+    clients[2].emit('message', 'second replacement message', 'system')
+    assert.equal(manager.runtime(bot).bot, clients[2])
+    assert.equal(manager.runtime(bot).status, 'online')
+    assert.equal(state.accounts[0].needsLogin, false)
+    assert.deepEqual(manager.botLogs(bot, 'chat').map((line) => line.text), ['first replacement message', 'second replacement message'])
+    assert.doesNotMatch(JSON.stringify(manager.botLogs(bot, 'debug')), /stale|SYNTHETIC-CODE-MUST-NOT-LOG/)
     manager.stop(bot)
     manager.tick()
     assert.equal(bot.desiredState, 'stopped')
@@ -216,18 +229,48 @@ async function main() {
     mineflayer.createBot = () => {
       const client = new FakeClient({ physicsEnabled: false })
       setImmediate(() => {
-        client.emit('kicked', 'Please wait before reconnecting')
+        const reason = { type: 'compound', value: { text: { type: 'string', value: 'Please wait before reconnecting' }, color: { type: 'string', value: 'red' } } }
+        client.emit('kicked', reason)
         client.end()
       })
       return client
     }
+    joinState.servers[0].version = '1.21.8'
     joinManager.start(joinState.bots[0])
     joinManager.tick()
     await waitFor(() => joinManager.runtime(joinState.bots[0]).status === 'scheduled', 'join kick did not schedule a retry')
+    assert.ok(joinManager.botLogs(joinState.bots[0], 'debug').some((line) => line.text === 'join rejected: Please wait before reconnecting'))
     const joinRetry = joinManager.runtime(joinState.bots[0]).retryAt - Date.now()
     assert.ok(joinRetry >= 59000 && joinRetry <= 73000, `join retry below its floor or above 72s: ${joinRetry}`)
     console.log(`join-kick retry: ${joinRetry}ms (60s floor, up to +20% jitter)`)
     joinManager.stop(joinState.bots[0])
+
+    for (const spawned of [false, true]) {
+      const duplicateState = fixture('')
+      duplicateState.servers[0].version = '1.21.8'
+      const { manager: duplicateManager } = managerFor(duplicateState)
+      managers.push(duplicateManager)
+      const duplicateBot = duplicateState.bots[0]
+      mineflayer.createBot = (options) => {
+        const client = new FakeClient(options)
+        setImmediate(() => {
+          if (spawned) client.emit('spawn')
+          const reason = { type: 'compound', value: {
+            translate: { type: 'string', value: 'multiplayer.disconnect.duplicate_login' }
+          } }
+          client.emit('kicked', reason)
+          client.end()
+        })
+        return client
+      }
+      duplicateManager.start(duplicateBot)
+      duplicateManager.tick()
+      await waitFor(() => duplicateManager.runtime(duplicateBot).status === 'fatal', 'duplicate login must not retry')
+      assert.equal(duplicateBot.desiredState, 'stopped')
+      assert.equal(duplicateManager.runtime(duplicateBot).retryAt, 0)
+      assert.equal(duplicateManager.runtime(duplicateBot).lastError, 'You logged in from another location')
+      assert.doesNotMatch(JSON.stringify(duplicateManager.botLogs(duplicateBot, 'debug')), /duplicate_login/)
+    }
 
     const deadState = fixture()
     const { manager: deadManager, events } = managerFor(deadState)

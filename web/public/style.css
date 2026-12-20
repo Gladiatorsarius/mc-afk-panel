@@ -236,6 +236,13 @@ a { color: var(--accent); }
 .favorite-composer button, .favorite-composer select { min-height: 44px; }
 .favorite-composer p { margin: 0; }
 .favorite-composer p:empty { display: none; }
+.console-tabs { margin-bottom: 8px; }
+.console-explainer { margin: 0 0 12px; }
+#bot-console-output { margin: 0 0 12px; }
+#bot-console-output.chat-lines { font: inherit; font-size: 0.85em; white-space: normal; }
+.chat-line { display: grid; grid-template-columns: 6.25em minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 4px 0; }
+.chat-kind { color: var(--muted); font-size: 0.78em; }
+.chat-body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .console-output {
   min-height: 220px;
   max-height: 420px;

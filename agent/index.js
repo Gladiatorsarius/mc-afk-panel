@@ -202,6 +202,15 @@ function requestSessionId(req) {
 // ---- server-sent events ----------------------------------------------------
 
 const sseClients = new Set()
+const changedBotLogs = { chat: new Set(), debug: new Set() }
+
+function botLogsChanged(botId, view) {
+  const changed = changedBotLogs[view]
+  if (!changed || !sseClients.size) return
+  changed.add(botId)
+  // Fall back to refreshing the active view if there is bulk churn.
+  if (changed.size > 200) changedBotLogs[view] = null
+}
 
 function sseBroadcast(type, data, sessionId) {
   const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
@@ -214,9 +223,17 @@ function sseBroadcast(type, data, sessionId) {
 
 // Queue frames and flush once per second: SSE stays <= 1 Hz for state churn.
 setInterval(() => {
+  let logNotice = ''
+  for (const view of ['chat', 'debug']) {
+    const changed = changedBotLogs[view]
+    if (changed?.size === 0) continue
+    const data = { view, botIds: changed === null ? null : [...changed] }
+    logNotice += `event: bot-logs-changed\ndata: ${JSON.stringify(data)}\n\n`
+    changedBotLogs[view] = new Set()
+  }
   for (const client of sseClients) {
-    if (!client.queue.length) continue
-    const payload = client.queue.join('')
+    if (!client.queue.length && !logNotice) continue
+    const payload = client.queue.join('') + logNotice
     client.queue.length = 0
     try {
       client.res.write(payload)
@@ -259,7 +276,8 @@ const botManager = new BotManager({
   save,
   changed: stateChanged,
   log,
-  emit: sseBroadcast,
+  logChanged: botLogsChanged,
+  redact,
   probes: versionProbes
 })
 
@@ -818,8 +836,8 @@ async function route(req, res) {
         if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
           throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
         }
-        if (typeof body.antiIdle !== 'boolean' || typeof body.detailedLogs !== 'boolean') {
-          throw new Error('antiIdle and detailedLogs must be booleans')
+        if (typeof body.antiIdle !== 'boolean') {
+          throw new Error('antiIdle must be a boolean')
         }
         if (!Array.isArray(body.extraCommands) || body.extraCommands.length > 20) {
           throw new Error('extraCommands must be an array with at most 20 commands')
@@ -838,7 +856,6 @@ async function route(req, res) {
         joinDelayMs,
         extraCommands,
         antiIdle: body.antiIdle,
-        detailedLogs: body.detailedLogs,
         webhookUrl,
         version
       }
@@ -878,7 +895,9 @@ async function route(req, res) {
     }
 
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
-      return sendJson(res, 200, { lines: [...botManager.runtime(bot).lines] })
+      const view = url.searchParams.get('view') || 'debug'
+      if (view !== 'chat' && view !== 'debug') return sendJson(res, 400, { error: 'invalid console view' })
+      return sendJson(res, 200, { lines: botManager.botLogs(bot, view) })
     }
 
     if (parts.length === 3 && parts[2] === 'start' && method === 'POST') {

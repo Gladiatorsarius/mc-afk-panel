@@ -104,7 +104,12 @@ class FakeClient extends EventEmitter {
       this.currentWindow = null
       this.emit('respawn')
     } else if (command === '/emit-chat') {
-      this.emit('chat', 'Tester', 'hello from fake')
+      this.emit('message', '<Tester> hello from fake', 'chat', '11111111-1111-4111-8111-111111111111')
+      this.emit('message', '  Fixture notice  <b>not markup</b>\nsecond line', 'system')
+      this.emit('message', '[Trade] unknown sender', 'chat')
+      this.emit('message', '', 'system')
+      this.emit('message', 'Fixture HUD', 'game_info')
+      this.emit('actionBar', 'Fixture HUD')
     }
   }
   clickWindow(slot, button, mode) {

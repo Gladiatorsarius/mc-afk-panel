@@ -14,6 +14,7 @@ class FakeClient extends EventEmitter {
     super()
     this.options = options
     this.username = 'FakeBot'
+    this.player = { uuid: '01234567-89ab-cdef-0123-456789abcdef' }
     this.physicsEnabled = options.physicsEnabled
     this.chats = []
     this.looks = 0
@@ -59,7 +60,7 @@ function testMigration() {
     assert.deepEqual(bot.settings.extraCommands, ['/legacy'])
     assert.equal(bot.settings.antiIdle, true)
     assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
-    assert.equal(bot.settings.detailedLogs, true)
+    assert.equal(Object.hasOwn(bot.settings, 'detailedLogs'), false)
     assert.equal(bot.settings.version, null)
   }
   assert.deepEqual(state.servers[0].versionCheck, { acceptedVersions: [], checkedAt: null, candidates: [], lastRun: null })
@@ -72,7 +73,6 @@ function testMigration() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
-    detailedLogs: false,
     version: null
   })
 
@@ -138,8 +138,9 @@ async function main() {
     assert.equal(clients[0].physicsEnabled, false)
     assert.equal(clients[1].physicsEnabled, false)
     assert.equal(webhookCalls.length, 0)
-    clients[0].emit('chat', 'Steve', 'hello')
-    assert.equal(logs.some((line) => line.includes('<Steve> hello')), false)
+    clients[0].emit('message', 'collected by default', 'system')
+    assert.deepEqual(manager.botLogs(bot, 'chat').map(({ type, text }) => [type, text]), [['system', 'collected by default']])
+    assert.ok(manager.botLogs(bot, 'debug').some((line) => line.text === 'sent (on join): command'))
 
     bot.settings.antiIdle = true
     manager.applySettings(bot)
@@ -162,7 +163,6 @@ async function main() {
     Object.assign(bot.settings, {
       joinDelayMs: 50,
       extraCommands: ['/extra-one', '/extra-two'],
-      detailedLogs: true,
       webhookUrl: 'http://example.invalid/hook'
     })
     manager.start(bot)
@@ -174,8 +174,52 @@ async function main() {
     assert.deepEqual(clients[2].chats.map((entry) => entry.command), ['/join', '/extra-one', '/extra-two'])
     assert.equal(webhookCalls.filter((call) => call.payload.event === 'online' && call.payload.botId === bot.id).length, 1)
     assert.equal(webhookCalls.some((call) => call.payload.botId === other.id), false)
-    clients[2].emit('chat', 'Steve', 'details')
-    assert.ok(logs.some((line) => line.includes('<Steve> details')))
+    const active = clients[2]
+    active.emit('chat', 'Steve', 'old regex event')
+    active.emit('message', 'Action bar', 'game_info')
+    active.emit('message', 'Local echo simulation', 'local')
+    active.emit('message', 'Self echo by sender ID', 'chat', '0123456789ABCDEF0123456789ABCDEF')
+    active.emit('message', '<HugoSMP> Text alone is not an identity', 'chat')
+    active.emit('message', '<Unknown channel> fallback', undefined)
+    active.emit('message', '', 'system')
+    active.emit('message', { translate: 'chat.type.announcement', toString: () => 'Structured announcement' }, 'chat')
+    active.emit('message', '  [Plots]  Spacing & <tags>\nkept', 'system')
+    active.emit('message', { toString: () => 'signed', unsigned: 'visible' }, 'chat', 'another-sender')
+    assert.deepEqual(manager.command([bot.id], '/warp  My_Market token=FAKE_COMMAND_VALUE'), [bot.id])
+    active.chat = () => { throw new Error('fake auth header that must not be recorded') }
+    assert.deepEqual(manager.command([bot.id], '/warp failed'), [])
+    active.emit('message', '[Unlabeled server echo] /warp  My_Market', 'system')
+    assert.deepEqual(manager.botLogs(bot, 'chat').map(({ type, text }) => [type, text]), [
+      ['system', 'collected by default'], ['player', 'Self echo by sender ID'],
+      ['unknown', '<HugoSMP> Text alone is not an identity'], ['unknown', '<Unknown channel> fallback'],
+      ['system', ''], ['system', 'Structured announcement'], ['system', '  [Plots]  Spacing & <tags>\nkept'],
+      ['unknown', 'visible'], ['system', '[Unlabeled server echo] /warp  My_Market']
+    ])
+    assert.deepEqual(manager.botLogs(bot, 'debug').filter((line) => line.type === 'command').map((line) => line.text), [
+      'sent (on join): command', 'sent (on join): command', 'sent (on join): command', 'sent (on join): command',
+      'sent (manual): command', 'not sent (manual): command'
+    ])
+    assert.deepEqual(manager.botLogs(other, 'chat'), [])
+    assert.ok(manager.botLogs(other, 'debug').some((line) => line.text === 'sent (on join): command'))
+    assert.doesNotMatch(logs.join('\n'), /FAKE_COMMAND_VALUE|Spacing &|fake auth header|\/extra-one/)
+    assert.doesNotMatch(JSON.stringify(manager.botLogs(bot, 'debug')), /fake auth header|FAKE_COMMAND_VALUE|Spacing &|\/extra-one/)
+
+    const debugBeforeBurst = manager.botLogs(bot, 'debug').slice()
+    for (let i = 0; i < 101; i++) active.emit('message', `line ${i}`, 'system')
+    assert.deepEqual(manager.botLogs(bot, 'debug'), debugBeforeBurst, 'chat burst evicted debug activity')
+    assert.equal(manager.botLogs(bot, 'chat').length, 100)
+    assert.equal(manager.botLogs(bot, 'chat')[0].text, 'line 1')
+    for (let i = 0; i < 101; i++) manager.logBot(bot, `activity ${i}`)
+    assert.equal(manager.botLogs(bot, 'debug').length, 100)
+    assert.equal(manager.botLogs(bot, 'debug')[0].text, 'activity 1')
+    assert.equal(manager.botLogs(bot, 'chat')[0].text, 'line 1')
+    active.emit('message', 'x'.repeat(5000), 'system')
+    assert.equal(manager.botLogs(bot, 'chat').at(-1).text.length, 4096)
+    assert.ok(manager.botLogs(bot, 'chat').at(-1).text.endsWith('…'))
+    // Old clients may send this field; it no longer disables the feed.
+    bot.settings.detailedLogs = false
+    active.emit('message', 'always collected', 'system')
+    assert.equal(manager.botLogs(bot, 'chat').at(-1).text, 'always collected')
 
     webhooks.send = async () => { throw new Error('expected webhook failure') }
     manager.notify(bot, 'test')

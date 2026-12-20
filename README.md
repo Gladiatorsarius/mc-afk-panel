@@ -58,11 +58,15 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
 2. Add a Java server. The panel status-pings it and stores a concrete supported protocol version.
 3. Optionally choose a signed-in account on the server row and run **Check versions**. This on-demand probe makes one real join per supported stable Minecraft release from 1.20 onward, sequentially, and stores the versions that reached spawn with a completion timestamp. Re-run it whenever server or dependency support changes.
 4. Add a bot, select its account and server, optionally set an on-join chat command, and start it.
-5. Use the bot controls for start/stop, one/all chat commands, bulk start/stop, and the bounded live log tail.
+5. Use the bot controls for start/stop, one/all chat commands, and bulk start/stop. Open a bot’s **Console** for its **Chat** and **Debug** views.
 6. Select a bot and open **Bot settings** to configure only that bot. The version dropdown defaults to **Auto**; an explicit choice is available only after that bot's server accepted it in a completed probe. Its console and overview are in the same workspace.
 7. In a bot's **Console**, enter a command (for example `/home`) and press **Add favorite**. Favorites are shared by bots on that server profile. Choosing a favorite fills the editable command for the bot shown, without sending it. Press **Send** when ready, or **Remove favorite** to remove the exact command from that profile. Up to 20 can be saved; they are never run on join or reconnect.
 
-Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, no webhooks, and lean logs by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
+Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, and no webhooks by default. Changing settings does not require a web restart; anti-idle applies immediately and join settings apply on the next join or reconnect.
+
+**Chat** is on by default and labels incoming messages as **Player**, **Server**, or **Unknown**. Server echoes and blank lines are retained. Action-bar and HUD updates are not chat and are excluded. **Debug** has its own history for connection activity, including join attempts, kick/rejection reasons and retries, plus outgoing manual and on-join command outcomes without command text or arguments. Sent means the command was submitted to the local client, not that the server accepted it. Each view keeps the most recent 100 entries in memory; nothing is saved as a chat archive.
+
+Console history is available only in the signed-in panel. Long entries are capped, and history is lost when the agent restarts. Chat and outgoing command outcomes are not written to the service log or saved as a log file. Debug omits the text of outgoing commands. Incoming server replies and echoes are shown as received and may repeat sensitive input. Automatic Console history, state refreshes and stream reconnections do not extend the idle session. Other panel views retain their existing refresh behavior.
 
 ### Rules the panel enforces
 

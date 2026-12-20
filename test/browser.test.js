@@ -154,16 +154,80 @@ async function main() {
 
     browser = await chromium.launch({ headless: true })
     const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } })
+    await context.addInitScript(() => {
+      const BrowserEventSource = window.EventSource
+      window.EventSource = class extends BrowserEventSource {
+        constructor(...args) {
+          super(...args)
+          window.fixtureEventStream = this
+        }
+      }
+    })
     const page = await context.newPage()
     const browserErrors = []
     page.on('pageerror', (err) => browserErrors.push(err.message))
-    page.on('console', (msg) => { if (msg.type() === 'error') browserErrors.push(msg.text()) })
+    let signingOut = false
+    page.on('console', (msg) => {
+      if (msg.type() !== 'error') return
+      const { url } = msg.location()
+      // Revocation closes the stream before the browser processes the sign-out reply.
+      if (signingOut && url.endsWith('/api/events') && msg.text().includes('ERR_INCOMPLETE_CHUNKED_ENCODING')) return
+      browserErrors.push(`${url}: ${msg.text()}`)
+    })
 
     await page.goto(`http://127.0.0.1:${port}/`)
     await page.locator('#login-view').waitFor({ state: 'visible' })
     await page.locator('#password').fill(PASSWORD)
     await page.locator('#login-form button[type="submit"]').click()
     await page.locator('#app-view').waitFor({ state: 'visible' })
+
+    const openConsole = async (panel) => {
+      await panel.getByRole('button', { name: 'Open BrowserBot', exact: true }).click()
+      await panel.locator('[data-bot-tab="console"]').click()
+    }
+    const emitConsoleFixture = () => socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-chat' })
+    await openConsole(page)
+    const consoleOutput = page.locator('#bot-console-output')
+    await consoleOutput.getByText('No entries yet.').waitFor()
+    await page.waitForFunction(() => window.fixtureEventStream?.readyState === EventSource.OPEN)
+    const sessionsFile = path.join(dataDir, 'sessions.json')
+    const sessionBeforeReconnect = fs.readFileSync(sessionsFile, 'utf8')
+    const probe = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/session')
+    const reopenedStream = page.waitForResponse((res) => new URL(res.url()).pathname === '/api/events' && res.status() === 200)
+    await page.evaluate(() => {
+      const stream = window.fixtureEventStream
+      stream.close()
+      stream.dispatchEvent(new Event('error'))
+    })
+    const probeResponse = await probe
+    assert.equal(new URL(probeResponse.url()).searchParams.get('passive'), '1', 'automatic EventSource reconnect used an active session probe')
+    assert.deepEqual(await probeResponse.json(), { authenticated: true })
+    await reopenedStream
+    assert.equal(fs.readFileSync(sessionsFile, 'utf8'), sessionBeforeReconnect, 'EventSource reconnection advanced session activity')
+    assert.deepEqual((await emitConsoleFixture()).data.sent, ['bot'])
+    await consoleOutput.getByText('<Tester> hello from fake').waitFor()
+    const chatRows = consoleOutput.locator('.chat-line')
+    assert.deepEqual(await chatRows.locator('.chat-kind').allTextContents(), ['Player', 'Server', 'Unknown', 'Server'])
+    assert.deepEqual(await chatRows.locator('.chat-body').allTextContents(), [
+      '<Tester> hello from fake', '  Fixture notice  <b>not markup</b>\nsecond line', '[Trade] unknown sender', ''
+    ])
+    assert.equal(await consoleOutput.locator('b').count(), 0, 'incoming chat became HTML')
+    assert.doesNotMatch(await consoleOutput.textContent(), /Fixture HUD/)
+    await page.getByRole('button', { name: 'Debug', exact: true }).click()
+    await consoleOutput.getByText(/sent \(manual\): command/).waitFor()
+    assert.doesNotMatch(await consoleOutput.textContent(), /\/emit-chat|not markup|Fixture HUD/)
+    await page.locator('#detail-command-text').fill('/home')
+    await page.locator('#favorite-toggle').click()
+    await page.locator('#detail-command-status').getByText('Favorite saved.').waitFor()
+    await page.locator('#detail-command-text').fill('')
+    await page.locator('#detail-command-favorites').selectOption('/home')
+    assert.equal(await page.locator('#detail-command-text').inputValue(), '/home')
+    await page.locator('#favorite-toggle').click()
+    await page.locator('#detail-command-status').getByText('Favorite removed.').waitFor()
+    await page.locator('[data-bot-tab="settings"]').click()
+    assert.equal(await page.locator('#detailed-logs').count(), 0)
+    assert.equal(await page.locator('#favorite-toggle').count(), 1, 'rebase lost favorite commands')
+    assert.equal(await page.locator('#change-password').count(), 1, 'rebase lost password settings')
 
     const libraryTab = () => page.locator('[data-panel="scripts"]').click()
     const botScripts = async () => {
@@ -382,6 +446,7 @@ async function main() {
     await attachment.getByRole('button', { name: 'Stop repeat' }).click()
     await waitFor(async () => !(await readAttachment()).active, 'could not stop the re-armed repeat')
 
+    assert.deepEqual((await emitConsoleFixture()).data.sent, ['bot'])
     for (const width of [320, 390]) {
       const mobile = await browser.newContext({ viewport: { width, height: 844 }, isMobile: true, hasTouch: true })
       const phone = await mobile.newPage()
@@ -400,7 +465,7 @@ async function main() {
       }
       const screenshot = async (name) => {
         await noOverflow()
-        if (SCREENSHOTS && (width === 390 || name === '03-bot-scripts')) {
+        if (SCREENSHOTS && (width === 390 || /^0[3-6]-/.test(name))) {
           const suffix = width === 390 ? '' : `-${width}px`
           await phone.screenshot({ path: path.join(SCREENSHOTS, name + suffix + '.png'), fullPage: true })
         }
@@ -416,6 +481,15 @@ async function main() {
       await phone.getByText('Published r1 · Every 500 ms · Stopped', { exact: true }).waitFor()
       assert.equal(await phone.getByRole('checkbox', { name: 'Restart repeat when the bot connects' }).isChecked(), true)
       await screenshot('03-bot-scripts')
+      await openConsole(phone)
+      await phone.locator('#bot-console-output').getByText('<Tester> hello from fake').waitFor()
+      await screenshot('04-console-chat')
+      await phone.getByRole('button', { name: 'Debug', exact: true }).click()
+      await phone.locator('#bot-console-output').getByText(/sent \(manual\): command/).waitFor()
+      await screenshot('05-console-debug')
+      await phone.locator('[data-bot-tab="settings"]').click()
+      assert.equal(await phone.locator('#detailed-logs').count(), 0)
+      await screenshot('06-bot-settings')
       await mobile.close()
 
     }
@@ -444,8 +518,14 @@ async function main() {
     await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded') &&
       (await page.locator('#script-log-output').textContent()).includes(LARGE_WINDOW_LOG), 'four-row result missing in the UI run details')
 
+    await openConsole(page)
+    await consoleOutput.getByText('<Tester> hello from fake').waitFor()
+    signingOut = true
+    await page.locator('#logout').click()
+    await page.locator('#login-view').waitFor()
+    assert.equal(await consoleOutput.textContent(), '', 'chat stayed on screen after sign-out')
     assert.deepEqual(browserErrors, [], `browser reported errors: ${JSON.stringify(browserErrors)}`)
-    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, opt-in restart persistence, 320/390px layout, four-row high-slot transfer`)
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, opt-in restart persistence, Console and favorites, logout, 320/390px layout, four-row high-slot transfer`)
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err
