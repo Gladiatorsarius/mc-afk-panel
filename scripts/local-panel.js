@@ -1,6 +1,7 @@
 'use strict'
 
 const fs = require('node:fs')
+const { createHash } = require('node:crypto')
 const http = require('node:http')
 const path = require('node:path')
 const { createCredentialStore } = require('./credentials')
@@ -57,12 +58,14 @@ async function confirmBotStopped(productionSocket, bot) {
     'production copy of the QA bot is not confirmed offline and stopped without a retry')
 }
 
-async function main(role) {
-  requireSafe(role === 'agent' || role === 'web', 'choose agent or web')
+function readQa(expected) {
   const info = stat(marker)
-  if (!info) return require(path.join(root, role, 'index.js'))
-  requireSafe(info.isFile() && info.size < 8192, '.panel-qa.json must be a small regular file')
-  const { dataDir, port, productionDataDir, productionSocket } = JSON.parse(fs.readFileSync(marker, 'utf8'))
+  if (!info && !expected) return null
+  requireSafe(info?.isFile() && info.size < 8192, 'isolated startup requires a small regular .panel-qa.json file')
+  const raw = fs.readFileSync(marker, 'utf8')
+  const fingerprint = createHash('sha256').update(raw).digest('hex')
+  requireSafe(!expected || expected === fingerprint, '.panel-qa.json changed before startup')
+  const { dataDir, port, productionDataDir, productionSocket } = JSON.parse(raw)
   requireSafe([dataDir, productionDataDir, productionSocket].every((value) => typeof value === 'string' && path.isAbsolute(value) && fs.realpathSync(value) === value),
     'QA data, production data and production socket must be existing absolute paths without symlinks')
   const dir = stat(dataDir)
@@ -76,6 +79,19 @@ async function main(role) {
     createCredentialStore(dataDir).read(), 'QA state or password is missing; do not fall back to another data directory')
   const socket = path.join(dataDir, 'agent.sock')
   requireSafe(socket !== productionSocket, 'QA socket must not be the production socket')
+  return { dataDir, port, productionSocket, socket, fingerprint }
+}
+
+async function main(role) {
+  if (role === 'dev') {
+    const qa = readQa()
+    requireSafe(qa, 'npm run dev needs .panel-qa.json; refusing to use default panel data')
+    return require('./dev-panel').run(qa)
+  }
+  requireSafe(role === 'agent' || role === 'web', 'choose agent, web, or dev')
+  const qa = readQa(process.argv[3])
+  if (!qa) return require(path.join(root, role, 'index.js'))
+  const { dataDir, port, productionSocket, socket } = qa
   if (role === 'agent') {
     checkAuthTree(path.join(dataDir, 'auth'))
     const { bots } = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'))
