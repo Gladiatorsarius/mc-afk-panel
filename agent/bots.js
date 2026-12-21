@@ -2,6 +2,7 @@
 
 const mineflayer = require('mineflayer')
 const loadChatMessage = require('prismarine-chat')
+const { installChatComponentNormalization } = require('./chat-components')
 const auth = require('./auth')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
@@ -388,6 +389,7 @@ class BotManager {
 
       try {
         client = mineflayer.createBot(options)
+        installChatComponentNormalization(client._client, version)
       } catch (err) {
         return finish(err)
       }
