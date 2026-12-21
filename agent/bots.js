@@ -2,7 +2,7 @@
 
 const mineflayer = require('mineflayer')
 const loadChatMessage = require('prismarine-chat')
-const { installChatComponentNormalization } = require('./chat-components')
+const { installChatComponentNormalization, renderChatText } = require('./chat-components')
 const auth = require('./auth')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
@@ -444,7 +444,7 @@ class BotManager {
         // Use the displayed component; even an empty line is an incoming entry.
         const displayed = message?.unsigned ?? message
         let text = ''
-        try { text = displayed?.toString() ?? '' } catch {}
+        try { text = renderChatText(displayed, client.registry?.language) } catch {}
         this.addLog(bot, chatKind(position, sender, displayed), text)
       })
 

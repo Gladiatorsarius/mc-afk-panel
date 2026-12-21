@@ -6,9 +6,8 @@ const { Client, createSerializer, states } = require('minecraft-protocol')
 const protocolChat = require('minecraft-protocol/src/client/chat')
 const mineflayerChat = require('mineflayer/lib/plugins/chat')
 const registry = require('prismarine-registry')
-const { installChatComponentNormalization } = require('../agent/chat-components')
+const { installChatComponentNormalization, renderChatText } = require('../agent/chat-components')
 
-const version = '1.21.8'
 const string = (value) => ({ type: 'string', value })
 const compound = (value) => ({ type: 'compound', value })
 const list = (value) => ({ type: 'list', value: { type: 'compound', value } })
@@ -17,7 +16,7 @@ const coloredSuffix = list([box(string(' ')), { text: string('1 point'), color: 
 const nested = compound({ text: string(''), extra: list([box(string('You have')), box(coloredSuffix)]) })
 const flat = compound({ text: string('You have'), extra: coloredSuffix })
 
-function fixture() {
+function fixture(version = '1.21.8') {
   const wire = new Client(false, version)
   wire.state = states.PLAY
   wire.on('error', (err) => { throw err })
@@ -32,7 +31,9 @@ function fixture() {
   installChatComponentNormalization(wire, version)
   const seen = []
   bot.on('message', (message, position, sender) => {
-    seen.push({ text: (message.unsigned ?? message).toString(), position, sender, original: message.toString() })
+    const shown = message.unsigned ?? message
+    const text = position === 'game_info' ? shown.toString() : renderChatText(shown, bot.registry.language)
+    seen.push({ text, position, sender, original: message.toString() })
   })
   function receive(name, params) {
     wire.deserializer.write(encoder.createPacketBuffer({ name, params }))
@@ -70,6 +71,38 @@ const player = receive('player_chat', {
 })
 assert.deepEqual(player, { text: '<Tester> You have 1 point received!', original: '<Tester> signed-body fixture', position: 'chat', sender: senderUuid })
 assert.equal(wire._lastChatHistory.at(-1).message.plain, 'signed-body fixture')
+
+const current = fixture('26.1.2')
+function chain(chunks, tail) {
+  return compound(chunks.reduceRight((child, text) => ({
+    text: string(text), color: string('#aaaaaa'), ...(child ? { extra: list([child]) } : {})
+  }), tail))
+}
+const prefix = ['Y', 'o', 'u', ' ', 'h', 'a', 'v', 'e', ' ']
+const deep = chain([...prefix, '1 point', ' received!'])
+const deepRow = current.receive('system_chat', { content: deep, isActionBar: false })
+assert.equal(deepRow.original, 'You have ', 'fixture must exercise the upstream cutoff')
+assert.equal(deepRow.text, 'You have 1 point received!')
+assert.equal(current.receive('system_chat', { content: deep, isActionBar: true }).text, 'You have ')
+const deepTranslation = chain(prefix, {
+  translate: string('fixture.translation'), fallback: string('%2$s %1$s %%'),
+  with: list([{ text: string('received!') }, { text: string('1 point') }])
+})
+assert.equal(current.receive('system_chat', { content: deepTranslation, isActionBar: false }).text, 'You have 1 point received! %')
+const excessiveDepth = chain([...prefix, ...Array(65).fill('x')])
+assert.equal(current.receive('system_chat', { content: excessiveDepth, isActionBar: false }).text, 'You have ')
+const tooWide = chain(prefix, { text: string('not expanded'), extra: list(Array(257).fill({ text: string('x') })) })
+assert.equal(current.receive('system_chat', { content: tooWide, isActionBar: false }).text, 'You have ')
+const tooMuchText = chain([...prefix, 'x'.repeat(16_384)])
+assert.equal(current.receive('system_chat', { content: tooMuchText, isActionBar: false }).text, 'You have ')
+for (const placeholder of ['%1$s', '%1$%']) {
+  const tooManySubstitutions = chain(prefix, {
+    translate: string('fixture.translation'), fallback: string(placeholder.repeat(100)), with: list([{ text: string('x') }])
+  })
+  assert.equal(current.receive('system_chat', { content: tooManySubstitutions, isActionBar: false }).text, 'You have ', placeholder)
+}
+const longButAllowed = chain([...prefix, 'x'.repeat(5_000)])
+assert.equal(current.receive('system_chat', { content: longButAllowed, isActionBar: false }).text.length, 4096)
 
 const legacy = new EventEmitter()
 installChatComponentNormalization(legacy, '1.20.2')
