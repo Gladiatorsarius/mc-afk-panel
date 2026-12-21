@@ -136,6 +136,12 @@ After the first password change in the updated panel, its signing key lives in `
 
 `PANEL_DATA_DIR` (data directory), `PANEL_PORT` (default 3005), `PANEL_SOCKET` (default `data/agent.sock`), `PANEL_SECURE=1` (mark the cookie `Secure` when a TLS proxy is in front), `PANEL_PASSWORD` (non-interactive password setup only).
 
+### Isolated QA checkout
+
+`npm run agent` and `npm run web` keep the normal defaults unless that checkout has a local `.panel-qa.json`. Set `dataDir` to an existing private QA data directory, `port` to a dedicated loopback port (for example `3014`), `productionDataDir` to the actual production data directory, and `productionSocket` to the socket of the panel that normally owns the test bot. Use absolute paths and verify that both production paths are correct; they can be in different directories. The file is ignored by Git. Do not put passwords or tokens in it.
+
+QA mode requires existing isolated state and panel credentials. Both commands use the configured QA directory; they do not modify the production checkout or start a bot there. The QA agent requires one saved test bot and refuses to boot unless the matching production bot is offline, stopped and has no pending retry. A saved QA bot may reconnect on startup. Do not start its production counterpart until the QA bot has disconnected. Run the two commands in separate terminals; they run in the foreground and stop when interrupted.
+
 ## Troubleshooting
 
 | Symptom | Check | Fix |
