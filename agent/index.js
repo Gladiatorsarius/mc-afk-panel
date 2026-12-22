@@ -294,7 +294,8 @@ const scripts = new ScriptManager({
   dir: path.join(DATA_DIR, 'scripts'),
   botManager,
   emit: sseBroadcast,
-  log
+  log,
+  canAutoTrigger: () => !isNewerState(state) && !recoveredBackup
 })
 
 const schedules = new Schedules({
@@ -856,7 +857,11 @@ async function route(req, res) {
           return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
         }
         const scriptId = parts[3]
-        if (parts.length === 4 && method === 'PUT') {
+        if (parts[4] === 'triggers' && ((parts.length === 5 && method === 'POST') ||
+            (parts.length === 6 && ['PUT', 'DELETE'].includes(method)))) {
+          if (!scripts.canAutoTrigger()) return sendJson(res, 409, { error: 'Automatic trigger changes are disabled for recovered or newer state.' })
+          scripts.triggers.edit(bot.id, scriptId, method, parts[5], method === 'DELETE' ? null : await readJson(req))
+        } else if (parts.length === 4 && method === 'PUT') {
           const body = await readJson(req)
           if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: 'invalid trigger settings' })
           scripts.saveAttachment(bot.id, scriptId, body)
@@ -958,6 +963,7 @@ async function route(req, res) {
     if (parts.length === 2 && method === 'DELETE') {
       botManager.remove(bot)
       state.bots = state.bots.filter((item) => item.id !== bot.id)
+      scripts.triggers.invalidate()
       saveNow()
       log(`bot ${bot.id} removed`)
       stateChanged()
@@ -1021,6 +1027,7 @@ const watchdogTimer = setInterval(tick, 15000)
 const schedulerTimer = setInterval(() => {
   schedules.tick()
   botManager.tick()
+  scripts.tickTriggers()
   pruneExpiredAuthCodes()
 }, 1000)
 botManager.restore()

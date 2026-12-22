@@ -3,6 +3,7 @@
 const mineflayer = require('mineflayer')
 const loadChatMessage = require('prismarine-chat')
 const { installChatComponentNormalization, renderChatText } = require('./chat-components')
+const { MATCH_CAP } = require('./script-triggers')
 const auth = require('./auth')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
@@ -32,6 +33,46 @@ function chatSender(sender) {
   if (typeof sender !== 'string') return null
   const uuid = sender.replaceAll('-', '').toLowerCase()
   return /^[0-9a-f]{32}$/.test(uuid) && !/^0+$/.test(uuid) ? uuid : null
+}
+
+// Capture the selected network binding before Mineflayer emits its rendered
+// message. A rendered translation or a player-shaped display name is not a binding.
+function installTriggerChatBinding(client) {
+  if (!client._client) return
+  let pending
+  client._client.prependListener('playerChat', (packet) => {
+    if (!client.supportFeature?.('clientsideChatFormatting')) return
+    const typeId = packet.type?.chatType ?? packet.type
+    const identity = chatSender(packet.sender)
+    const marker = Number.isSafeInteger(typeId) && typeId >= 0 && identity ? { typeId, identity } : null
+    pending = marker
+    if (marker) queueMicrotask(() => { if (pending === marker) pending = null })
+  })
+  return (position, identity) => {
+    const marker = pending
+    pending = null
+    if (position !== 'chat' || !marker || marker.identity !== identity) return null
+    const formats = client.registry?.chatFormattingById
+    return formats && Object.hasOwn(formats, marker.typeId) ? formats[marker.typeId] : null
+  }
+}
+
+function triggerChat(client, sender, identity, component, binding) {
+  if (!binding || !identity || identity === (chatSender(client.player?.uuid) ?? chatSender(client._client?.uuid))) return null
+  const type = binding.name === 'minecraft:chat' ? 'global' :
+    binding.name === 'minecraft:msg_command_incoming' ? 'whisper' : null
+  const parameters = binding.parameters
+  if (!type || !Array.isArray(parameters) || component?.translate !== binding.formatString || component.with?.length !== parameters.length) return null
+  const content = parameters.indexOf('content')
+  const senderIndex = parameters.indexOf('sender')
+  if (content < 0 || senderIndex < 0 || content !== parameters.lastIndexOf('content') || senderIndex !== parameters.lastIndexOf('sender')) return null
+  const roster = client.uuidToUsername
+  const name = roster && (Object.hasOwn(roster, sender) ? roster[sender] : Object.hasOwn(roster, identity) ? roster[identity] : null)
+  const from = typeof name === 'string' && /^[a-z0-9_]{1,16}$/i.test(name) ? name : null
+  if (from && from.toLowerCase() === client.username?.toLowerCase()) return null
+  const body = renderChatText(component.with[content], client.registry?.language)
+  if (!body.complete || body.text.length > MATCH_CAP) return null
+  return { type, sender: from, text: body.text }
 }
 
 function chatKind(position, sender, component) {
@@ -120,6 +161,7 @@ class BotManager {
         resetTimer: null,
         connectionGeneration: 0,
         startupGeneration: null,
+        startupAt: 0,
         windowBinding: null,
         windowToken: 0,
         scriptRun: null,
@@ -411,9 +453,11 @@ class BotManager {
       }
 
       let consumeChatPacket
+      let consumeTriggerBinding
       try {
         client = mineflayer.createBot(options)
         consumeChatPacket = installChatComponentNormalization(client._client, version)
+        consumeTriggerBinding = installTriggerChatBinding(client)
       } catch (err) {
         return finish(err)
       }
@@ -470,13 +514,21 @@ class BotManager {
         // Use the displayed component; even an empty line is an incoming entry.
         const displayed = message?.unsigned ?? message
         const identity = chatSender(sender)
+        const binding = consumeTriggerBinding?.(position, identity)
         let source = identity ? `${chatServer}|${position}|${identity}` : position === 'system' && sender == null ? `${chatServer}|system` : null
         let text = ''
+        let complete = false
         try {
           const rendered = renderChatText(displayed, client.registry?.language)
           text = rendered.text
-          if (!packetComplete || !rendered.complete) source = null
+          complete = packetComplete && rendered.complete
+          if (!complete) source = null
         } catch { source = null }
+        if (complete && binding && this.scripts?.wantsTriggerChat(bot.id)) {
+          let event
+          try { event = triggerChat(client, sender, identity, displayed, binding) } catch {}
+          if (event) this.scripts.receiveTrigger(bot, generation, event)
+        }
         this.addLog(bot, chatKind(position, identity, displayed), text, source)
       })
 
@@ -552,6 +604,7 @@ class BotManager {
       .filter(Boolean)
     for (const command of commands) this.sendCommand(bot, client, command, 'on join')
     if (rt.bot === client && rt.connectionGeneration === generation && rt.status === 'online') {
+      rt.startupAt = Date.now()
       rt.startupGeneration = generation
     }
   }

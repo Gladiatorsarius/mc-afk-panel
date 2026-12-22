@@ -114,6 +114,10 @@ function rpc(method, params) {
 const bot = {
   chat: (text) => rpc('chat', { text }),
   snapshot: () => rpc('snapshot', {}),
+  trigger: async () => {
+    const data = await rpc('trigger', {})
+    return data === null ? null : Object.freeze(data)
+  },
   waitForChat: (timeoutMs) => rpc('waitForChat', timeoutMs === undefined ? {} : { timeoutMs }),
   waitForWindow: (timeoutMs) => rpc('waitForWindow', timeoutMs === undefined ? {} : { timeoutMs }),
   clickSlot: async (token, slot, options) => {

@@ -401,3 +401,17 @@ a { color: var(--accent); }
 @media (max-width: 365px) {
   .main-nav .nav-item { flex-basis: 45%; }
 }
+
+.auto-trigger-list { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.auto-trigger-list h4, .trigger-item p { margin: 0; }
+.auto-trigger-list > button { justify-self: start; }
+.trigger-item { display: flex; align-items: start; gap: 8px; overflow-wrap: anywhere; }
+.trigger-item .grow { min-width: 0; flex: 1; }
+.auto-trigger-dialog { width: min(420px, calc(100% - 24px)); max-width: none; max-height: calc(100% - 24px); overflow: auto; color: inherit; }
+.auto-trigger-dialog::backdrop { background: rgb(0 0 0 / .65); }
+.trigger-fields { display: grid; gap: 10px; min-width: 0; }
+.trigger-fields[hidden] { display: none; }
+.trigger-fields fieldset { border: 0; margin: 0; padding: 0; }
+.trigger-field { display: grid; gap: 4px; min-width: 0; }
+.trigger-field input, .trigger-field select { width: 100%; min-width: 0; }
+.script-trigger-enabled { display: flex; align-items: center; gap: 6px; }

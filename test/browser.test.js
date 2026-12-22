@@ -298,7 +298,11 @@ async function main() {
     const scriptId = scripts[0].id
 
     // Edit, save draft, publish revision 1, and run it.
-    const firstSource = `log('browser run one')`
+    const firstSource = `const event = await bot.trigger()
+if (event) {
+  if (!Object.isFrozen(event) || event.text !== 'open the fixture shop') throw new Error('invalid automatic trigger context')
+  log('automatic ' + event.type + ' run from ' + event.sender)
+} else log('browser run one')`
     await page.locator('#script-source').fill(firstSource)
     await page.locator('#script-save').click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v2'), 'draft save confirmation missing')
@@ -318,6 +322,60 @@ async function main() {
     const firstRun = (await socketRequest(socketPath, '/runs')).data.runs.find((run) => run.scriptId === scriptId)
     assert.equal(firstRun.revision, 1)
     assert.equal(firstRun.status, 'succeeded')
+
+    const dialog = page.getByRole('dialog')
+    const startRule = async (type) => {
+      await attachment.getByRole('button', { name: 'Add automatic trigger' }).click()
+      await dialog.locator('[name=type]').selectOption(type)
+    }
+    const saveRule = async () => {
+      await dialog.getByRole('button', { name: 'Save trigger' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    }
+    await startRule('global')
+    await dialog.getByLabel('Text contains').fill('fixture shop')
+    await saveRule()
+    await attachment.locator('[data-trigger-type=global]').waitFor()
+    await startRule('whisper')
+    await dialog.getByLabel('From player').fill('Tester')
+    await saveRule()
+    await attachment.locator('[data-trigger-type=whisper]').waitFor()
+    await startRule('time')
+    await dialog.getByLabel('Repeat').selectOption('daily')
+    await dialog.getByLabel('Date', { exact: true }).fill('2099-04-11')
+    await dialog.getByLabel('Time', { exact: true }).fill('18:00')
+    await dialog.getByLabel('Time zone', { exact: true }).fill('Europe/Berlin')
+    await saveRule()
+    await attachment.locator('[data-trigger-type=time]').getByText(/Next:/).waitFor()
+    await openConsole(page)
+    await page.getByRole('button', { name: 'Chat', exact: true }).click()
+    assert.equal((await socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-trigger-chat' })).status, 200)
+    await waitFor(async () => (await consoleOutput.textContent()).includes('open the fixture shop x2'), 'classified repeat missing from Console')
+    await botScripts()
+    await attachment.locator('[data-trigger-type=global]').getByText(/Last: Succeeded/).waitFor()
+    assert.equal(await attachment.locator('[data-trigger-type=whisper]').getByText(/Last:/).count(), 0)
+    const triggered = (await socketRequest(socketPath, '/runs')).data.runs.filter((r) => r.scriptId === scriptId && r.id !== firstRun.id)
+    assert.equal(triggered.length, 1, 'identical network messages stack visually and have no duplicate trigger run in cooldown')
+    const triggerRun = (await socketRequest(socketPath, `/runs/${triggered[0].id}`)).data
+    assert.ok(JSON.stringify(triggerRun).includes('automatic global run from Tester'))
+    await attachment.getByRole('button', { name: 'Edit Whisper trigger' }).click()
+    await dialog.getByLabel('Enabled').uncheck()
+    await saveRule()
+    await attachment.locator('[data-trigger-type=whisper]').getByText(/Paused/).waitFor()
+    await attachment.getByRole('button', { name: 'Edit Whisper trigger' }).click()
+    await dialog.getByLabel('Enabled').check()
+    await saveRule()
+    await waitFor(async () => (await attachment.locator('[data-trigger-type=whisper]').getByText(/Paused/).count()) === 0, 'rule did not resume')
+    await startRule('global')
+    await dialog.getByLabel('Text contains').fill('never match this fixture')
+    await saveRule()
+    await attachment.getByText(/never match this fixture/).waitFor()
+    const disposable = attachment.locator('[data-trigger-type=global]').filter({ hasText: 'never match this fixture' })
+    await disposable.getByRole('button', { name: 'Edit Global chat trigger' }).click()
+    page.once('dialog', (confirmation) => confirmation.accept())
+    await dialog.getByRole('button', { name: 'Delete' }).click()
+    await disposable.waitFor({ state: 'detached' })
+
 
     // Edit and publish revision 2 with a long-running script, then cancel it from the UI.
     await libraryTab()
@@ -514,9 +572,9 @@ async function main() {
       }
       const screenshot = async (name) => {
         await noOverflow()
-        if (SCREENSHOTS && (width === 390 || /^0[3-6]-/.test(name))) {
+        if (SCREENSHOTS && (width === 390 || /^0[3-7]-/.test(name))) {
           const suffix = width === 390 ? '' : `-${width}px`
-          await phone.screenshot({ path: path.join(SCREENSHOTS, name + suffix + '.png'), fullPage: true })
+          await phone.screenshot({ path: path.join(SCREENSHOTS, name + suffix + '.png'), fullPage: name !== '07-time-trigger' })
         }
       }
       await phone.locator('[data-panel="bots"]').click()
@@ -530,6 +588,10 @@ async function main() {
       await phone.getByText('Published r1 · Every 500 ms · Stopped', { exact: true }).waitFor()
       assert.equal(await phone.getByRole('checkbox', { name: 'Restart repeat when the bot connects' }).isChecked(), true)
       await screenshot('03-bot-scripts')
+      await phone.getByRole('button', { name: 'Edit At a time trigger' }).click()
+      await phone.getByRole('dialog').getByLabel('Time zone', { exact: true }).waitFor()
+      await screenshot('07-time-trigger')
+      await phone.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
       await openConsole(phone)
       await phone.locator('#bot-console-output').getByText('<Tester> hello from fake').waitFor()
       await phone.locator('#bot-console-output').getByText('Repeat sample x100', { exact: true }).waitFor()
@@ -575,7 +637,7 @@ async function main() {
     await page.locator('#login-view').waitFor()
     assert.equal(await consoleOutput.textContent(), '', 'chat stayed on screen after sign-out')
     assert.deepEqual(browserErrors, [], `browser reported errors: ${JSON.stringify(browserErrors)}`)
-    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, opt-in restart persistence, Console and favorites, logout, 320/390px layout, four-row high-slot transfer`)
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, automatic triggers, opt-in restart persistence, Console and favorites, logout, 320/390px layout, four-row high-slot transfer`)
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

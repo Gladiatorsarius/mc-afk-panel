@@ -106,6 +106,7 @@ function updateBadge(node, status) {
 }
 
 const schedulesView = createSchedulesView({ $, el, api, showError })
+const scriptTriggerView = createScriptTriggerView({ el, api, attachmentURL, showError, refresh: () => loadBotScripts({ attachmentsOnly: true }) })
 
 // ---- navigation ------------------------------------------------------------
 
@@ -232,6 +233,7 @@ function showLogin(message) {
   syncConsole()
   resetAuth()
   schedulesView.reset()
+  scriptTriggerView.reset()
   sseRevision += 1
   clearTimeout(sseRetryTimer)
   sseRetryTimer = null
@@ -1475,7 +1477,8 @@ function renderAttachments() {
         row.trigger === 'manual' ? 'Manual trigger' : `Every ${row.intervalMs} ms`, row.trigger === 'interval' ? (row.active ? 'Repeating' : 'Stopped') : null].filter(Boolean).join(' · ') }),
       form,
       el('div', { class: 'script-attachment-actions' }, [primary, detach]),
-      availability
+      availability,
+      scriptTriggerView.list(botId, row)
     ])
     wrapper.updateControls = update
     list.append(wrapper)
