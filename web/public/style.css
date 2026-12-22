@@ -230,8 +230,7 @@ a { color: var(--accent); }
 .detail-actions { display: flex; gap: 10px; }
 .favorite-composer { display: grid; gap: 0.5rem; min-width: 0; }
 .favorite-composer label { margin: 0; overflow-wrap: anywhere; }
-.favorite-composer select, .favorite-composer textarea { min-width: 0; font-size: max(1em, 16px); }
-.favorite-composer textarea { resize: vertical; }
+.favorite-composer select, .favorite-composer input { min-width: 0; font-size: max(1em, 16px); }
 .favorite-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .favorite-composer button, .favorite-composer select { min-height: 44px; }
 .favorite-composer p { margin: 0; }
