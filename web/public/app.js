@@ -1109,9 +1109,11 @@ function favoriteList(server) {
   return Array.isArray(server?.favoriteCommands) ? server.favoriteCommands : []
 }
 
+const invalidCommandChars = /[\p{Cc}\p{Zl}\p{Zp}]/u
+
 function validCommandText(value) {
   const length = value.trim().length
-  return length > 0 && length <= 256 && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(value)
+  return length > 0 && length <= 256 && !invalidCommandChars.test(value)
 }
 
 function renderCommandComposer(bot, server) {
@@ -1145,6 +1147,15 @@ function updateCommandComposer() {
 }
 
 const commandInput = $('detail-command-text')
+function keepSingleLine(event, text) {
+  if (!event.cancelable || !text || !invalidCommandChars.test(text)) return
+  event.preventDefault()
+  $('detail-command-status').textContent = ''
+  showError($('detail-command-error'), 'Enter one command on one line. Your draft is unchanged.')
+}
+commandInput.addEventListener('paste', (event) => keepSingleLine(event, event.clipboardData?.getData('text/plain')))
+commandInput.addEventListener('drop', (event) => keepSingleLine(event, event.dataTransfer?.getData('text/plain')))
+commandInput.addEventListener('beforeinput', (event) => keepSingleLine(event, event.data))
 commandInput.addEventListener('input', () => {
   if (!commandView) return
   commandView.edit += 1
@@ -1190,8 +1201,9 @@ $('favorite-toggle').addEventListener('click', async () => {
   }
 })
 
-$('detail-command-form').addEventListener('submit', async (event) => {
-  event.preventDefault()
+// Keep implicit submission (Enter on the text field) from running a command.
+$('detail-command-form').addEventListener('submit', (event) => event.preventDefault())
+$('detail-command-send').addEventListener('click', async () => {
   const bot = selectedBot()
   const view = commandView
   if (!botDetailOpen || !bot || bot.id !== view?.botId || view.sending) return

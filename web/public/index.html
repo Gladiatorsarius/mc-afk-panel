@@ -151,9 +151,9 @@
                 </select>
                 <p class="muted small" id="favorite-help">Pick a favorite to fill the command below. It only sends when you press Send.</p>
                 <label for="detail-command-text">Command for <strong id="command-bot-name">selected bot</strong></label>
-                <textarea id="detail-command-text" placeholder="/home" rows="2" required maxlength="256" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+                <input id="detail-command-text" type="text" placeholder="/home" required maxlength="256" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="detail-command-error">
                 <div class="favorite-actions">
-                  <button id="detail-command-send" type="submit">Send</button>
+                  <button id="detail-command-send" type="button">Send</button>
                   <button id="favorite-toggle" type="button" class="ghost" disabled>Add favorite</button>
                 </div>
                 <p class="muted small" id="detail-command-status" role="status"></p>
