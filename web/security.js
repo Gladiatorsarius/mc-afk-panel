@@ -126,6 +126,11 @@ function createSessionStore({
       schedule()
       return { ...sessions[id] }
     },
+    // Read access can check expiry without extending idle time or writing disk.
+    verifyPassive(id) {
+      const record = sessions[id]
+      return record && !isExpired(record, now()) ? { ...record } : null
+    },
     delete(id) {
       if (!sessions[id]) return false
       delete sessions[id]

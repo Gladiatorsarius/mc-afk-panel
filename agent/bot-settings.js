@@ -8,7 +8,6 @@ function defaultBotSettings() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
-    detailedLogs: false,
     version: null
   }
 }
@@ -36,9 +35,9 @@ function migrateBotSettings(state) {
       antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
-      detailedLogs: current.detailedLogs !== undefined ? current.detailedLogs : legacy.detailedLogs === true,
       version: current.version !== undefined ? current.version : defaults.version
     }
+    delete bot.settings.detailedLogs
   }
   for (const server of state.servers || []) {
     const current = server.versionCheck && typeof server.versionCheck === 'object' ? server.versionCheck : {}

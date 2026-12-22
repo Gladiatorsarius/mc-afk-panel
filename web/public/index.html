@@ -138,6 +138,12 @@
 
             <section id="bot-tab-console" class="card tab-panel" role="tabpanel" hidden>
               <h3>Console</h3>
+              <div class="tabs console-tabs" role="group" aria-label="Console view">
+                <button type="button" class="tab active" data-console-view="chat" aria-pressed="true" aria-controls="bot-console-output">Chat</button>
+                <button type="button" class="tab" data-console-view="debug" aria-pressed="false" aria-controls="bot-console-output">Debug</button>
+              </div>
+              <p class="muted small console-explainer" id="console-explainer">Incoming player and server messages. HUD updates are not shown.</p>
+              <div id="bot-console-output" class="console-output chat-lines" role="region" aria-label="Chat history" tabindex="0"></div>
               <form id="detail-command-form" class="favorite-composer">
                 <label for="detail-command-favorites">Favorite commands <span class="muted" id="favorite-server"></span></label>
                 <select id="detail-command-favorites" aria-describedby="favorite-help" disabled>
@@ -153,7 +159,6 @@
                 <p class="muted small" id="detail-command-status" role="status"></p>
                 <p class="error small" id="detail-command-error" role="alert"></p>
               </form>
-              <pre id="bot-console-output" class="console-output" aria-live="polite"></pre>
             </section>
 
             <section id="bot-tab-scripts" class="tab-panel" role="tabpanel" hidden>
@@ -203,7 +208,6 @@
                   <textarea id="extra-commands" rows="3" maxlength="5200"></textarea>
                 </div>
                 <div class="check"><input id="anti-idle" type="checkbox"><label for="anti-idle">Anti-idle (enable physics and periodic look changes)</label></div>
-                <div class="check"><input id="detailed-logs" type="checkbox"><label for="detailed-logs">Detailed chat and command logs</label></div>
                 <div class="check"><input id="webhook-enabled" type="checkbox"><label for="webhook-enabled">Webhook notifications for this bot</label></div>
                 <div id="webhook-field" class="setting-field" hidden>
                   <label for="webhook-url">HTTP(S) webhook URL</label>

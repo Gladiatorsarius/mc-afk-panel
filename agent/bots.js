@@ -1,6 +1,8 @@
 'use strict'
 
 const mineflayer = require('mineflayer')
+const loadChatMessage = require('prismarine-chat')
+const { installChatComponentNormalization, renderChatText } = require('./chat-components')
 const auth = require('./auth')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
@@ -12,6 +14,28 @@ const CONNECT_TIMEOUT_MS = 75000
 const ONLINE_RESET_MS = 120000
 const DEFAULT_JOIN_DELAY_MS = 1500
 const ANTI_IDLE_LOOK_MS = 30000
+const LOG_ENTRY_LIMIT = 100
+const LOG_TEXT_LIMIT = 4096
+
+function appendLog(lines, entry) {
+  lines.push(entry)
+  if (lines.length > LOG_ENTRY_LIMIT) lines.shift()
+}
+
+function boundedText(value) {
+  return value.length <= LOG_TEXT_LIMIT ? value : `${value.slice(0, LOG_TEXT_LIMIT - 1)}…`
+}
+
+const CHAT_SERVICE_TRANSLATIONS = new Set(['chat.type.announcement', 'multiplayer.player.joined', 'multiplayer.player.left'])
+
+function chatKind(position, sender, component) {
+  if (position === 'system' || CHAT_SERVICE_TRANSLATIONS.has(component?.translate)) return 'system'
+  if (position === 'chat' && typeof sender === 'string') {
+    const uuid = sender.replaceAll('-', '')
+    if (/^[0-9a-f]{32}$/i.test(uuid) && !/^0+$/.test(uuid)) return 'player'
+  }
+  return 'unknown'
+}
 
 class NeedsLoginError extends Error {
   constructor() {
@@ -54,13 +78,14 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, emit, probes }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, probes }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
     this.changed = changed
     this.log = log
-    this.emit = emit
+    this.logChanged = logChanged
+    this.redact = redact
     this.probes = probes || null
     this.runtimes = new Map()
     this.shuttingDown = false
@@ -79,12 +104,14 @@ class BotManager {
         retryAt: 0,
         lastError: null,
         bot: null,
-        lines: [],
+        chatLog: [],
+        debugLog: [],
         needsLogin: false,
         onlineAt: 0,
         lastLook: 0,
         spawnedThisAttempt: false,
         kickReason: '',
+        kickDisplay: '',
         joinTimer: null,
         resetTimer: null,
         connectionGeneration: 0,
@@ -109,13 +136,33 @@ class BotManager {
     }
   }
 
-  logBot(bot, line) {
+  addLog(bot, type, text) {
     const rt = this.runtime(bot)
-    const text = `${new Date().toISOString()} ${line}`
-    rt.lines.push(text)
-    if (rt.lines.length > 100) rt.lines.shift()
-    this.log(`[bot ${bot.name}] ${line}`)
-    this.emit('log', { botId: bot.id, line: text })
+    const line = { time: new Date().toISOString(), type, text: boundedText(text) }
+    const view = type === 'activity' || type === 'command' ? 'debug' : 'chat'
+    appendLog(view === 'debug' ? rt.debugLog : rt.chatLog, line)
+    this.logChanged(bot.id, view)
+  }
+
+  botLogs(bot, view) {
+    const rt = this.runtime(bot)
+    return view === 'chat' ? rt.chatLog : rt.debugLog
+  }
+
+  logBot(bot, line) {
+    const safe = boundedText(this.redact(line))
+    this.addLog(bot, 'activity', safe)
+    this.log(`[bot ${bot.name}] ${safe}`)
+  }
+
+  sendCommand(bot, client, command, source) {
+    let sent = false
+    try {
+      client.chat(command)
+      sent = true
+    } catch {} // A thrown chat error can contain packet contents.
+    this.addLog(bot, 'command', `${sent ? 'sent' : 'not sent'} (${source}): command`)
+    return sent
   }
 
   notify(bot, event, detail) {
@@ -249,6 +296,7 @@ class BotManager {
     rt.retryAt = 0
     rt.spawnedThisAttempt = false
     rt.kickReason = ''
+    rt.kickDisplay = ''
     this.saveNow()
     this.changed()
 
@@ -281,7 +329,7 @@ class BotManager {
       if (err.code === 'NEEDS_LOGIN' || rt.needsLogin) return this.needsLogin(bot, rt, account, 'Microsoft sign-in required')
       if (!pinned && /version|protocol/i.test(err.message)) server.lastPing = 0
       const info = classifyFailure({ message: err.message, kickReason: rt.kickReason, spawned: rt.spawnedThisAttempt })
-      return this.failed(bot, rt, err, info)
+      return this.failed(bot, rt, err, info, rt.kickDisplay)
     }
   }
 
@@ -327,6 +375,7 @@ class BotManager {
         hideErrors: true,
         logErrors: false,
         onMsaCode: () => {
+          if (client && rt.bot !== client) return finish(null)
           // Automatic connect: never show a code, never let it poll visibly.
           rt.needsLogin = true
           account.needsLogin = true
@@ -340,6 +389,7 @@ class BotManager {
 
       try {
         client = mineflayer.createBot(options)
+        installChatComponentNormalization(client._client, version)
       } catch (err) {
         return finish(err)
       }
@@ -367,27 +417,41 @@ class BotManager {
       // unhandled 'error' event would take every bot down.
       client.on('error', (err) => {
         if (rt.bot !== client) return
-        rt.lastError = String(err && err.message ? err.message : err).slice(0, 300)
+        const message = String(err && err.message ? err.message : err)
+        // Authentication failures have no raw error details in bot activity.
+        if (classifyFailure({ message }).cls === 'auth') rt.lastError = 'Microsoft sign-in required'
+        else rt.lastError = this.redact(message).slice(0, 300)
         this.logBot(bot, `error: ${rt.lastError}`)
         if (!rt.spawnedThisAttempt) finish(err)
       })
 
       client.on('kicked', (reason) => {
         if (rt.bot !== client) return
+        // Keep the raw translation key for reconnect policy. Rendering it can
+        // remove words the classifier depends on, such as duplicate_login.
         rt.kickReason = reasonText(reason).slice(0, 300)
-        this.logBot(bot, `kicked: ${rt.kickReason}`)
+        let text = rt.kickReason
+        try {
+          const ChatMessage = loadChatMessage(client.registry || version)
+          text = ChatMessage.fromNotch(reason).toString() || text
+        } catch {}
+        rt.kickDisplay = this.redact(text).slice(0, 300)
+        this.logBot(bot, `${rt.spawnedThisAttempt ? 'kicked' : 'join rejected'}: ${rt.kickDisplay}`)
       })
 
-      client.on('chat', (username, message) => {
-        if (bot.settings.detailedLogs && username !== client.username) {
-          this.logBot(bot, `<${username}> ${message}`)
-        }
+      client.on('message', (message, position, sender) => {
+        if (rt.bot !== client || rt.connectionGeneration !== generation || position === 'game_info' || position === 'local') return
+        // Use the displayed component; even an empty line is an incoming entry.
+        const displayed = message?.unsigned ?? message
+        let text = ''
+        try { text = renderChatText(displayed, client.registry?.language) } catch {}
+        this.addLog(bot, chatKind(position, sender, displayed), text)
       })
 
       client.once('spawn', () => {
         if (settled || rt.bot !== client) {
           try { client.end() } catch {}
-          return
+          return finish(null)
         }
         rt.spawnedThisAttempt = true
         rt.status = 'online'
@@ -396,7 +460,7 @@ class BotManager {
         rt.lastLook = Date.now()
         clearTimeout(rt.resetTimer)
         rt.resetTimer = setTimeout(() => {
-          if (rt.status === 'online') rt.attempt = 0
+          if (rt.bot === client && rt.status === 'online') rt.attempt = 0
         }, ONLINE_RESET_MS)
         client.physicsEnabled = !!bot.settings.antiIdle
         this.logBot(bot, `spawned as ${client.username || account.label}`)
@@ -420,10 +484,11 @@ class BotManager {
         }
         if (settled) {
           if (rt.status === 'online' && !this.shuttingDown && bot.desiredState === 'running' && !rt.needsLogin) {
-            const detail = rt.kickReason || reasonText(reason) || 'connection ended'
-            this.logBot(bot, `disconnected: ${detail.slice(0, 300)}`)
-            this.notify(bot, 'offline', detail.slice(0, 300))
-            this.failed(bot, rt, new Error(detail), classifyFailure({ kickReason: detail, spawned: true }))
+            const raw = rt.kickReason || reasonText(reason) || 'connection ended'
+            const detail = rt.kickDisplay || this.redact(raw).slice(0, 300)
+            this.logBot(bot, `disconnected: ${detail}`)
+            this.notify(bot, 'offline', detail)
+            this.failed(bot, rt, new Error(detail), classifyFailure({ kickReason: raw, spawned: true }))
           } else if (rt.status === 'online') {
             rt.status = 'offline'
             this.changed()
@@ -434,6 +499,7 @@ class BotManager {
       })
 
       connectTimer = setTimeout(() => {
+        if (rt.bot !== client) return finish(null)
         this.logBot(bot, 'connect timed out after 75s')
         finish(new Error('connect timed out after 75s'))
       }, CONNECT_TIMEOUT_MS)
@@ -452,14 +518,7 @@ class BotManager {
     const commands = [bot.joinCommand, ...bot.settings.extraCommands]
       .map((command) => String(command || '').trim())
       .filter(Boolean)
-    for (const command of commands) {
-      try {
-        client.chat(command)
-        if (bot.settings.detailedLogs) this.logBot(bot, `sent on-join command: ${command}`)
-      } catch (err) {
-        this.logBot(bot, `on-join command failed: ${err.message}`)
-      }
-    }
+    for (const command of commands) this.sendCommand(bot, client, command, 'on join')
     if (rt.bot === client && rt.connectionGeneration === generation && rt.status === 'online') {
       rt.startupGeneration = generation
     }
@@ -480,8 +539,8 @@ class BotManager {
     this.changed()
   }
 
-  failed(bot, rt, err, info) {
-    const message = String(err && err.message ? err.message : err).slice(0, 300)
+  failed(bot, rt, err, info, display) {
+    const message = info.cls === 'auth' ? 'Microsoft sign-in required' : (display || this.redact(err?.message || err).slice(0, 300))
     rt.lastError = message
     rt.bot = null
     if (this.shuttingDown || bot.desiredState !== 'running') {
@@ -528,13 +587,7 @@ class BotManager {
     for (const bot of targets) {
       const rt = this.runtime(bot)
       if (rt.status !== 'online' || !rt.bot) continue
-      try {
-        rt.bot.chat(command)
-        sent.push(bot.id)
-        if (bot.settings.detailedLogs) this.logBot(bot, `sent command: ${command}`)
-      } catch (err) {
-        this.logBot(bot, `command failed: ${err.message}`)
-      }
+      if (this.sendCommand(bot, rt.bot, command, 'manual')) sent.push(bot.id)
     }
     return sent
   }
