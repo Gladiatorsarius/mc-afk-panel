@@ -1016,9 +1016,9 @@ function renderConsoleHistory({ lines }, context) {
   if (!lines.length) {
     output.textContent = 'No entries yet.'
   } else if (context.view === 'chat') {
-    const rows = lines.map(({ type, text }) => el('div', { class: 'chat-line' }, [
+    const rows = lines.map(({ type, text, count }) => el('div', { class: 'chat-line' }, [
       el('span', { class: 'chat-kind', text: type === 'player' ? 'Player' : type === 'system' ? 'Server' : 'Unknown' }),
-      el('span', { class: 'chat-body', text })
+      el('span', { class: 'chat-body', text: Number.isSafeInteger(count) && count > 1 ? `${text}${text ? ' ' : ''}x${count}` : text })
     ]))
     output.replaceChildren(...rows)
   } else {

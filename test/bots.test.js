@@ -49,16 +49,18 @@ function fixture(joinCommand = '/login secret') {
 function managerFor(state, probes = null) {
   const events = []
   const logs = []
+  const logChanges = []
   const manager = new BotManager({
     state,
     saveNow() {},
     save() {},
     changed() {},
     log(line) { logs.push(line) },
+    logChanged(id, view) { logChanges.push([id, view]) },
     emit(type, data) { events.push({ type, data }) },
     probes
   })
-  return { manager, events, logs }
+  return { manager, events, logs, logChanges }
 }
 
 async function waitFor(check, message, timeout = 5000) {
@@ -78,7 +80,7 @@ async function main() {
 
   try {
     const state = fixture()
-    const { manager, logs } = managerFor(state)
+    const { manager, logs, logChanges } = managerFor(state)
     managers.push(manager)
     const clients = []
     mineflayer.createBot = (options) => {
@@ -136,6 +138,9 @@ async function main() {
     assert.ok(joinDelay >= 1400, 'join command fired before the fixed delay')
     console.log(`default on-join delay: ${joinDelay}ms`)
 
+    clients[0].emit('message', 'first replacement message', 'system')
+    const lastBeforeReconnect = manager.botLogs(bot, 'chat').at(-1)
+    lastBeforeReconnect.time = new Date(Date.now() - 10 * 60 * 1000).toISOString()
     clients[0].emit('kicked', 'server restarting')
     clients[0].end()
     await waitFor(() => manager.runtime(bot).status === 'scheduled', 'post-spawn disconnect did not schedule a retry')
@@ -170,7 +175,91 @@ async function main() {
     assert.equal(manager.runtime(bot).bot, clients[2])
     assert.equal(manager.runtime(bot).status, 'online')
     assert.equal(state.accounts[0].needsLogin, false)
-    assert.deepEqual(manager.botLogs(bot, 'chat').map((line) => line.text), ['first replacement message', 'second replacement message'])
+    const chat = manager.botLogs(bot, 'chat')
+    assert.deepEqual(chat.map(({ text, count }) => [text, count]), [['first replacement message', 2], ['second replacement message', undefined]], 'silence, Debug activity and a reconnect to the same server must not split consecutive Chat')
+    assert.strictEqual(chat[0], lastBeforeReconnect, 'the existing row must be updated in place')
+    const emitChat = (text, position = 'system', sender) => clients[2].emit('message', text, position, sender)
+    for (let i = 0; i < 100; i++) emitChat('same system text')
+    assert.equal(chat.length, 3)
+    assert.equal(chat.at(-1).count, 100)
+    assert.deepEqual(logChanges.at(-1), [bot.id, 'chat'], 'count-only change must invalidate Chat')
+    for (let i = 0; i < 99; i++) emitChat(`other message ${i}`)
+    assert.equal(chat.length, 100)
+    assert.equal(chat[0].text, 'same system text')
+    assert.equal(chat[0].count, 100, '100 duplicates must leave room for 99 more rows')
+    emitChat('same system text')
+    assert.equal(chat[0].text, 'other message 0', 'the 101st stored row must evict the oldest stack')
+    assert.equal(chat.at(-1).count, undefined, 'an intervening row must prevent a merge')
+    const p1 = '11111111-1111-4111-8111-111111111111'
+    const p2 = '22222222-2222-4222-8222-222222222222'
+    emitChat('sender test', 'chat', p1)
+    emitChat('sender test', 'chat', p1.replaceAll('-', ''))
+    emitChat('sender test', 'chat', p2)
+    emitChat('sender test', 'system')
+    emitChat('sender test', 'chat')
+    emitChat('sender test', 'chat')
+    assert.deepEqual(chat.slice(-5).map(({ type, count }) => [type, count]), [
+      ['player', 2], ['player', undefined], ['system', undefined], ['unknown', undefined], ['unknown', undefined]
+    ])
+    assert.doesNotMatch(JSON.stringify(chat), /11111111|22222222/, 'aggregation metadata must not expose sender IDs')
+    emitChat('')
+    emitChat('')
+    emitChat('  ')
+    assert.deepEqual(chat.slice(-2).map(({ text, count }) => [text, count]), [['', 2], ['  ', undefined]])
+    const prefix = 'x'.repeat(4096)
+    emitChat(prefix + 'a')
+    emitChat(prefix + 'b')
+    assert.equal(chat.at(-1).text, chat.at(-2).text, 'fixture must cross the capture limit')
+    assert.equal(chat.at(-1).count, undefined)
+    assert.equal(chat.at(-2).count, undefined)
+    const registry = require('prismarine-registry')('1.20.4')
+    const ChatMessage = require('prismarine-chat')(registry)
+    clients[2].registry = registry
+    const nestedText = (depth, tail) => new ChatMessage(Array.from({ length: depth }).reduce((child) => ({ extra: [child] }), { text: tail }))
+    const overBudget = (tail) => new ChatMessage({ text: 'visible prefix', extra: [nestedText(65, tail).json] })
+    const depthA = overBudget('hidden tail A')
+    const depthB = overBudget('hidden tail B')
+    assert.notDeepEqual(depthA.json, depthB.json)
+    assert.equal(depthA.toString(), 'visible prefix', 'fixture must exercise the upstream short depth fallback')
+    assert.equal(depthB.toString(), 'visible prefix')
+    const exact = new ChatMessage({ text: 'visible prefix' })
+    emitChat(exact)
+    emitChat(depthA)
+    emitChat(depthB)
+    emitChat(exact)
+    emitChat(exact)
+    assert.deepEqual(chat.slice(-4).map(({ text, count }) => [text, count]), [
+      ['visible prefix', undefined], ['visible prefix', undefined], ['visible prefix', undefined], ['visible prefix', 2]
+    ], 'preserve fallback display but never merge incomplete text with either other fallbacks or complete text')
+    emitChat(nestedText(12, 'fully rendered tail'))
+    emitChat(nestedText(12, 'fully rendered tail'))
+    assert.equal(chat.at(-1).text, 'fully rendered tail')
+    assert.equal(chat.at(-1).count, 2, 'eligible deep text still stacks after complete rendering')
+    const longArg = (tail) => new ChatMessage({ translate: 'fixture.key', fallback: '%2$s', with: [prefix + tail, 'short translation'] })
+    emitChat(longArg('a'))
+    emitChat(longArg('b'))
+    assert.deepEqual(chat.slice(-2).map(({ text, count }) => [text, count]), [
+      ['short translation', undefined], ['short translation', undefined]
+    ], 'a short final rendering must not mask a length-limited argument')
+    const unknownRenderer = { toString: () => 'unknown renderer output' }
+    emitChat(unknownRenderer)
+    emitChat(unknownRenderer)
+    assert.deepEqual(chat.slice(-2).map(({ text, count }) => [text, count]), [
+      ['unknown renderer output', undefined], ['unknown renderer output', undefined]
+    ])
+    clients[2].registry = null
+    const withoutLanguage = nestedText(1, 'missing language')
+    emitChat(withoutLanguage)
+    emitChat(withoutLanguage)
+    assert.deepEqual(chat.slice(-2).map(({ text, count }) => [text, count]), [
+      ['missing language', undefined], ['missing language', undefined]
+    ])
+    const debugBefore = manager.botLogs(bot, 'debug').length
+    manager.logBot(bot, 'same debug text')
+    manager.logBot(bot, 'same debug text')
+    assert.equal(manager.botLogs(bot, 'debug').length, debugBefore + 2)
+    assert.equal(manager.botLogs(bot, 'debug').at(-1).count, undefined)
+
     assert.doesNotMatch(JSON.stringify(manager.botLogs(bot, 'debug')), /stale|SYNTHETIC-CODE-MUST-NOT-LOG/)
     manager.stop(bot)
     manager.tick()
@@ -178,6 +267,72 @@ async function main() {
     assert.equal(manager.runtime(bot).status, 'offline')
     assert.equal(clients.length, 3)
     assert.equal(active(enabled), false, 'explicit bot stop left an active repeat')
+
+    const packetState = fixture('')
+    const packetVersion = '26.1.2'
+    packetState.servers[0].version = packetVersion
+    const { manager: packetManager } = managerFor(packetState)
+    managers.push(packetManager)
+    const packetBot = packetState.bots[0]
+    const { Client, createSerializer, states } = require('minecraft-protocol')
+    const wire = new Client(false, packetVersion)
+    wire.state = states.PLAY
+    wire.on('error', (err) => { throw err })
+    require('minecraft-protocol/src/client/chat')(wire, {})
+    const encoder = createSerializer({ isServer: true, version: packetVersion, state: states.PLAY })
+    let packetClient
+    mineflayer.createBot = (options) => {
+      packetClient = new FakeClient(options)
+      packetClient._client = wire
+      packetClient.registry = require('prismarine-registry')(packetVersion)
+      packetClient.registry.chatFormattingById = [{ formatString: 'chat.type.text', parameters: ['sender', 'content'] }]
+      packetClient.supportFeature = packetClient.registry.supportFeature
+      require('mineflayer/lib/plugins/chat')(packetClient, {})
+      setImmediate(() => packetClient.emit('spawn'))
+      return packetClient
+    }
+    packetManager.start(packetBot)
+    packetManager.tick()
+    await waitFor(() => packetManager.runtime(packetBot).status === 'online', 'packet fixture bot did not spawn')
+    const nbtString = (value) => ({ type: 'string', value })
+    const nbtList = (value) => ({ type: 'list', value: { type: 'compound', value } })
+    const nbtBoxedTail = (tail) => ({ extra: nbtList([{ '': nbtList([{ text: nbtString(tail) }]) }]) })
+    const hiddenBox = (tail) => ({ text: nbtString('packet prefix'), extra: nbtList([
+      Array.from({ length: 10 }).reduce((child) => ({ extra: nbtList([child]) }), nbtBoxedTail(tail))
+    ]) })
+    const completeBox = { text: nbtString('ordinary prefix'), ...nbtBoxedTail(' and restored suffix') }
+    const firstPacket = hiddenBox('packet tail A')
+    const secondPacket = hiddenBox('packet tail B')
+    const sendPacket = (value, isActionBar = false) => wire.deserializer.write(encoder.createPacketBuffer({
+      name: 'system_chat', params: { content: { type: 'compound', value }, isActionBar }
+    }))
+    assert.notDeepEqual(firstPacket, secondPacket)
+    const parsed = []
+    packetClient.on('message', (message) => parsed.push((message.unsigned ?? message).json))
+    sendPacket(firstPacket)
+    sendPacket(secondPacket)
+    assert.deepEqual(parsed[0], parsed[1], 'the distinct wire tails must be indistinguishable after sanitization')
+    sendPacket(completeBox)
+    sendPacket({ text: nbtString('ignored HUD') }, true)
+    sendPacket(completeBox)
+    let playerIndex = 0
+    const sendPlayer = (value) => wire.deserializer.write(encoder.createPacketBuffer({
+      name: 'player_chat', params: {
+        globalIndex: playerIndex, senderUuid: p1, index: playerIndex++, plainMessage: 'signed body',
+        timestamp: 0n, salt: 0n, previousMessages: [], unsignedChatContent: { type: 'compound', value },
+        filterType: 0, type: { chatType: 0 }, networkName: nbtString('Tester')
+      }
+    }))
+    sendPlayer(firstPacket)
+    sendPlayer(secondPacket)
+    sendPlayer(completeBox)
+    sendPlayer(completeBox)
+    const packetRows = packetManager.botLogs(packetBot, 'chat')
+    assert.deepEqual(packetRows.map(({ text, count }) => [text, count]), [
+      ['packet prefix', undefined], ['packet prefix', undefined], ['ordinary prefix and restored suffix', 2],
+      ['<Tester> packet prefix', undefined], ['<Tester> packet prefix', undefined], ['<Tester> ordinary prefix and restored suffix', 2]
+    ], 'deep boxes lost before Prismarine rendering must stay separate without disabling complete normalized packets')
+    packetManager.stop(packetBot)
 
     const pinState = fixture('')
     pinState.servers[0].versionCheck = { acceptedVersions: ['1.21.2'], checkedAt: Date.now(), candidates: ['1.21.2'], lastRun: null }
