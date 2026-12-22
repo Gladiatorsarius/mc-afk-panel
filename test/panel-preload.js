@@ -109,6 +109,10 @@ class FakeClient extends EventEmitter {
       this.emit('message', '[Trade] unknown sender', 'chat')
       this.emit('message', '', 'system')
       this.emit('message', 'Fixture HUD', 'game_info')
+    } else if (command === '/emit-chat-repeat') {
+      this.emit('message', 'Repeat sample', 'system')
+    } else if (command === '/emit-chat-repeat-burst') {
+      for (let i = 0; i < 98; i++) this.emit('message', 'Repeat sample', 'system')
       this.emit('actionBar', 'Fixture HUD')
     }
   }

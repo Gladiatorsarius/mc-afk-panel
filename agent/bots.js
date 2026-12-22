@@ -28,13 +28,15 @@ function boundedText(value) {
 
 const CHAT_SERVICE_TRANSLATIONS = new Set(['chat.type.announcement', 'multiplayer.player.joined', 'multiplayer.player.left'])
 
+function chatSender(sender) {
+  if (typeof sender !== 'string') return null
+  const uuid = sender.replaceAll('-', '').toLowerCase()
+  return /^[0-9a-f]{32}$/.test(uuid) && !/^0+$/.test(uuid) ? uuid : null
+}
+
 function chatKind(position, sender, component) {
   if (position === 'system' || CHAT_SERVICE_TRANSLATIONS.has(component?.translate)) return 'system'
-  if (position === 'chat' && typeof sender === 'string') {
-    const uuid = sender.replaceAll('-', '')
-    if (/^[0-9a-f]{32}$/i.test(uuid) && !/^0+$/.test(uuid)) return 'player'
-  }
-  return 'unknown'
+  return position === 'chat' && sender ? 'player' : 'unknown'
 }
 
 class NeedsLoginError extends Error {
@@ -105,6 +107,7 @@ class BotManager {
         lastError: null,
         bot: null,
         chatLog: [],
+        lastChatSource: null,
         debugLog: [],
         needsLogin: false,
         onlineAt: 0,
@@ -136,11 +139,23 @@ class BotManager {
     }
   }
 
-  addLog(bot, type, text) {
+  addLog(bot, type, text, source = null) {
     const rt = this.runtime(bot)
-    const line = { time: new Date().toISOString(), type, text: boundedText(text) }
     const view = type === 'activity' || type === 'command' ? 'debug' : 'chat'
-    appendLog(view === 'debug' ? rt.debugLog : rt.chatLog, line)
+    const lines = view === 'chat' ? rt.chatLog : rt.debugLog
+    if (view === 'chat') {
+      // Unknown senders and possibly truncated text cannot establish identity.
+      const key = text.length < LOG_TEXT_LIMIT ? source : null
+      const previous = lines.at(-1)
+      const stack = key !== null && key === rt.lastChatSource && previous?.type === type && previous.text === text
+      rt.lastChatSource = key
+      if (stack) {
+        previous.count = Math.min(Number.MAX_SAFE_INTEGER, (previous.count ?? 1) + 1)
+        this.logChanged(bot.id, view)
+        return
+      }
+    }
+    appendLog(lines, { time: new Date().toISOString(), type, text: boundedText(text) })
     this.logChanged(bot.id, view)
   }
 
@@ -387,9 +402,10 @@ class BotManager {
         }
       }
 
+      let consumeChatPacket
       try {
         client = mineflayer.createBot(options)
-        installChatComponentNormalization(client._client, version)
+        consumeChatPacket = installChatComponentNormalization(client._client, version)
       } catch (err) {
         return finish(err)
       }
@@ -439,13 +455,21 @@ class BotManager {
         this.logBot(bot, `${rt.spawnedThisAttempt ? 'kicked' : 'join rejected'}: ${rt.kickDisplay}`)
       })
 
+      const chatServer = `${server.host.toLowerCase()}:${server.port}`
       client.on('message', (message, position, sender) => {
+        const packetComplete = consumeChatPacket?.(position) ?? true
         if (rt.bot !== client || rt.connectionGeneration !== generation || position === 'game_info' || position === 'local') return
         // Use the displayed component; even an empty line is an incoming entry.
         const displayed = message?.unsigned ?? message
+        const identity = chatSender(sender)
+        let source = identity ? `${chatServer}|${position}|${identity}` : position === 'system' && sender == null ? `${chatServer}|system` : null
         let text = ''
-        try { text = renderChatText(displayed, client.registry?.language) } catch {}
-        this.addLog(bot, chatKind(position, sender, displayed), text)
+        try {
+          const rendered = renderChatText(displayed, client.registry?.language)
+          text = rendered.text
+          if (!packetComplete || !rendered.complete) source = null
+        } catch { source = null }
+        this.addLog(bot, chatKind(position, identity, displayed), text, source)
       })
 
       client.once('spawn', () => {

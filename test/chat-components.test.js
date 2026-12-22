@@ -32,7 +32,7 @@ function fixture(version = '1.21.8') {
   const seen = []
   bot.on('message', (message, position, sender) => {
     const shown = message.unsigned ?? message
-    const text = position === 'game_info' ? shown.toString() : renderChatText(shown, bot.registry.language)
+    const text = position === 'game_info' ? shown.toString() : renderChatText(shown, bot.registry.language).text
     seen.push({ text, position, sender, original: message.toString() })
   })
   function receive(name, params) {
