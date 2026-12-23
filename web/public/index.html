@@ -44,6 +44,7 @@
         <nav class="main-nav" aria-label="Configuration">
           <button type="button" class="nav-item" data-panel="accounts"><span aria-hidden="true">♙</span>Accounts<span class="nav-count" id="nav-account-count">0</span></button>
           <button type="button" class="nav-item" data-panel="servers"><span aria-hidden="true">⌁</span>Servers<span class="nav-count" id="nav-server-count">0</span></button>
+          <button type="button" class="nav-item" data-panel="schedules"><span aria-hidden="true">◷</span>Schedules</button>
           <button type="button" class="nav-item" data-panel="settings"><span aria-hidden="true">⚙</span>Settings</button>
         </nav>
         <div class="sidebar-footer" id="sidebar-summary">No bots yet</div>
@@ -64,6 +65,44 @@
               <dt>Servers</dt><dd id="f-servers">—</dd>
               <dt>Bots</dt><dd id="f-bots">—</dd>
             </dl>
+          </section>
+        </section>
+
+        <section id="panel-schedules" class="panel" hidden>
+          <div class="panel-heading">
+            <div><p class="eyebrow">Automation</p><h2>Schedules</h2><p>Run bot jobs at a set time, even with the dashboard closed.</p></div>
+          </div>
+          <section class="card">
+            <label for="schedule-bot">Bot</label>
+            <select id="schedule-bot" class="schedule-bot"></select>
+            <p id="schedule-list-error" class="error" role="alert"></p>
+            <div id="schedule-list" class="list schedule-list"></div>
+          </section>
+          <section id="schedule-editor" class="card" hidden>
+            <h3 id="schedule-editor-title">Add schedule</h3>
+            <form id="schedule-form">
+              <fieldset id="schedule-fields" class="schedule-fields">
+                <div><label for="schedule-action">Action</label><select id="schedule-action" name="action">
+                  <option value="start">Start bot</option><option value="stop">Stop bot</option>
+                  <option value="commands">Run commands</option><option value="window">Uptime window</option>
+                </select></div>
+                <div><label for="schedule-repeat">Repeat</label><select id="schedule-repeat" name="repeat">
+                  <option value="once">Once</option><option value="daily">Daily</option><option value="weekly">Weekly</option>
+                </select></div>
+                <div><label for="schedule-date">Start date</label><input id="schedule-date" type="date" name="date" min="2000-01-01" max="2099-12-31" required></div>
+                <div><label for="schedule-time">Time</label><input id="schedule-time" type="time" name="time" required></div>
+                <div><label for="schedule-zone">Time zone</label><input id="schedule-zone" name="zone" placeholder="Europe/Berlin" spellcheck="false" maxlength="64" list="schedule-zones" required><datalist id="schedule-zones"></datalist></div>
+                <div id="schedule-end-field" hidden><label for="schedule-end">End time</label><input id="schedule-end" type="time" name="endTime"></div>
+                <div id="schedule-command-field" class="schedule-wide" hidden><label for="schedule-commands">Commands, one per line</label><textarea id="schedule-commands" name="commands" rows="4" maxlength="2570" placeholder="/home"></textarea></div>
+                <p id="schedule-hint" class="muted small schedule-wide"></p>
+                <div class="schedule-actions schedule-wide">
+                  <button id="schedule-submit" type="submit">Add schedule</button>
+                  <button id="schedule-cancel" type="button" class="ghost" hidden>Cancel edit</button>
+                </div>
+              </fieldset>
+            </form>
+            <p id="schedule-error" class="error" role="alert"></p>
+            <p id="schedule-status" class="muted small" role="status"></p>
           </section>
         </section>
 
@@ -340,6 +379,7 @@
   </main>
 
   <script src="/ui-state.js"></script>
+  <script src="/schedules.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
