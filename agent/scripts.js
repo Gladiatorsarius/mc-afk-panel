@@ -4,6 +4,9 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 const defaultSandbox = require('./script-sandbox')
+const { ScriptTriggers } = require('./script-triggers')
+const { setTimeout: delay } = require('node:timers/promises')
+const { ScriptVariables } = require('./script-variables')
 
 const MAX_SOURCE_BYTES = 8192
 const MAX_SOURCE_JSON_BYTES = 12288
@@ -14,6 +17,7 @@ const MIN_INTERVAL_MS = 100
 const MAX_INTERVAL_MS = 86400000
 const MAX_ATTACHMENTS_PER_BOT = 32
 const MAX_ACTIVE_INTERVALS = 128
+const HANDOFF_MS = 2000
 const REPEAT_CONNECT_DELAY_MS = 2000
 const MAX_STORED_RUNS = 50
 const MAX_LOG_LINES = 200
@@ -28,7 +32,9 @@ const MAX_QUEUED_ACTIONS = 32
 // Mineflayer 4.39.1 delays some clicks for 500ms after digging, before it selects the window.
 const CLICK_DIG_COOLDOWN_MS = 500
 const MAX_INVENTORY_ITEMS = 46
-const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot'])
+const MAX_VARIABLE_CALLS_PER_RUN = 256
+const VARIABLE_METHODS = new Set(['getVar', 'setVar', 'deleteVar'])
+const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot', 'trigger', 'closeWindow', ...VARIABLE_METHODS])
 
 function httpError(status, message, extra) {
   const err = new Error(message)
@@ -168,7 +174,7 @@ function timeoutMs(value) {
 }
 
 class ScriptManager {
-  constructor({ dir, botManager, emit, log, sandbox, maxConcurrent }) {
+  constructor({ dir, botManager, emit, log, sandbox, maxConcurrent, canAutoTrigger = () => true }) {
     this.dir = dir
     this.botManager = botManager
     this.emit = typeof emit === 'function' ? emit : () => {}
@@ -176,6 +182,8 @@ class ScriptManager {
     this.sandbox = sandbox || defaultSandbox.runScript
     this.maxConcurrent = Number.isInteger(maxConcurrent) ? maxConcurrent : MAX_CONCURRENT_RUNS
     this.runs = new Map()
+    this.handoffs = new Map()
+    this.variables = new ScriptVariables()
     this.repeats = new Map()
     this.pendingRepeatStarts = new Map()
     this.repeatTimer = null
@@ -183,6 +191,13 @@ class ScriptManager {
     this.repeatOrder = 0
     this.attachmentFile = path.join(this.dir, 'bot-attachments.json')
     ensureDir(this.dir)
+    this.canAutoTrigger = canAutoTrigger
+    this.triggers = new ScriptTriggers({
+      read: () => this.readAttachments(), write: (rows) => this.writeAttachments(rows),
+      exists: (botId) => this.botManager?.state?.bots.some((bot) => bot.id === botId),
+      dispatch: (...args) => this.runTrigger(...args),
+      changed: (botId) => this.emit('script-attachment', { botId }), report: this.log
+    })
     if (botManager && typeof botManager.setScripts === 'function') botManager.setScripts(this)
   }
 
@@ -431,19 +446,44 @@ class ScriptManager {
   writeAttachments(rows) {
     const ids = new Set(this.botManager.state.bots.map((bot) => bot.id))
     writeAtomic(this.attachmentFile, rows.filter((row) => ids.has(row.botId)))
+    this.triggers.invalidate()
   }
 
   listAttachments(botId) {
     const library = new Map(this.list().map((script) => [script.id, script]))
-    return this.readAttachments().filter((row) => row.botId === botId).map((row) => ({
-      scriptId: row.scriptId,
-      name: library.get(row.scriptId)?.name || 'Unavailable script',
-      publishedRevision: library.get(row.scriptId)?.publishedRevision || null,
-      trigger: row.trigger,
-      intervalMs: row.intervalMs,
-      restartOnConnect: row.trigger === 'interval' && row.restartOnConnect === true,
-      active: this.repeats.has(this.attachmentKey(botId, row.scriptId))
-    }))
+    return this.readAttachments().filter((row) => row.botId === botId).map((row) => {
+      const rules = this.triggers.list(botId, row.scriptId)
+      return {
+        scriptId: row.scriptId,
+        name: library.get(row.scriptId)?.name || 'Unavailable script',
+        publishedRevision: library.get(row.scriptId)?.publishedRevision || null,
+        trigger: row.trigger,
+        intervalMs: row.intervalMs,
+        restartOnConnect: row.trigger === 'interval' && row.restartOnConnect === true,
+        active: this.repeats.has(this.attachmentKey(botId, row.scriptId)),
+        ...(rules.length ? { rules } : {})
+      }
+    })
+  }
+
+  priority(botId, scriptId) {
+    return this.triggers.priority(botId, scriptId) ?? MAX_ATTACHMENTS_PER_BOT + 1
+  }
+
+  orderAttachments(botId, previous, order) {
+    if (!Array.isArray(previous) || !Array.isArray(order)) throw httpError(400, 'Invalid script order.')
+    const rows = this.readAttachments()
+    const own = rows.filter((row) => row.botId === botId)
+    if (previous.length !== own.length || own.some((row, index) => row.scriptId !== previous[index])) {
+      throw conflictError('Script order changed. Try again with the current list.')
+    }
+    const byId = new Map(own.map((row) => [row.scriptId, row]))
+    if (order.length !== own.length || new Set(order).size !== own.length || order.some((id) => !byId.has(id))) {
+      throw httpError(400, 'Order must contain each attached script exactly once.')
+    }
+    let index = 0
+    this.writeAttachments(rows.map((row) => row.botId === botId ? byId.get(order[index++]) : row))
+    this.emit('script-attachment', { botId })
   }
 
   saveAttachment(botId, scriptId, input) {
@@ -469,7 +509,7 @@ class ScriptManager {
     if (!sameTrigger && this.repeats.has(this.attachmentKey(botId, scriptId))) {
       throw conflictError('stop the repeat before editing its trigger or interval')
     }
-    const next = { botId, scriptId, trigger, intervalMs, restartOnConnect: autoStart }
+    const next = { ...previous, botId, scriptId, trigger, intervalMs, restartOnConnect: autoStart }
     if (index < 0) rows.push(next)
     else rows[index] = next
     this.writeAttachments(rows)
@@ -491,7 +531,7 @@ class ScriptManager {
   runAttachment(botId, scriptId) {
     const row = this.findAttachment(botId, scriptId)
     if (row.trigger !== 'manual') throw conflictError('this attachment uses an interval trigger')
-    return this.startRun(scriptId, botId)
+    return this.requestRun(scriptId, botId)
   }
 
   startRepeat(botId, scriptId) {
@@ -539,8 +579,21 @@ class ScriptManager {
     try {
       const now = performance.now()
       const due = [...this.repeats.values()].filter((repeat) => repeat.nextAt <= now)
-      due.sort((a, b) => a.lastDispatched - b.lastDispatched || a.nextAt - b.nextAt)
+      if (!due.length) return
+      const lastByBot = new Map()
+      for (const { botId, lastDispatched } of this.repeats.values()) {
+        lastByBot.set(botId, Math.max(lastByBot.get(botId) ?? 0, lastDispatched))
+      }
+      due.sort((a, b) => lastByBot.get(a.botId) - lastByBot.get(b.botId) || a.nextAt - b.nextAt)
+      let indexed = true
+      try { this.triggers.index() } catch { indexed = false; this.warnTriggerSettings() }
+      const byBot = new Map()
       for (const repeat of due) {
+        if (!byBot.has(repeat.botId)) byBot.set(repeat.botId, [])
+        byBot.get(repeat.botId).push(repeat)
+      }
+      const order = (repeat) => indexed ? this.priority(repeat.botId, repeat.scriptId) : 0
+      for (const repeat of [...byBot.values()].flatMap((group) => group.sort((a, b) => order(a) - order(b)))) {
         const { botId, scriptId, intervalMs } = repeat
         if (this.repeats.get(this.attachmentKey(botId, scriptId)) !== repeat) continue
         // Wait one full interval for the first tick. Then converge to a shared
@@ -557,15 +610,18 @@ class ScriptManager {
           this.stopRepeat(botId, scriptId)
           continue
         }
-        if (rt.scriptRun || rt.scriptReservation || rt.startupGeneration !== rt.connectionGeneration ||
-            this.activeRunCount() >= this.maxConcurrent || this.hasUnfinishedRun(botId)) continue
-        try {
-          this.startRun(scriptId, botId, repeat)
-          repeat.lastDispatched = ++this.repeatOrder
-        } catch (err) {
+        if (!indexed || rt.startupGeneration !== rt.connectionGeneration) continue
+        const failed = (err) => {
+          if (err.status === 409 || err.status === 429) return // Skip busy ticks; never catch up.
           this.stopRepeat(botId, scriptId)
           this.log(`script repeat stopped for bot ${botId}: ${cleanMessage(err.message, 140)}`)
         }
+        try {
+          const result = this.requestRun(scriptId, botId, repeat, null, order(repeat))
+          const dispatched = () => { repeat.lastDispatched = ++this.repeatOrder }
+          if (result instanceof Promise) result.then(dispatched, failed)
+          else dispatched()
+        } catch (err) { failed(err) }
       }
     } finally {
       this.dispatchingRepeats = false
@@ -597,6 +653,94 @@ class ScriptManager {
     for (const repeat of this.repeats.values()) {
       if (repeat.botId === botId) this.stopRepeat(botId, repeat.scriptId, false)
     }
+  }
+
+  wantsTriggerChat(botId) {
+    if (!this.canAutoTrigger()) return false
+    try { return this.triggers.wantsChat(botId) } catch { this.warnTriggerSettings(); return false }
+  }
+
+  receiveTrigger(bot, generation, event) {
+    if (!this.canAutoTrigger()) return
+    try { this.triggers.receive(bot.id, generation, event) } catch { this.warnTriggerSettings() }
+  }
+
+  tickTriggers() {
+    if (!this.canAutoTrigger()) return
+    try { this.triggers.tick() } catch { this.warnTriggerSettings() }
+  }
+
+  warnTriggerSettings() {
+    const now = Date.now()
+    if (now - (this.lastTriggerWarning ?? 0) < 30000) return
+    this.lastTriggerWarning = now
+    this.log('Automatic script trigger could not read its settings.')
+  }
+
+  runTrigger(botId, scriptId, generation, event, ids, priority, valid) {
+    const rt = this.rtFor(botId)
+    if (!rt || rt.status !== 'online' || !rt.bot || (generation != null && generation !== rt.connectionGeneration)) return { status: 'offline' }
+    if (event.type === 'time' && event.at < rt.onlineAt) return { status: 'offline' }
+    if (rt.startupGeneration !== rt.connectionGeneration || (event.type === 'time' && event.at < rt.startupAt)) return { status: 'starting' }
+    const status = ({ run }) => run.status === 'running' ? 'started' : run.status
+    const failed = (err) => err.status === 409 || err.status === 429 ? 'busy' : 'unavailable'
+    try {
+      const result = this.requestRun(scriptId, botId, null, { ids, event }, priority, valid)
+      return result instanceof Promise ? { status: 'queued', later: result.then(status, failed) } : { status: status(result) }
+    } catch (err) { return { status: failed(err) } }
+  }
+
+  consoleClosePending(rt) {
+    return !!rt.consoleClose && rt.consoleClose.client === rt.bot && rt.consoleClose.generation === rt.connectionGeneration
+  }
+
+  // A single claim per bot during preemption. This is not a run queue: a
+  // higher-priority request may replace it, and lower/equal requests are dropped.
+  withPriority(botId, priority, start, manual = false) {
+    const rt = this.rtFor(botId)
+    if (!rt || rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
+    if (this.consoleClosePending(rt)) throw conflictError('bot is waiting for a Console inventory close')
+    const handoff = this.handoffs.get(botId)
+    const run = rt.scriptRun
+    if (handoff && priority >= handoff.priority) throw conflictError('bot has higher or equal priority work')
+    if (run && !manual && priority >= this.priority(botId, run.scriptId)) {
+      throw conflictError('bot has higher or equal priority work')
+    }
+    const settling = rt.scriptReservation || this.hasUnfinishedRun(botId)
+    if (!manual && !run && !handoff) {
+      if (settling) throw conflictError('bot is waiting for the previous script run to finish')
+      return start()
+    }
+    const client = rt.bot
+    const generation = rt.connectionGeneration
+    const claim = { priority, manual }
+    const valid = () => this.handoffs.get(botId) === claim && this.rtFor(botId) === rt &&
+      rt.status === 'online' && rt.bot === client && rt.connectionGeneration === generation
+    this.handoffs.set(botId, claim)
+    return (async () => {
+      try {
+        if (run) this.cancelRun(run.id, { keepRepeat: true, reason: manual ? 'preempted by a Console command' : 'preempted by a higher-priority script' })
+        const deadline = performance.now() + HANDOFF_MS
+        while (valid() && (rt.scriptReservation || this.hasUnfinishedRun(botId)) && performance.now() < deadline) await delay(15)
+        if (!valid()) throw conflictError('bot disconnected or higher-priority work took over')
+        if (rt.scriptReservation || this.hasUnfinishedRun(botId)) throw conflictError('previous script did not stop in time')
+        return await start(valid, claim)
+      } finally {
+        if (this.handoffs.get(botId) === claim) this.handoffs.delete(botId)
+      }
+    })()
+  }
+
+  requestRun(scriptId, botId, repeat = null, trigger = null, priority = this.priority(botId, scriptId), validTrigger) {
+    const rt = this.rtFor(botId)
+    if (!rt || rt.startupGeneration !== rt.connectionGeneration) throw conflictError('bot is still running startup commands')
+    if (!this.readPublishedRaw(scriptId)) throw conflictError('publish the script before running it')
+    return this.withPriority(botId, priority, (_, claim) => {
+      if (repeat && this.repeats.get(this.attachmentKey(botId, scriptId)) !== repeat) throw conflictError('repeat stopped')
+      if (trigger || (claim && priority <= MAX_ATTACHMENTS_PER_BOT)) this.findAttachment(botId, scriptId)
+      if (claim && validTrigger && (!this.canAutoTrigger() || !validTrigger())) throw conflictError('trigger changed while waiting')
+      return this.startRun(scriptId, botId, repeat, trigger, claim)
+    })
   }
 
   // ---- runs ----------------------------------------------------------------
@@ -655,7 +799,18 @@ class ScriptManager {
     return false
   }
 
-  startRun(scriptId, botId, repeat = null) {
+  runnerSlotsTaken(claim) {
+    let count = this.activeRunCount()
+    for (const [botId, pending] of this.handoffs) {
+      // A pending script inherits the slot of the run it displaced. Do not
+      // count it twice while its predecessor is still shutting down.
+      if (!pending.manual && pending !== claim && !this.hasUnfinishedRun(botId)) count++
+    }
+    return count
+  }
+
+  startRun(scriptId, botId, repeat = null, trigger = null, claim) {
+    if (this.handoffs.get(botId) !== claim) throw conflictError('bot has higher priority work')
     this.readMeta(scriptId)
     const published = this.readPublishedRaw(scriptId)
     if (!published) throw conflictError('publish the script before running it')
@@ -663,6 +818,7 @@ class ScriptManager {
     const bot = this.botManager.state.bots.find((item) => item.id === botId)
     if (!bot) throw httpError(404, 'bot not found')
     const rt = this.botManager.runtime(bot)
+    if (this.consoleClosePending(rt)) throw conflictError('bot is waiting for a Console inventory close')
     if (rt.scriptRun) throw conflictError('this bot already has a script run', { runId: rt.scriptRun.id })
     if (rt.scriptReservation) {
       throw conflictError('this bot is waiting for a cancelled script action to settle', { runId: rt.scriptReservation.runId })
@@ -672,7 +828,7 @@ class ScriptManager {
     }
     if (rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
     if (rt.startupGeneration !== rt.connectionGeneration) throw conflictError('bot is still running startup commands')
-    if (this.activeRunCount() >= this.maxConcurrent) throw httpError(429, 'too many script runs are active')
+    if (this.runnerSlotsTaken(claim) >= this.maxConcurrent) throw httpError(429, 'too many script runs are active')
 
     const run = {
       id: crypto.randomBytes(8).toString('hex'),
@@ -680,6 +836,7 @@ class ScriptManager {
       revision: published.revision,
       botId,
       repeat,
+      trigger,
       generation: rt.connectionGeneration,
       status: 'running',
       error: null,
@@ -754,19 +911,24 @@ class ScriptManager {
     if (run.status === 'failed' && run.repeat && this.repeats.get(this.attachmentKey(run.botId, run.scriptId)) === run.repeat) {
       this.stopRepeat(run.botId, run.scriptId, false)
     }
+    if (run.trigger) {
+      const { event, ids } = run.trigger
+      run.trigger = null
+      this.triggers.finished(run.botId, run.scriptId, ids, event, run.status)
+    }
     this.log(`script run ${run.id} ${run.status}${run.error ? ` (${run.error.code})` : ''}`)
     this.trimRuns()
   }
 
-  cancelRun(runId) {
+  cancelRun(runId, { keepRepeat = false, reason = 'run cancelled' } = {}) {
     const run = this.runs.get(runId)
     if (!run) return null
     if (run.status !== 'running') return run
-    if (run.repeat && this.repeats.get(this.attachmentKey(run.botId, run.scriptId)) === run.repeat) {
+    if (!keepRepeat && run.repeat && this.repeats.get(this.attachmentKey(run.botId, run.scriptId)) === run.repeat) {
       this.stopRepeat(run.botId, run.scriptId, false)
     }
     run.status = 'canceled'
-    run.error = { code: 'CANCELLED', message: 'run cancelled' }
+    run.error = { code: 'CANCELLED', message: reason }
     run.endedAt = Date.now()
     if (run.session) run.session.close()
     const rt = this.rtFor(run.botId)
@@ -863,6 +1025,7 @@ class ScriptManager {
   }
 
   cancelAll(message = 'panel shutting down') {
+    this.handoffs.clear()
     for (const botId of this.pendingRepeatStarts.keys()) this.cancelRepeatOnConnect(botId)
     for (const repeat of this.repeats.values()) this.stopRepeat(repeat.botId, repeat.scriptId, false)
     for (const run of this.runs.values()) {
@@ -923,6 +1086,7 @@ class ScriptSession {
     this.waiters = new Set()
     this.actionTail = Promise.resolve()
     this.actionCount = 0
+    this.variableCallsLeft = MAX_VARIABLE_CALLS_PER_RUN
     this.onChat = (username, message) => this.handleChat(username, message)
     this.onWindowOpen = () => this.handleWindow()
     client.on('chat', this.onChat)
@@ -1069,6 +1233,20 @@ class ScriptSession {
       return this.queueAction(() => this.trackAction(() => this.client.chat(text))).then(() => null)
     }
 
+    if (VARIABLE_METHODS.has(method)) {
+      if (this.variableCallsLeft === 0) throw codedError('STORAGE_LIMIT', 'a run can make at most 256 variable calls')
+      this.variableCallsLeft--
+      const { scriptId, botId } = this.run
+      return this.manager.variables.call(this.manager.dirFor(scriptId), botId, method, params, () => {
+        if (this.closed || this.run.status !== 'running' || this.rt.scriptRun !== this.run) {
+          throw codedError('CANCELLED', 'run is no longer active')
+        }
+        if (!this.validConnection()) throw codedError('DISCONNECTED', 'bot is not connected')
+      })
+    }
+
+    if (method === 'trigger') return this.run.trigger?.event ?? null
+
     if (method === 'snapshot') {
       return this.snapshotData()
     }
@@ -1083,6 +1261,26 @@ class ScriptSession {
       const current = this.windowSnapshot()
       if (current) return current
       return this.addWaiter('window', ms)
+    }
+
+    if (method === 'closeWindow') {
+      const { token } = params
+      if (!Number.isSafeInteger(token) || token < 1) throw codedError('INVALID_PARAMS', 'closeWindow requires a window token')
+      return this.queueAction(() => {
+        const binding = this.rt.windowBinding
+        if (!binding || binding.token !== token || binding.generation !== this.generation ||
+            this.client.currentWindow !== binding.window || binding.window.id !== binding.id) {
+          throw codedError('STALE_WINDOW', 'window changed; take a fresh snapshot before closing')
+        }
+        return this.trackAction(async () => {
+          // A local windowClose is not proof that Mineflayer's action has settled.
+          await this.client.closeWindow(binding.window)
+          await delay(55)
+          if (!this.validConnection()) throw codedError('DISCONNECTED', 'script no longer owns this connection')
+          if (this.client.currentWindow) throw codedError('WINDOW_OPEN', 'an inventory is still open after close')
+          return null
+        })
+      })
     }
 
     if (method === 'clickSlot') {

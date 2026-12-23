@@ -298,7 +298,15 @@ async function main() {
     const scriptId = scripts[0].id
 
     // Edit, save draft, publish revision 1, and run it.
-    const firstSource = `log('browser run one')`
+    const firstSource = `const event = await bot.trigger()
+if (event) {
+  if (!Object.isFrozen(event) || event.text !== 'open the fixture shop') throw new Error('invalid automatic trigger context')
+  log('automatic ' + event.type + ' run from ' + event.sender)
+} else {
+  const old = await bot.getVar('balance')
+  if (old === undefined) await bot.setVar('balance', 41)
+  log('browser run one, previous balance ' + old)
+}`
     await page.locator('#script-source').fill(firstSource)
     await page.locator('#script-save').click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v2'), 'draft save confirmation missing')
@@ -312,16 +320,78 @@ async function main() {
     await page.locator('#bot-script-library').selectOption(scriptId)
     await page.getByRole('button', { name: 'Attach script' }).click()
     await attachment.waitFor()
+    await page.getByText('Runs are capped at 10 minutes.', { exact: false }).waitFor()
     await runNow()
     await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded'), 'first run did not succeed', 15000)
-    await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser run one'), 'first run log missing')
+    await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser run one, previous balance undefined'), 'first run log missing')
     const firstRun = (await socketRequest(socketPath, '/runs')).data.runs.find((run) => run.scriptId === scriptId)
     assert.equal(firstRun.revision, 1)
     assert.equal(firstRun.status, 'succeeded')
 
+    const dialog = page.getByRole('dialog')
+    const startRule = async (type) => {
+      await attachment.getByRole('button', { name: 'Add automatic trigger' }).click()
+      await dialog.locator('[name=type]').selectOption(type)
+    }
+    const saveRule = async () => {
+      await dialog.getByRole('button', { name: 'Save trigger' }).click()
+      await dialog.waitFor({ state: 'hidden' })
+    }
+    await startRule('global')
+    await dialog.getByLabel('Text contains').fill('fixture shop')
+    await saveRule()
+    await attachment.locator('[data-trigger-type=global]').waitFor()
+    await startRule('whisper')
+    await dialog.getByLabel('From player').fill('Tester')
+    await saveRule()
+    await attachment.locator('[data-trigger-type=whisper]').waitFor()
+    await startRule('time')
+    await dialog.getByLabel('Repeat').selectOption('daily')
+    await dialog.getByLabel('Date', { exact: true }).fill('2099-04-11')
+    await dialog.getByLabel('Time', { exact: true }).fill('18:00')
+    await dialog.getByLabel('Time zone', { exact: true }).fill('Europe/Berlin')
+    await saveRule()
+    await attachment.locator('[data-trigger-type=time]').getByText(/Next:/).waitFor()
+    await openConsole(page)
+    await page.getByRole('button', { name: 'Chat', exact: true }).click()
+    assert.equal((await socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-trigger-chat' })).status, 200)
+    await waitFor(async () => (await consoleOutput.textContent()).includes('open the fixture shop x2'), 'classified repeat missing from Console')
+    await botScripts()
+    await attachment.locator('[data-trigger-type=global]').getByText(/Last: Succeeded/).waitFor()
+    assert.equal(await attachment.locator('[data-trigger-type=whisper]').getByText(/Last:/).count(), 0)
+    const triggered = (await socketRequest(socketPath, '/runs')).data.runs.filter((r) => r.scriptId === scriptId && r.id !== firstRun.id)
+    assert.equal(triggered.length, 1, 'identical network messages stack visually and have no duplicate trigger run in cooldown')
+    const triggerRun = (await socketRequest(socketPath, `/runs/${triggered[0].id}`)).data
+    assert.ok(JSON.stringify(triggerRun).includes('automatic global run from Tester'))
+    await attachment.getByRole('button', { name: 'Edit Whisper trigger' }).click()
+    await dialog.getByLabel('Enabled').uncheck()
+    await saveRule()
+    await attachment.locator('[data-trigger-type=whisper]').getByText(/Paused/).waitFor()
+    await attachment.getByRole('button', { name: 'Edit Whisper trigger' }).click()
+    await dialog.getByLabel('Enabled').check()
+    await saveRule()
+    await waitFor(async () => (await attachment.locator('[data-trigger-type=whisper]').getByText(/Paused/).count()) === 0, 'rule did not resume')
+    await startRule('global')
+    await dialog.getByLabel('Text contains').fill('never match this fixture')
+    await saveRule()
+    await attachment.getByText(/never match this fixture/).waitFor()
+    const disposable = attachment.locator('[data-trigger-type=global]').filter({ hasText: 'never match this fixture' })
+    await disposable.getByRole('button', { name: 'Edit Global chat trigger' }).click()
+    page.once('dialog', (confirmation) => confirmation.accept())
+    await dialog.getByRole('button', { name: 'Delete' }).click()
+    await disposable.waitFor({ state: 'detached' })
+
+
     // Edit and publish revision 2 with a long-running script, then cancel it from the UI.
     await libraryTab()
-    const longSource = `log('browser waiting')\nawait new Promise(() => {})`
+    const longSource = `
+if (await bot.getVar('balance') !== 41) throw new Error('revision did not see the saved balance')
+await bot.setVar('balance', 73)
+await bot.setVar('temporary', null)
+if (await bot.getVar('temporary') !== null || !(await bot.deleteVar('temporary')) ||
+    await bot.getVar('temporary') !== undefined) throw new Error('null or delete did not round trip')
+log('browser waiting')
+await new Promise(() => {})`
     await page.locator('#script-source').fill(longSource)
     await page.locator('#script-save').click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v3'), 'second draft save missing')
@@ -375,7 +445,7 @@ async function main() {
     const finalRun = (await socketRequest(socketPath, `/runs/${finalMeta.id}`)).data.run
     assert.equal(finalRun.revision, 1)
     assert.equal(finalRun.status, 'succeeded')
-    assert.deepEqual(finalRun.logs, ['browser run one'])
+    assert.deepEqual(finalRun.logs, ['browser run one, previous balance 73'])
 
     // A delayed successful save must not mark newer editor text saved or publishable.
     await libraryTab()
@@ -447,6 +517,56 @@ async function main() {
     assert.equal((await socketRequest(socketPath, attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 500 })).status, 200)
     await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), 'SSE did not restore the 500 ms setting')
 
+    // Reorder without altering the trigger controls, including keyboard access.
+    const extraId = extraScript.data.script.id
+    const scriptsCard = page.locator('#bot-tab-scripts > .card').first()
+    await page.locator('#bot-script-library').selectOption(extraId)
+    await page.getByRole('button', { name: 'Attach script', exact: true }).click()
+    const grips = scriptsCard.getByRole('button', { name: /^Reorder / })
+    const extraRow = page.locator(`[data-script-attachment="${extraId}"]`)
+    await extraRow.waitFor()
+    const grip = extraRow.getByRole('button', { name: /^Reorder / })
+    assert.equal(await scriptsCard.locator('.script-command-priority .script-rank').textContent(), '#0')
+    assert.equal(await scriptsCard.locator('.script-command-priority button').count(), 0)
+    assert.equal(await grips.count(), 2)
+    await grip.press('ArrowUp')
+    await waitFor(async () => (await extraRow.locator('.script-rank').textContent()) === '#1', 'keyboard priority was not saved')
+    const grabbedGrip = await grip.elementHandle()
+    const beforeDragTrigger = (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments
+      .find((row) => row.scriptId === scriptId).rules.find((rule) => rule.type === 'global').last.at
+    await grip.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+    const start = await grip.boundingBox()
+    assert.ok(start)
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+    await page.mouse.down()
+    const triggerRefresh = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/api/bots/bot/script-attachments') || response.request().method() !== 'GET' || response.status() !== 200) return false
+      const { attachments } = await response.json()
+      return attachments.find((row) => row.scriptId === scriptId)?.rules.some((rule) => rule.type === 'global' && rule.last?.at > beforeDragTrigger)
+    })
+    assert.equal((await socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-trigger-chat' })).status, 200)
+    await triggerRefresh
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await grabbedGrip.evaluate((node) => node.isConnected), true, 'trigger status refresh removed the active drag handle')
+    // Scroll the destination's lower half into view while holding the grip.
+    const destination = page.locator(`[data-script-attachment="${scriptId}"]`)
+    await destination.evaluate((node) => node.scrollIntoView({ block: 'end' }))
+    const goal = await destination.boundingBox()
+    assert.ok(goal)
+    const dropY = Math.min(goal.y + goal.height - 12, page.viewportSize().height - 65)
+    assert.ok(dropY > goal.y + goal.height / 2, 'lower half of destination must be visible')
+    await page.mouse.move(goal.x + 25, dropY)
+    await waitFor(async () => (await destination.getAttribute('class')).includes('script-drop-after'), 'drag did not reach the intended drop target')
+    await page.mouse.up()
+    await waitFor(async () => (await extraRow.locator('.script-rank').textContent()) === '#2', 'drag priority was not saved')
+    if (SCREENSHOTS) {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await scriptsCard.screenshot({ path: path.join(SCREENSHOTS, '08-priority-reordered.png') })
+      await page.setViewportSize({ width: 1280, height: 1000 })
+    }
+    assert.equal((await socketRequest(socketPath, `/bots/bot/script-attachments/${extraId}`, 'DELETE')).status, 200)
+    await extraRow.waitFor({ state: 'detached' })
+
     // Restart while armed; settings persist but execution does not re-arm.
     await attachment.getByRole('button', { name: 'Start repeat' }).click()
     await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not re-arm')
@@ -485,8 +605,12 @@ async function main() {
     await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0]?.status === 'online', 'fake bot did not spawn with checkbox on')
     assert.equal((await readAttachment()).active, false, 'repeat armed immediately on spawn')
     await waitFor(async () => (await readAttachment()).active, 'checked repeat did not re-arm after process restart')
-    await waitFor(async () => (await socketRequest(socketPath, '/runs')).data.runs.some((run) => run.scriptId === scriptId),
-      're-armed repeat did not invoke the script')
+    await waitFor(async () => {
+      const run = (await socketRequest(socketPath, '/runs')).data.runs.find((item) => item.scriptId === scriptId && item.status === 'succeeded')
+      if (!run) return false
+      const detail = (await socketRequest(socketPath, `/runs/${run.id}`)).data.run
+      return detail.logs.includes('browser run one, previous balance 73')
+    }, 'saved balance was not read by the re-armed repeat after agent restart')
     await page.goto(`http://127.0.0.1:${port}/`)
     await botScripts()
     await attachment.getByRole('button', { name: 'Stop repeat' }).click()
@@ -514,9 +638,9 @@ async function main() {
       }
       const screenshot = async (name) => {
         await noOverflow()
-        if (SCREENSHOTS && (width === 390 || /^0[3-6]-/.test(name))) {
+        if (SCREENSHOTS && (width === 390 || /^0[3-7]-/.test(name))) {
           const suffix = width === 390 ? '' : `-${width}px`
-          await phone.screenshot({ path: path.join(SCREENSHOTS, name + suffix + '.png'), fullPage: true })
+          await phone.screenshot({ path: path.join(SCREENSHOTS, name + suffix + '.png'), fullPage: name !== '07-time-trigger' })
         }
       }
       await phone.locator('[data-panel="bots"]').click()
@@ -530,6 +654,10 @@ async function main() {
       await phone.getByText('Published r1 · Every 500 ms · Stopped', { exact: true }).waitFor()
       assert.equal(await phone.getByRole('checkbox', { name: 'Restart repeat when the bot connects' }).isChecked(), true)
       await screenshot('03-bot-scripts')
+      await phone.getByRole('button', { name: 'Edit At a time trigger' }).click()
+      await phone.getByRole('dialog').getByLabel('Time zone', { exact: true }).waitFor()
+      await screenshot('07-time-trigger')
+      await phone.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click()
       await openConsole(phone)
       await phone.locator('#bot-console-output').getByText('<Tester> hello from fake').waitFor()
       await phone.locator('#bot-console-output').getByText('Repeat sample x100', { exact: true }).waitFor()
@@ -575,7 +703,7 @@ async function main() {
     await page.locator('#login-view').waitFor()
     assert.equal(await consoleOutput.textContent(), '', 'chat stayed on screen after sign-out')
     assert.deepEqual(browserErrors, [], `browser reported errors: ${JSON.stringify(browserErrors)}`)
-    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, opt-in restart persistence, Console and favorites, logout, 320/390px layout, four-row high-slot transfer`)
+    console.log(`scripts browser test passed (${FIXTURE_RUNNER ? 'fake runner, no OS isolation claim' : 'real sandbox'}): library, attach, run/cancel, interval/stop, automatic triggers, opt-in restart persistence, Console and favorites, logout, 320/390px layout, four-row high-slot transfer`)
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

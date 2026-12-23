@@ -45,6 +45,8 @@ let attachmentLoadRevision = 0
 let botScriptCatalogRevision = 0
 const attachmentDrafts = new Map()
 const attachmentPending = new Set()
+const priorityPending = new Set()
+let attachmentDrag = null
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -106,6 +108,7 @@ function updateBadge(node, status) {
 }
 
 const schedulesView = createSchedulesView({ $, el, api, showError })
+const scriptTriggerView = createScriptTriggerView({ el, api, attachmentURL, showError, refresh: () => loadBotScripts({ attachmentsOnly: true }) })
 
 // ---- navigation ------------------------------------------------------------
 
@@ -232,6 +235,7 @@ function showLogin(message) {
   syncConsole()
   resetAuth()
   schedulesView.reset()
+  scriptTriggerView.reset()
   sseRevision += 1
   clearTimeout(sseRetryTimer)
   sseRetryTimer = null
@@ -1225,7 +1229,7 @@ $('detail-command-send').addEventListener('click', async () => {
   try {
     const result = await api('/api/bots/command', {
       method: 'POST',
-      body: JSON.stringify({ botId: bot.id, command: commandInput.value.trim() }),
+      body: JSON.stringify({ botId: bot.id, command: commandInput.value.trim(), console: true }),
       signal: AbortSignal.timeout(8000)
     })
     if (!isCurrent()) return
@@ -1395,9 +1399,100 @@ function attachmentURL(botId, scriptId, action) {
   return scriptId ? `${base}/${encodeURIComponent(scriptId)}${action ? `/${action}` : ''}` : base
 }
 
+async function moveScript(botId, id, index) {
+  const previous = botAttachments.map((row) => row.scriptId)
+  const from = previous.indexOf(id)
+  if (priorityPending.has(botId) || from < 0 || index === from || index < 0 || index >= previous.length) return
+  const order = previous.slice()
+  order.splice(from, 1)
+  order.splice(index, 0, id)
+  priorityPending.add(botId)
+  updateAttachmentControls()
+  showError($('bot-scripts-error'), '')
+  const current = () => botScriptsVisible() && selectedBotId === botId
+  try {
+    await api(attachmentURL(botId), { method: 'PUT', body: JSON.stringify({ previous, order }) })
+    if (current()) $('bot-scripts-status').textContent = `Priority saved. Script moved to #${index + 1}.`
+  } catch (err) {
+    if (current()) showError($('bot-scripts-error'), err.message)
+  } finally {
+    priorityPending.delete(botId)
+    if (current()) {
+      await loadBotScripts({ attachmentsOnly: true })
+      updateAttachmentControls()
+      $('bot-script-attachments').querySelector(`[data-script-attachment="${CSS.escape(id)}"] .script-grip`)?.focus({ preventScroll: true })
+    }
+  }
+}
+
+function scriptGrip(botId, id, name, list) {
+  const grip = el('button', { type: 'button', class: 'script-grip', 'aria-label': `Reorder ${name}`,
+    title: 'Drag to reorder, or use the Up and Down arrow keys' })
+  grip.addEventListener('keydown', (event) => {
+    if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    const index = botAttachments.findIndex((row) => row.scriptId === id)
+    void moveScript(botId, id, index + (event.key === 'ArrowUp' ? -1 : 1))
+  })
+  grip.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || !event.isPrimary || grip.disabled || attachmentDrag) return
+    event.preventDefault()
+    grip.focus({ preventScroll: true })
+    const pointer = event.pointerId
+    grip.setPointerCapture(pointer)
+    const order = botAttachments.map((row) => row.scriptId)
+    const from = order.indexOf(id)
+    const drag = attachmentDrag = { botId, refresh: false }
+    let x = event.clientX, y = event.clientY, target, index, frame
+    const candidate = () => {
+      target?.classList.remove('script-drop-before', 'script-drop-after')
+      target = document.elementFromPoint(x, Math.min(innerHeight - 1, Math.max(0, y)))?.closest('[data-script-attachment]')
+      index = from
+      if (!target || !list.contains(target) || target.dataset.scriptAttachment === id) { target = null; return }
+      const box = target.getBoundingClientRect()
+      const after = y >= box.top + box.height / 2
+      const at = order.indexOf(target.dataset.scriptAttachment)
+      index = at + Number(after) - Number(at >= from)
+      if (index !== from) target.classList.add(after ? 'script-drop-after' : 'script-drop-before')
+    }
+    const scroll = () => {
+      if (!grip.isConnected || !botScriptsVisible() || selectedBotId !== botId) {
+        stop({ pointerId: pointer, type: 'pointercancel' })
+        return
+      }
+      if (y < 60) window.scrollBy(0, -10)
+      else if (y > innerHeight - 60) window.scrollBy(0, 10)
+      candidate()
+      frame = requestAnimationFrame(scroll)
+    }
+    const move = (e) => { if (e.pointerId === pointer) { x = e.clientX; y = e.clientY; candidate() } }
+    const stop = (e) => {
+      if (e.pointerId !== pointer) return
+      cancelAnimationFrame(frame)
+      target?.classList.remove('script-drop-before', 'script-drop-after')
+      grip.removeEventListener('pointermove', move)
+      grip.removeEventListener('pointerup', stop)
+      grip.removeEventListener('pointercancel', stop)
+      grip.removeEventListener('lostpointercapture', stop)
+      attachmentDrag = null
+      const sameBot = grip.isConnected && botScriptsVisible() && selectedBotId === botId
+      const unchangedOrder = botAttachments.length === order.length && botAttachments.every((row, i) => row.scriptId === order[i])
+      if (drag.refresh && sameBot) renderAttachments()
+      if (e.type === 'pointerup' && sameBot && unchangedOrder && index !== undefined) void moveScript(botId, id, index)
+    }
+    grip.addEventListener('pointermove', move)
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) grip.addEventListener(type, stop)
+    frame = requestAnimationFrame(scroll)
+  })
+  return grip
+}
+
 function renderAttachments() {
   if (!botScriptsVisible()) return
   const botId = selectedBotId
+  // Keep the captured element in the DOM until the drag ends. Fetches still
+  // update the model, so the deferred render uses the latest server state.
+  if (attachmentDrag?.botId === botId) { attachmentDrag.refresh = true; return }
   const list = $('bot-script-attachments')
   const menu = $('bot-script-library')
   const attach = $('bot-script-attach').querySelector('button')
@@ -1413,8 +1508,9 @@ function renderAttachments() {
     return
   }
   if (!botAttachments.length) list.append(el('p', { class: 'muted small', text: 'No scripts attached to this bot.' }))
-  for (const row of botAttachments) {
+  for (const [index, row] of botAttachments.entries()) {
     const key = JSON.stringify([botId, row.scriptId])
+    const grip = scriptGrip(botId, row.scriptId, row.name, list)
     const draft = attachmentDrafts.get(key)
     const trigger = el('select', { 'aria-label': `Trigger for ${row.name}` }, [
       el('option', { value: 'manual', text: 'Manual' }),
@@ -1449,8 +1545,11 @@ function renderAttachments() {
       const edited = triggerEdited || next.restartOnConnect !== (row.restartOnConnect === true)
       save.disabled = pending || (row.active && triggerEdited) || !edited
       const bot = selectedBot()
-      const hasRun = scriptRuns.some((run) => run.botId === botId && (run.status === 'running' || run.reserved))
-      primary.disabled = pending || (!row.active && (edited || !row.publishedRevision || bot?.status !== 'online' || (primaryAction === 'run' && hasRun)))
+      const active = scriptRuns.find((run) => run.botId === botId && (run.status === 'running' || run.reserved))
+      const activeRank = active ? botAttachments.findIndex((item) => item.scriptId === active.scriptId) : -1
+      const blocked = active && (active.reserved || (activeRank >= 0 && index >= activeRank))
+      grip.disabled = priorityPending.has(botId) || botAttachments.length < 2
+      primary.disabled = pending || (!row.active && (edited || !row.publishedRevision || bot?.status !== 'online' || (primaryAction === 'run' && blocked)))
       detach.disabled = pending
       availability.textContent = !row.publishedRevision ? 'Publish in the library before running.' : bot?.status !== 'online' ? 'Bot must be online to start.' : ''
     }
@@ -1470,12 +1569,15 @@ function renderAttachments() {
     detach.addEventListener('click', () => mutateAttachment(botId, row.scriptId, 'DELETE', null, {}, update))
     update()
     const wrapper = el('article', { class: 'script-attachment', 'data-script-attachment': row.scriptId }, [
-      el('strong', { class: 'script-attachment-name', text: row.name }),
-      el('div', { class: 'muted small', text: [row.publishedRevision ? `Published r${row.publishedRevision}` : 'Not yet published',
-        row.trigger === 'manual' ? 'Manual trigger' : `Every ${row.intervalMs} ms`, row.trigger === 'interval' ? (row.active ? 'Repeating' : 'Stopped') : null].filter(Boolean).join(' · ') }),
+      el('div', { class: 'script-rank-header' }, [grip, el('div', null, [
+        el('strong', { class: 'script-attachment-name', text: row.name }),
+        el('div', { class: 'muted small', text: [row.publishedRevision ? `Published r${row.publishedRevision}` : 'Not yet published',
+          row.trigger === 'manual' ? 'Manual trigger' : `Every ${row.intervalMs} ms`, row.trigger === 'interval' ? (row.active ? 'Repeating' : 'Stopped') : null].filter(Boolean).join(' · ') })
+      ]), el('span', { class: index === 0 ? 'script-rank script-rank-first' : 'script-rank', text: `#${index + 1}` })]),
       form,
       el('div', { class: 'script-attachment-actions' }, [primary, detach]),
-      availability
+      availability,
+      scriptTriggerView.list(botId, row)
     ])
     wrapper.updateControls = update
     list.append(wrapper)

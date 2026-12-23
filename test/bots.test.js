@@ -285,7 +285,10 @@ async function main() {
       packetClient = new FakeClient(options)
       packetClient._client = wire
       packetClient.registry = require('prismarine-registry')(packetVersion)
-      packetClient.registry.chatFormattingById = [{ formatString: 'chat.type.text', parameters: ['sender', 'content'] }]
+      const codec = require('minecraft-data')(packetVersion).loginPacket.dimensionCodec['minecraft:chat_type']
+      packetClient.registry.loadDimensionCodec(codec)
+      packetClient.uuidToUsername = { [p1]: 'Tester' }
+      wire.uuid = '33333333-3333-4333-8333-333333333333'
       packetClient.supportFeature = packetClient.registry.supportFeature
       require('mineflayer/lib/plugins/chat')(packetClient, {})
       setImmediate(() => packetClient.emit('spawn'))
@@ -315,12 +318,18 @@ async function main() {
     sendPacket(completeBox)
     sendPacket({ text: nbtString('ignored HUD') }, true)
     sendPacket(completeBox)
+    const triggerEvents = []
+    packetManager.setScripts({ wantsTriggerChat: () => true, receiveTrigger: (bot, generation, event) => triggerEvents.push([bot.id, generation, event]) })
     let playerIndex = 0
-    const sendPlayer = (value) => wire.deserializer.write(encoder.createPacketBuffer({
+    const bindingId = (name) => Number(Object.keys(packetClient.registry.chatFormattingById).find((id) => packetClient.registry.chatFormattingById[id].name === `minecraft:${name}`))
+    const globalKind = bindingId('chat')
+    const whisperKind = bindingId('msg_command_incoming')
+    const outgoingKind = bindingId('msg_command_outgoing')
+    const sendPlayer = (value, kind = globalKind, networkName = 'Tester', senderUuid = p1) => wire.deserializer.write(encoder.createPacketBuffer({
       name: 'player_chat', params: {
-        globalIndex: playerIndex, senderUuid: p1, index: playerIndex++, plainMessage: 'signed body',
+        globalIndex: playerIndex, senderUuid, index: playerIndex++, plainMessage: 'signed body',
         timestamp: 0n, salt: 0n, previousMessages: [], unsignedChatContent: { type: 'compound', value },
-        filterType: 0, type: { chatType: 0 }, networkName: nbtString('Tester')
+        filterType: 0, type: { chatType: kind }, networkName: nbtString(networkName), networkTargetName: nbtString('Target')
       }
     }))
     sendPlayer(firstPacket)
@@ -332,6 +341,31 @@ async function main() {
       ['packet prefix', undefined], ['packet prefix', undefined], ['ordinary prefix and restored suffix', 2],
       ['<Tester> packet prefix', undefined], ['<Tester> packet prefix', undefined], ['<Tester> ordinary prefix and restored suffix', 2]
     ], 'deep boxes lost before Prismarine rendering must stay separate without disabling complete normalized packets')
+    assert.deepEqual(triggerEvents.map(([, , e]) => e), [
+      { type: 'global', sender: 'Tester', text: 'ordinary prefix and restored suffix' },
+      { type: 'global', sender: 'Tester', text: 'ordinary prefix and restored suffix' }
+    ], 'complete public packets trigger individually even when Console stacks; incomplete packets do not')
+    const whisperFormat = packetClient.registry.chatFormattingById[whisperKind]
+    whisperFormat.parameters = ['content', 'sender']
+    whisperFormat.formatString = '%2$s whispers to you: %1$s'
+    sendPlayer({ text: nbtString('hello privately') }, whisperKind, 'NotTheRosterName')
+    sendPlayer({ text: nbtString('not incoming') }, outgoingKind)
+    sendPlayer({ text: nbtString('own echo') }, globalKind, 'NotTheBotName', wire.uuid)
+    const globalFormat = packetClient.registry.chatFormattingById[globalKind]
+    const sayKind = bindingId('say_command')
+    packetClient.registry.chatFormattingById[sayKind] = { ...globalFormat, name: 'plugin:public_chat_lookalike' }
+    sendPlayer({ text: nbtString('binding lookalike') }, sayKind)
+    sendPacket({ text: nbtString('Tester whispers: formatted imitation') })
+    assert.equal(triggerEvents.length, 3)
+    assert.deepEqual(triggerEvents[2], [packetBot.id, packetManager.runtime(packetBot).connectionGeneration,
+      { type: 'whisper', sender: 'Tester', text: 'hello privately' }])
+    sendPlayer({ text: nbtString('unknown public') }, globalKind, 'Tester', p2)
+    sendPlayer({ text: nbtString('unknown private') }, whisperKind, 'Tester', p2)
+    assert.deepEqual(triggerEvents.slice(3).map(([, , event]) => event), [
+      { type: 'global', sender: null, text: 'unknown public' },
+      { type: 'whisper', sender: null, text: 'unknown private' }
+    ], 'unrostered packets may match only text; a formatted display name is not the roster identity')
+    packetManager.setScripts(null)
     packetManager.stop(packetBot)
 
     const pinState = fixture('')

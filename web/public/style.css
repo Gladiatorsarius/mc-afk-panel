@@ -362,6 +362,16 @@ a { color: var(--accent); }
 .script-attach-form select { min-width: 0; }
 .script-attachment { display: grid; gap: 8px; padding: 13px 0; border-bottom: 1px solid var(--line); }
 .script-attachment-name { overflow-wrap: anywhere; }
+.script-command-priority, .script-rank-header { display: grid; gap: 9px; align-items: center; }
+.script-command-priority { grid-template-columns: minmax(0, 1fr) auto; padding: 9px 11px; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); }
+.script-rank-header { grid-template-columns: 44px minmax(0, 1fr) auto; }
+.script-rank { padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.script-rank-first { color: var(--accent); border-color: var(--accent); }
+.script-grip { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 1px solid var(--line); background: var(--raised); color: var(--muted); cursor: grab; touch-action: none; }
+.script-grip::before { content: ''; width: 12px; height: 18px; background: radial-gradient(circle, currentColor 1.4px, transparent 1.8px) 0 0 / 6px 6px; }
+.script-grip:active { cursor: grabbing; }
+.script-drop-before { box-shadow: inset 0 3px var(--accent); }
+.script-drop-after { box-shadow: inset 0 -3px var(--accent); }
 .script-trigger-settings { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
 .script-trigger-settings label { display: grid; gap: 4px; min-width: 0; }
 .script-trigger-settings input { width: 130px; max-width: 100%; }
@@ -401,3 +411,17 @@ a { color: var(--accent); }
 @media (max-width: 365px) {
   .main-nav .nav-item { flex-basis: 45%; }
 }
+
+.auto-trigger-list { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.auto-trigger-list h4, .trigger-item p { margin: 0; }
+.auto-trigger-list > button { justify-self: start; }
+.trigger-item { display: flex; align-items: start; gap: 8px; overflow-wrap: anywhere; }
+.trigger-item .grow { min-width: 0; flex: 1; }
+.auto-trigger-dialog { width: min(420px, calc(100% - 24px)); max-width: none; max-height: calc(100% - 24px); overflow: auto; color: inherit; }
+.auto-trigger-dialog::backdrop { background: rgb(0 0 0 / .65); }
+.trigger-fields { display: grid; gap: 10px; min-width: 0; }
+.trigger-fields[hidden] { display: none; }
+.trigger-fields fieldset { border: 0; margin: 0; padding: 0; }
+.trigger-field { display: grid; gap: 4px; min-width: 0; }
+.trigger-field input, .trigger-field select { width: 100%; min-width: 0; }
+.script-trigger-enabled { display: flex; align-items: center; gap: 6px; }
