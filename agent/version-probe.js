@@ -96,13 +96,14 @@ function probeError(message, status = 400) {
 }
 
 class VersionProbeManager {
-  constructor({ state, saveNow, save, changed, log, redact, timeoutMs, cleanupTimeoutMs }) {
+  constructor({ state, saveNow, save, changed, log, redact, timeoutMs, cleanupTimeoutMs, beforeConnect }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
     this.changed = changed
     this.log = log || (() => {})
     this.redact = redact || ((value) => String(value))
+    this.beforeConnect = beforeConnect
     this.timeoutMs = timeoutMs || DEFAULT_TIMEOUT_MS
     this.cleanupTimeoutMs = cleanupTimeoutMs || DEFAULT_CLEANUP_TIMEOUT_MS
     this.active = new Map()
@@ -202,8 +203,13 @@ class VersionProbeManager {
       run.currentVersion = version
       this.changed()
       const joinVersion = run.joinVersions[version]
-      const result = await auth.runExclusive(account.id, () => this.attempt(active, joinVersion))
-      if (this.active.get(active.server.id) !== active) return
+      const result = await auth.runExclusive(account.id, async () => {
+        const current = () => !this.shuttingDown && this.active.get(active.server.id) === active
+        if (!current()) return null
+        if (this.beforeConnect) await this.beforeConnect(account.id)
+        return current() ? this.attempt(active, joinVersion) : null
+      })
+      if (!result || this.active.get(active.server.id) !== active) return
       run.results.push({ version, joinVersion, ...result })
       run.currentVersion = null
       this.log(`server ${active.server.id} version ${version}${joinVersion !== version ? ` via ${joinVersion}` : ''}: ${result.outcome}${result.error ? ` (${result.error})` : ''}`)
