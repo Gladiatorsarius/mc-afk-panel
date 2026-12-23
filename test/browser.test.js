@@ -302,7 +302,11 @@ async function main() {
 if (event) {
   if (!Object.isFrozen(event) || event.text !== 'open the fixture shop') throw new Error('invalid automatic trigger context')
   log('automatic ' + event.type + ' run from ' + event.sender)
-} else log('browser run one')`
+} else {
+  const old = await bot.getVar('balance')
+  if (old === undefined) await bot.setVar('balance', 41)
+  log('browser run one, previous balance ' + old)
+}`
     await page.locator('#script-source').fill(firstSource)
     await page.locator('#script-save').click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v2'), 'draft save confirmation missing')
@@ -316,9 +320,10 @@ if (event) {
     await page.locator('#bot-script-library').selectOption(scriptId)
     await page.getByRole('button', { name: 'Attach script' }).click()
     await attachment.waitFor()
+    await page.getByText('Runs are capped at 10 minutes.', { exact: false }).waitFor()
     await runNow()
     await waitFor(async () => (await page.locator('#script-run-status').textContent()).includes('succeeded'), 'first run did not succeed', 15000)
-    await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser run one'), 'first run log missing')
+    await waitFor(async () => (await page.locator('#script-log-output').textContent()).includes('browser run one, previous balance undefined'), 'first run log missing')
     const firstRun = (await socketRequest(socketPath, '/runs')).data.runs.find((run) => run.scriptId === scriptId)
     assert.equal(firstRun.revision, 1)
     assert.equal(firstRun.status, 'succeeded')
@@ -379,7 +384,14 @@ if (event) {
 
     // Edit and publish revision 2 with a long-running script, then cancel it from the UI.
     await libraryTab()
-    const longSource = `log('browser waiting')\nawait new Promise(() => {})`
+    const longSource = `
+if (await bot.getVar('balance') !== 41) throw new Error('revision did not see the saved balance')
+await bot.setVar('balance', 73)
+await bot.setVar('temporary', null)
+if (await bot.getVar('temporary') !== null || !(await bot.deleteVar('temporary')) ||
+    await bot.getVar('temporary') !== undefined) throw new Error('null or delete did not round trip')
+log('browser waiting')
+await new Promise(() => {})`
     await page.locator('#script-source').fill(longSource)
     await page.locator('#script-save').click()
     await waitFor(async () => (await page.locator('#script-editor-status').textContent()).includes('Draft saved as v3'), 'second draft save missing')
@@ -433,7 +445,7 @@ if (event) {
     const finalRun = (await socketRequest(socketPath, `/runs/${finalMeta.id}`)).data.run
     assert.equal(finalRun.revision, 1)
     assert.equal(finalRun.status, 'succeeded')
-    assert.deepEqual(finalRun.logs, ['browser run one'])
+    assert.deepEqual(finalRun.logs, ['browser run one, previous balance 73'])
 
     // A delayed successful save must not mark newer editor text saved or publishable.
     await libraryTab()
@@ -593,8 +605,12 @@ if (event) {
     await waitFor(async () => (await socketRequest(socketPath, '/state')).data.bots[0]?.status === 'online', 'fake bot did not spawn with checkbox on')
     assert.equal((await readAttachment()).active, false, 'repeat armed immediately on spawn')
     await waitFor(async () => (await readAttachment()).active, 'checked repeat did not re-arm after process restart')
-    await waitFor(async () => (await socketRequest(socketPath, '/runs')).data.runs.some((run) => run.scriptId === scriptId),
-      're-armed repeat did not invoke the script')
+    await waitFor(async () => {
+      const run = (await socketRequest(socketPath, '/runs')).data.runs.find((item) => item.scriptId === scriptId && item.status === 'succeeded')
+      if (!run) return false
+      const detail = (await socketRequest(socketPath, `/runs/${run.id}`)).data.run
+      return detail.logs.includes('browser run one, previous balance 73')
+    }, 'saved balance was not read by the re-armed repeat after agent restart')
     await page.goto(`http://127.0.0.1:${port}/`)
     await botScripts()
     await attachment.getByRole('button', { name: 'Stop repeat' }).click()

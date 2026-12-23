@@ -107,7 +107,7 @@ async function sandboxUnitChecks() {
   const guardCheck = execFileSync(path.join(ROOT, 'agent', '.panel-script-guard'), ['--check'], { encoding: 'utf8', timeout: 3000 })
   assert.match(guardCheck, /kernel denied subprocess creation/)
   assert.equal(SANDBOX_LIMITS.cpuSeconds, 10)
-  assert.equal(SANDBOX_LIMITS.wallMs, 30000)
+  assert.equal(SANDBOX_LIMITS.wallMs, 600000)
   const wallStarted = Date.now()
   let readyAt = 0
   const handle = runScript({
@@ -377,7 +377,7 @@ log(JSON.stringify({ api: Object.keys(bot).sort(), raw: typeof bot.clickWindow +
 `)
     const isolationRun = await runToEnd(isolation.id)
     const iso = logObject(isolationRun, 'api')
-    assert.deepEqual(iso.api, ['chat', 'clickSlot', 'snapshot', 'waitForChat', 'waitForWindow'])
+    assert.deepEqual(iso.api, ['chat', 'clickSlot', 'deleteVar', 'getVar', 'setVar', 'snapshot', 'trigger', 'waitForChat', 'waitForWindow'])
     assert.equal(iso.raw, 'undefined:undefined')
     assert.equal(iso.snapshot.username, 'FakeBot')
     assert.equal(iso.snapshot.pos, true)

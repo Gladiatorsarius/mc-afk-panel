@@ -18,7 +18,7 @@ const MAX_LOG_LINE = 512
 const MAX_REPLY_BYTES = 64 * 1024
 
 const SANDBOX_LIMITS = {
-  wallMs: 30000,
+  wallMs: 10 * 60 * 1000,
   cpuSeconds: 10,
   addressSpaceKb: 1228800,
   scopeMemoryBytes: 256 * 1024 * 1024,
@@ -60,7 +60,7 @@ function runScript(options) {
   const source = options && options.source
   const call = options && options.call
   const onLog = options && options.onLog
-  const wallMs = options && Number.isFinite(options.wallMs) && options.wallMs > 0 ? options.wallMs : SANDBOX_LIMITS.wallMs
+  const wallMs = options && Number.isFinite(options.wallMs) && options.wallMs > 0 ? Math.min(options.wallMs, SANDBOX_LIMITS.wallMs) : SANDBOX_LIMITS.wallMs
   if (typeof source !== 'string') throw sandboxError('INVALID_SCRIPT', 'script source must be a string')
   if (typeof call !== 'function') throw sandboxError('INVALID_ARGUMENT', 'call handler is required')
 
@@ -112,7 +112,7 @@ function launch({ source, call, onLog, wallMs, scope, parent, scopeEnv, libs }) 
       '--property=KillMode=control-group',
       '--property=KillSignal=SIGKILL',
       '--property=TimeoutStopSec=5s',
-      '--property=RuntimeMaxSec=35s',
+      `--property=RuntimeMaxSec=${SANDBOX_LIMITS.wallMs}ms`,
       ...(parent ? [`--property=BindsTo=${parent}`, `--property=After=${parent}`] : []),
       '/usr/bin/env', '-i', '/usr/bin/unshare',
       '--user', '--map-root-user', '--mount', '--net', '--pid', '--fork', '--ipc', '--uts',

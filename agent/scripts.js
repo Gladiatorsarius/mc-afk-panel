@@ -6,6 +6,7 @@ const crypto = require('crypto')
 const defaultSandbox = require('./script-sandbox')
 const { ScriptTriggers } = require('./script-triggers')
 const { setTimeout: delay } = require('node:timers/promises')
+const { ScriptVariables } = require('./script-variables')
 
 const MAX_SOURCE_BYTES = 8192
 const MAX_SOURCE_JSON_BYTES = 12288
@@ -31,7 +32,9 @@ const MAX_QUEUED_ACTIONS = 32
 // Mineflayer 4.39.1 delays some clicks for 500ms after digging, before it selects the window.
 const CLICK_DIG_COOLDOWN_MS = 500
 const MAX_INVENTORY_ITEMS = 46
-const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot', 'trigger'])
+const MAX_VARIABLE_CALLS_PER_RUN = 256
+const VARIABLE_METHODS = new Set(['getVar', 'setVar', 'deleteVar'])
+const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot', 'trigger', ...VARIABLE_METHODS])
 
 function httpError(status, message, extra) {
   const err = new Error(message)
@@ -180,6 +183,7 @@ class ScriptManager {
     this.maxConcurrent = Number.isInteger(maxConcurrent) ? maxConcurrent : MAX_CONCURRENT_RUNS
     this.runs = new Map()
     this.handoffs = new Map()
+    this.variables = new ScriptVariables()
     this.repeats = new Map()
     this.pendingRepeatStarts = new Map()
     this.repeatTimer = null
@@ -1082,6 +1086,7 @@ class ScriptSession {
     this.waiters = new Set()
     this.actionTail = Promise.resolve()
     this.actionCount = 0
+    this.variableCallsLeft = MAX_VARIABLE_CALLS_PER_RUN
     this.onChat = (username, message) => this.handleChat(username, message)
     this.onWindowOpen = () => this.handleWindow()
     client.on('chat', this.onChat)
@@ -1226,6 +1231,18 @@ class ScriptSession {
         throw codedError('INVALID_PARAMS', 'invalid chat text')
       }
       return this.queueAction(() => this.trackAction(() => this.client.chat(text))).then(() => null)
+    }
+
+    if (VARIABLE_METHODS.has(method)) {
+      if (this.variableCallsLeft === 0) throw codedError('STORAGE_LIMIT', 'a run can make at most 256 variable calls')
+      this.variableCallsLeft--
+      const { scriptId, botId } = this.run
+      return this.manager.variables.call(this.manager.dirFor(scriptId), botId, method, params, () => {
+        if (this.closed || this.run.status !== 'running' || this.rt.scriptRun !== this.run) {
+          throw codedError('CANCELLED', 'run is no longer active')
+        }
+        if (!this.validConnection()) throw codedError('DISCONNECTED', 'bot is not connected')
+      })
     }
 
     if (method === 'trigger') return this.run.trigger?.event ?? null
