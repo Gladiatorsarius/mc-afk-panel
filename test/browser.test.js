@@ -505,6 +505,56 @@ if (event) {
     assert.equal((await socketRequest(socketPath, attachmentPath, 'PUT', { trigger: 'interval', intervalMs: 500 })).status, 200)
     await waitFor(async () => /Every 500 ms/.test(await attachment.textContent()), 'SSE did not restore the 500 ms setting')
 
+    // Reorder without altering the trigger controls, including keyboard access.
+    const extraId = extraScript.data.script.id
+    const scriptsCard = page.locator('#bot-tab-scripts > .card').first()
+    await page.locator('#bot-script-library').selectOption(extraId)
+    await page.getByRole('button', { name: 'Attach script', exact: true }).click()
+    const grips = scriptsCard.getByRole('button', { name: /^Reorder / })
+    const extraRow = page.locator(`[data-script-attachment="${extraId}"]`)
+    await extraRow.waitFor()
+    const grip = extraRow.getByRole('button', { name: /^Reorder / })
+    assert.equal(await scriptsCard.locator('.script-command-priority .script-rank').textContent(), '#0')
+    assert.equal(await scriptsCard.locator('.script-command-priority button').count(), 0)
+    assert.equal(await grips.count(), 2)
+    await grip.press('ArrowUp')
+    await waitFor(async () => (await extraRow.locator('.script-rank').textContent()) === '#1', 'keyboard priority was not saved')
+    const grabbedGrip = await grip.elementHandle()
+    const beforeDragTrigger = (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments
+      .find((row) => row.scriptId === scriptId).rules.find((rule) => rule.type === 'global').last.at
+    await grip.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+    const start = await grip.boundingBox()
+    assert.ok(start)
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2)
+    await page.mouse.down()
+    const triggerRefresh = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/api/bots/bot/script-attachments') || response.request().method() !== 'GET' || response.status() !== 200) return false
+      const { attachments } = await response.json()
+      return attachments.find((row) => row.scriptId === scriptId)?.rules.some((rule) => rule.type === 'global' && rule.last?.at > beforeDragTrigger)
+    })
+    assert.equal((await socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-trigger-chat' })).status, 200)
+    await triggerRefresh
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await grabbedGrip.evaluate((node) => node.isConnected), true, 'trigger status refresh removed the active drag handle')
+    // Scroll the destination's lower half into view while holding the grip.
+    const destination = page.locator(`[data-script-attachment="${scriptId}"]`)
+    await destination.evaluate((node) => node.scrollIntoView({ block: 'end' }))
+    const goal = await destination.boundingBox()
+    assert.ok(goal)
+    const dropY = Math.min(goal.y + goal.height - 12, page.viewportSize().height - 65)
+    assert.ok(dropY > goal.y + goal.height / 2, 'lower half of destination must be visible')
+    await page.mouse.move(goal.x + 25, dropY)
+    await waitFor(async () => (await destination.getAttribute('class')).includes('script-drop-after'), 'drag did not reach the intended drop target')
+    await page.mouse.up()
+    await waitFor(async () => (await extraRow.locator('.script-rank').textContent()) === '#2', 'drag priority was not saved')
+    if (SCREENSHOTS) {
+      await page.setViewportSize({ width: 390, height: 844 })
+      await scriptsCard.screenshot({ path: path.join(SCREENSHOTS, '08-priority-reordered.png') })
+      await page.setViewportSize({ width: 1280, height: 1000 })
+    }
+    assert.equal((await socketRequest(socketPath, `/bots/bot/script-attachments/${extraId}`, 'DELETE')).status, 200)
+    await extraRow.waitFor({ state: 'detached' })
+
     // Restart while armed; settings persist but execution does not re-arm.
     await attachment.getByRole('button', { name: 'Start repeat' }).click()
     await waitFor(async () => /Repeating/.test(await attachment.textContent()), 'repeat did not re-arm')

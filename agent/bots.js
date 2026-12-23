@@ -1,6 +1,7 @@
 'use strict'
 
 const mineflayer = require('mineflayer')
+const { setTimeout: delay } = require('node:timers/promises')
 const loadChatMessage = require('prismarine-chat')
 const { installChatComponentNormalization, renderChatText } = require('./chat-components')
 const { MATCH_CAP } = require('./script-triggers')
@@ -17,6 +18,7 @@ const DEFAULT_JOIN_DELAY_MS = 1500
 const ANTI_IDLE_LOOK_MS = 30000
 const LOG_ENTRY_LIMIT = 100
 const LOG_TEXT_LIMIT = 4096
+const CONSOLE_CLOSE_SETTLE_MS = 2000
 
 function appendLog(lines, entry) {
   lines.push(entry)
@@ -653,6 +655,41 @@ class BotManager {
     this.changed()
   }
 
+  consoleCommand(bot, command) {
+    const rt = this.runtime(bot)
+    return this.scripts.withPriority(bot.id, 0, async (valid) => {
+      const client = rt.bot
+      const fail = (message) => { throw Object.assign(new Error(message), { status: 409 }) }
+      if (rt.startupGeneration !== rt.connectionGeneration) fail('Bot is still running startup commands. Command not sent.')
+      const deadline = performance.now() + CONSOLE_CLOSE_SETTLE_MS
+      for (let attempt = 0; client.currentWindow && attempt < 5; attempt++) {
+        if (!valid()) fail('Bot disconnected. Command not sent.')
+        // Mineflayer clears currentWindow locally before its close action on
+        // older protocols has finished. Keep the bot reserved even if this
+        // request times out; only settlement or a new connection releases it.
+        if (performance.now() >= deadline) fail('Inventory close could not finish. Command not sent.')
+        const close = { client, generation: rt.connectionGeneration }
+        rt.consoleClose = close
+        const settled = (async () => {
+          try { await client.closeWindow(client.currentWindow); return true }
+          catch { return false }
+          finally { if (rt.consoleClose === close) rt.consoleClose = null }
+        })()
+        await delay(55)
+        if (!valid()) fail('Bot disconnected. Command not sent.')
+        const timer = new AbortController()
+        let closed
+        try {
+          closed = await Promise.race([settled, delay(Math.max(0, deadline - performance.now()), false, { signal: timer.signal })])
+        } finally { timer.abort() }
+        if (!closed) fail('Inventory close could not finish. Command not sent.')
+      }
+      if (!valid()) fail('Bot disconnected. Command not sent.')
+      if (client.currentWindow) fail('Inventory did not close. Command not sent.')
+      return this.sendCommand(bot, client, command, 'manual') ? [bot.id] : []
+    }, true)
+  }
+
   command(botIds, text) {
     const command = String(text == null ? '' : text).trim()
     if (!command || command.length > 256 || /[\r\n]/.test(command)) {
@@ -661,7 +698,7 @@ class BotManager {
     const targets = botIds ? this.state.bots.filter((bot) => botIds.includes(bot.id)) : this.state.bots
     for (const bot of targets) {
       const rt = this.runtime(bot)
-      if (rt.scriptRun || rt.scriptReservation) {
+      if (rt.scriptRun || rt.scriptReservation || this.scripts?.handoffs.has(bot.id) || this.scripts?.consoleClosePending(rt)) {
         const err = new Error(`bot ${bot.name} is busy with a script run; wait for it or cancel it first`)
         err.status = 409
         err.code = 'SCRIPT_BUSY'

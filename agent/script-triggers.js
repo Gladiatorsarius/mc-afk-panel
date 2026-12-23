@@ -4,7 +4,7 @@ const { randomBytes } = require('node:crypto')
 const { clockConfig, edge, GRACE_MS } = require('./schedules')
 
 const TYPES = ['global', 'whisper', 'time']
-const STATUSES = ['consumed', 'started', 'succeeded', 'failed', 'canceled', 'offline', 'starting', 'busy', 'missed', 'unavailable']
+const STATUSES = ['consumed', 'queued', 'started', 'succeeded', 'failed', 'canceled', 'offline', 'starting', 'busy', 'missed', 'unavailable']
 const ID = /^[a-f0-9]{16}$/
 const PLAYER = /^[a-zA-Z0-9_]{1,16}$/
 const CONTROL = /[\p{Cc}\p{Zl}\p{Zp}]/u
@@ -58,6 +58,7 @@ class ScriptTriggers {
     Object.assign(this, { read, write, dispatch, changed, exists, report, monotonic })
     this.byBot = null
     this.results = new Map()
+    this.revisions = new Map()
     this.cooldowns = new Map()
     this.nextChatByBot = new Map()
     this.windowStart = -Infinity
@@ -70,26 +71,44 @@ class ScriptTriggers {
   index() {
     if (this.byBot) return this.byBot
     const index = new Map()
+    this.ranks = new Map()
     const ids = new Set()
     for (const row of this.read()) {
       if (!this.exists(row.botId)) continue
       const entries = index.get(row.botId) ?? []
+      if (!this.ranks.has(row.botId)) this.ranks.set(row.botId, new Map())
+      const ranks = this.ranks.get(row.botId)
+      ranks.set(row.scriptId, ranks.size + 1)
       for (const rule of readRules(row)) {
         if (ids.has(rule.id) || entries.length >= BOT_LIMIT) continue
         ids.add(rule.id)
-        entries.push({ ...rule, scriptId: row.scriptId, nextAt: rule.type === 'time' && rule.enabled ? next(rule) : null })
+        entries.push({ ...rule, scriptId: row.scriptId, priority: ranks.get(row.scriptId), nextAt: rule.type === 'time' && rule.enabled ? next(rule) : null })
       }
       if (entries.length) index.set(row.botId, entries)
     }
     for (const id of this.results.keys()) if (!ids.has(id)) this.results.delete(id)
+    for (const id of this.revisions.keys()) if (!ids.has(id)) this.revisions.delete(id)
     for (const id of this.cooldowns.keys()) if (!ids.has(id)) this.cooldowns.delete(id)
     for (const id of this.nextChatByBot.keys()) if (!index.has(id)) this.nextChatByBot.delete(id)
     return (this.byBot = index)
   }
 
+  priority(botId, scriptId) {
+    this.index()
+    return this.ranks.get(botId)?.get(scriptId)
+  }
+
+  launch(botId, rules, generation, event) {
+    const { scriptId, priority } = rules[0]
+    const revisions = new Map(rules.map((r) => [r.id, this.revisions.get(r.id)]))
+    const valid = () => this.index().get(botId)?.some((r) => r.scriptId === scriptId && r.enabled &&
+      revisions.has(r.id) && revisions.get(r.id) === this.revisions.get(r.id)) === true
+    return this.dispatch(botId, scriptId, generation, event, [...revisions.keys()], priority, valid)
+  }
+
   list(botId, scriptId) {
     return (this.index().get(botId) ?? []).filter((rule) => rule.scriptId === scriptId).map((entry) => {
-      const { cursor, last, scriptId, ...rule } = entry
+      const { cursor, last, scriptId, priority, ...rule } = entry
       return { ...rule, last: this.results.get(rule.id) ?? last ?? null }
     })
   }
@@ -116,7 +135,11 @@ class ScriptTriggers {
       row.rules = old ? rules.map((r) => r === old ? rule : r) : [...rules, rule]
     }
     this.write(rows)
-    if (old) { this.results.delete(old.id); this.cooldowns.delete(old.id) }
+    if (old) {
+      this.results.delete(old.id)
+      this.cooldowns.delete(old.id)
+      this.revisions.set(old.id, Symbol())
+    }
     this.invalidate()
     this.changed(botId)
   }
@@ -144,17 +167,31 @@ class ScriptTriggers {
     if (mono - this.windowStart >= 1000) { this.windowStart = mono; this.windowCount = 0 }
     if (this.windowCount >= 8) return
     this.nextChatByBot.set(botId, mono + 500)
-    // Older attempted rules first so equally active matches can take turns.
-    const groups = [...match.values()].sort((a, b) => (this.results.get(a[0].id)?.at ?? 0) - (this.results.get(b[0].id)?.at ?? 0))
+    const groups = [...match.values()].sort((a, b) => a[0].priority - b[0].priority)
     for (const rules of groups) {
       if (this.windowCount++ >= 8) break
-      const { status } = this.dispatch(botId, rules[0].scriptId, generation, { ...event, at: now }, rules.map((r) => r.id))
-      for (const rule of rules) {
-        this.cooldowns.set(rule.id, mono + COOLDOWN_MS)
-        this.results.set(rule.id, { at: now, status })
+      const ids = rules.map((r) => r.id)
+      const { status, later } = this.launch(botId, rules, generation, { ...event, at: now })
+      for (const id of ids) {
+        this.cooldowns.set(id, mono + COOLDOWN_MS)
+        this.results.set(id, { at: now, status })
       }
+      this.watchDispatch(botId, rules[0].scriptId, ids, now, later)
     }
     this.changed(botId)
+  }
+
+  watchDispatch(botId, scriptId, ids, at, later, clock = false) {
+    if (!later) return
+    later.then((status) => {
+      for (const id of ids) {
+        const current = this.results.get(id)
+        if (current?.at !== at || current.status !== 'queued') continue
+        this.results.set(id, { at, status })
+        if (clock) this.record(botId, scriptId, id, at, status)
+      }
+      this.changed(botId)
+    }).catch(() => this.report('Script trigger status could not be saved.'))
   }
 
   tick(now = Date.now()) {
@@ -168,15 +205,23 @@ class ScriptTriggers {
     }
     due.sort((a, b) => a.r.nextAt - b.r.nextAt)
     try {
-      for (const { botId, r } of due) {
+      const byBot = new Map()
+      for (const item of due) {
+        if (!byBot.has(item.botId)) byBot.set(item.botId, [])
+        byBot.get(item.botId).push(item)
+      }
+      for (const { botId, r } of [...byBot.values()].flatMap((group) => group.sort((a, b) => a.r.priority - b.r.priority))) {
         const at = edge({ ...r, action: 'script' }, now, -1)?.at ?? r.nextAt
         const missed = now - at > GRACE_MS
         // Persist the occurrence first. Even a process exit during launch must not replay it.
         if (!this.record(botId, r.scriptId, r.id, at, missed ? 'missed' : 'consumed')) continue
         if (!missed) {
-          const { status } = this.dispatch(botId, r.scriptId, null, { type: 'time', at }, [r.id])
+          const { status, later } = this.launch(botId, [r], null, { type: 'time', at })
           this.results.set(r.id, { at, status })
-          this.record(botId, r.scriptId, r.id, at, status)
+          // Waiting only exists in this process. Preserve the consumed mark
+          // until the handoff resolves so a restart never shows a stuck wait.
+          this.record(botId, r.scriptId, r.id, at, status === 'queued' ? 'consumed' : status)
+          this.watchDispatch(botId, r.scriptId, [r.id], at, later, true)
         } else this.results.delete(r.id)
         this.changed(botId)
       }

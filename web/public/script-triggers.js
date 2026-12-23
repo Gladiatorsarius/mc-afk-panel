@@ -2,7 +2,7 @@
 
 function createScriptTriggerView({ el, api, attachmentURL, refresh, showError }) {
   const names = { global: 'Global chat', whisper: 'Whisper', time: 'At a time' }
-  const outcomes = { consumed: 'Not replayed', started: 'Started', succeeded: 'Succeeded', failed: 'Failed', canceled: 'Canceled', offline: 'Skipped: bot offline', starting: 'Skipped: bot not ready', busy: 'Skipped: runner busy', missed: 'Skipped: missed the time', unavailable: 'Skipped: script unavailable' }
+  const outcomes = { consumed: 'Not replayed', queued: 'Waiting for lower-priority run to stop', started: 'Started', succeeded: 'Succeeded', failed: 'Failed', canceled: 'Canceled', offline: 'Skipped: bot offline', starting: 'Skipped: bot not ready', busy: 'Skipped: runner busy', missed: 'Skipped: missed the time', unavailable: 'Skipped: script unavailable' }
   const browserZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
   const option = (value, text) => el('option', { value, text })
   const type = el('select', { name: 'type' }, Object.entries(names).map(([value, label]) => option(value, label)))

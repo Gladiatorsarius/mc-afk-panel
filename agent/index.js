@@ -567,7 +567,7 @@ async function route(req, res) {
       if (method === 'POST' && parts.length === 3 && parts[2] === 'run') {
         const body = await readJson(req)
         if (typeof body.botId !== 'string' || !body.botId) return sendJson(res, 400, { error: 'botId is required' })
-        return sendJson(res, 202, scripts.startRun(id, body.botId))
+        return sendJson(res, 202, await scripts.requestRun(id, body.botId))
       }
     } catch (err) {
       if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
@@ -844,7 +844,10 @@ async function route(req, res) {
       if (body.botId && !state.bots.some((bot) => bot.id === body.botId)) {
         return sendJson(res, 404, { error: 'bot not found' })
       }
-      const sent = botManager.command(body.botId ? [body.botId] : null, command)
+      if (body.console === true && !body.botId) return sendJson(res, 400, { error: 'Console commands must target one bot.' })
+      const sent = body.console === true
+        ? await botManager.consoleCommand(state.bots.find((bot) => bot.id === body.botId), command)
+        : botManager.command(body.botId ? [body.botId] : null, command)
       return sendJson(res, 200, { ok: true, sent })
     }
 
@@ -854,6 +857,11 @@ async function route(req, res) {
     if (parts[2] === 'script-attachments') {
       try {
         if (method === 'GET' && parts.length === 3) {
+          return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
+        }
+        if (method === 'PUT' && parts.length === 3) {
+          const body = await readJson(req)
+          scripts.orderAttachments(bot.id, body?.previous, body?.order)
           return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
         }
         const scriptId = parts[3]
@@ -868,7 +876,7 @@ async function route(req, res) {
         } else if (parts.length === 4 && method === 'DELETE') {
           scripts.removeAttachment(bot.id, scriptId)
         } else if (parts.length === 5 && method === 'POST' && parts[4] === 'run') {
-          return sendJson(res, 202, scripts.runAttachment(bot.id, scriptId))
+          return sendJson(res, 202, await scripts.runAttachment(bot.id, scriptId))
         } else if (parts.length === 5 && method === 'POST' && parts[4] === 'start') {
           scripts.startRepeat(bot.id, scriptId)
         } else if (parts.length === 5 && method === 'POST' && parts[4] === 'stop') {
