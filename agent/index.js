@@ -10,6 +10,7 @@ const versions = require('./versions')
 const { BotManager } = require('./bots')
 const { ScriptManager } = require('./scripts')
 const { VersionProbeManager } = require('./version-probe')
+const { qaAccountGuard } = require('./qa-account')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -261,13 +262,16 @@ function stateChanged() {
   sseBroadcast('state', { at: Date.now() })
 }
 
+const beforeConnect = qaAccountGuard(process.env.PANEL_QA_PRODUCTION_SOCKET)
+
 const versionProbes = new VersionProbeManager({
   state,
   saveNow,
   save,
   changed: stateChanged,
   log,
-  redact
+  redact,
+  beforeConnect
 })
 
 const botManager = new BotManager({
@@ -278,7 +282,8 @@ const botManager = new BotManager({
   log,
   logChanged: botLogsChanged,
   redact,
-  probes: versionProbes
+  probes: versionProbes,
+  beforeConnect
 })
 
 const scripts = new ScriptManager({

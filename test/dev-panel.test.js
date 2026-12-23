@@ -95,7 +95,6 @@ async function main() {
     await assert.rejects(get({ host: '127.0.0.1', port, path: '/api/session' }), { code: 'ECONNREFUSED' })
     offline.status = 'offline'
 
-    await fs.writeFile(state, JSON.stringify({ version: 3, settings: {}, bots: [offline, { ...offline, id: 'second-bot', accountId: 'second-account' }], accounts: [], servers: [] }))
     const live = run(true)
     const limits = performance.now() + 10000
     let health, web

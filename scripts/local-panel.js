@@ -2,7 +2,6 @@
 
 const fs = require('node:fs')
 const { createHash } = require('node:crypto')
-const http = require('node:http')
 const path = require('node:path')
 const { createCredentialStore } = require('./credentials')
 
@@ -34,28 +33,6 @@ function checkAuthTree(dir) {
     if (child?.isDirectory()) checkAuthTree(entry)
     else requireSafe(child?.isFile() && child.nlink === 1, 'QA auth files must not be symlinks, hard links or special files')
   }
-}
-
-async function confirmBotStopped(productionSocket, bot) {
-  const response = await new Promise((resolve, reject) => {
-    const req = http.get({ socketPath: productionSocket, path: '/state', signal: AbortSignal.timeout(4000) }, (res) => {
-      if (res.statusCode !== 200) return req.destroy(new Error('production state read failed'))
-      const chunks = []
-      let bytes = 0
-      res.on('data', (chunk) => {
-        bytes += chunk.length
-        if (bytes > 2 * 1024 * 1024) return req.destroy(new Error('production state is too large'))
-        chunks.push(chunk)
-      })
-      res.on('end', () => resolve(Buffer.concat(chunks)))
-      res.on('error', reject)
-    })
-    req.on('error', reject)
-  })
-  const matches = JSON.parse(response).bots.filter((row) => row.id === bot.id && row.accountId === bot.accountId)
-  const row = matches[0]
-  requireSafe(matches.length === 1 && row.status === 'offline' && row.desiredState === 'stopped' && !row.retryAt,
-    'production copy of the QA bot is not confirmed offline and stopped without a retry')
 }
 
 function readQa(expected) {
@@ -94,9 +71,6 @@ async function main(role) {
   const { dataDir, port, productionSocket, socket } = qa
   if (role === 'agent') {
     checkAuthTree(path.join(dataDir, 'auth'))
-    const { bots } = JSON.parse(fs.readFileSync(path.join(dataDir, 'state.json'), 'utf8'))
-    requireSafe(bots.length === 1 && typeof bots[0].id === 'string' && typeof bots[0].accountId === 'string', 'QA needs exactly one saved bot')
-    await confirmBotStopped(productionSocket, bots[0])
     const lock = path.join(dataDir, 'npm-agent.lock')
     const fd = fs.openSync(lock, 'wx', 0o600)
     process.on('exit', () => {
@@ -105,7 +79,7 @@ async function main(role) {
     fs.closeSync(fd)
     requireSafe(!stat(socket), 'QA agent socket already exists; check the running agent before trying again')
   }
-  Object.assign(process.env, { PANEL_DATA_DIR: dataDir, PANEL_SOCKET: socket, PANEL_PORT: String(port), PANEL_PUBLIC_ORIGIN: '', PANEL_SECURE: '0' })
+  Object.assign(process.env, { PANEL_DATA_DIR: dataDir, PANEL_SOCKET: socket, PANEL_PORT: String(port), PANEL_PUBLIC_ORIGIN: '', PANEL_SECURE: '0', PANEL_QA_PRODUCTION_SOCKET: productionSocket })
   require(path.join(root, role, 'index.js'))
 }
 

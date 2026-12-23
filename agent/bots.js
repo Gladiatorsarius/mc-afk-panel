@@ -80,7 +80,7 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, probes }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, probes, beforeConnect }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
@@ -89,6 +89,7 @@ class BotManager {
     this.logChanged = logChanged
     this.redact = redact
     this.probes = probes || null
+    this.beforeConnect = beforeConnect
     this.runtimes = new Map()
     this.shuttingDown = false
     this.scripts = null
@@ -336,9 +337,16 @@ class BotManager {
     if (this.shuttingDown || bot.desiredState !== 'running' || rt.status !== 'connecting') return
     this.logBot(bot, `connecting to ${server.host}:${server.port} with version ${version}${pinned ? ` (pin ${pinned})` : ' (auto)'}`)
     try {
-      await auth.runExclusive(account.id, () => {
-        if (this.shuttingDown || bot.desiredState !== 'running' || rt.status !== 'connecting') return
-        return this.connectAs(bot, rt, server, account, version)
+      await auth.runExclusive(account.id, async () => {
+        const current = () => !this.shuttingDown && bot.desiredState === 'running' && rt.status === 'connecting'
+        if (!current()) return
+        if (this.beforeConnect) {
+          try { await this.beforeConnect(account.id) } catch (err) {
+            if (current()) this.failed(bot, rt, err, { cls: 'fatal' })
+            return
+          }
+        }
+        if (current()) return this.connectAs(bot, rt, server, account, version)
       })
     } catch (err) {
       if (err.code === 'NEEDS_LOGIN' || rt.needsLogin) return this.needsLogin(bot, rt, account, 'Microsoft sign-in required')
