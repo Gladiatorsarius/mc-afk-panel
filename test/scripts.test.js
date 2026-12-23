@@ -377,7 +377,7 @@ log(JSON.stringify({ api: Object.keys(bot).sort(), raw: typeof bot.clickWindow +
 `)
     const isolationRun = await runToEnd(isolation.id)
     const iso = logObject(isolationRun, 'api')
-    assert.deepEqual(iso.api, ['chat', 'clickSlot', 'deleteVar', 'getVar', 'setVar', 'snapshot', 'trigger', 'waitForChat', 'waitForWindow'])
+    assert.deepEqual(iso.api, ['chat', 'clickSlot', 'closeWindow', 'deleteVar', 'getVar', 'setVar', 'snapshot', 'trigger', 'waitForChat', 'waitForWindow'])
     assert.equal(iso.raw, 'undefined:undefined')
     assert.equal(iso.snapshot.username, 'FakeBot')
     assert.equal(iso.snapshot.pos, true)

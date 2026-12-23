@@ -52,6 +52,8 @@ Each attachment can also have up to six **automatic triggers** (24 per bot), ind
 
 An automatic run uses the same runner and limits as **Run now**. Overlapping chat rules on one attachment share a single attempt. Matching chat is limited to 512 characters, and cooldowns and dispatch limits can drop bursts. `await bot.trigger()` returns a read-only object: `{ type, at, sender, text }` for chat or `{ type, at }` for a clock run (`at` is Unix time in milliseconds; `sender` is `null` when the player is not in the roster). It returns `null` for manual and interval runs. Trigger history records generic outcomes, not message text or senders. A script can deliberately log or act on its input through the existing sandbox API; do not log private message text unless you intend to expose it in script logs.
 
+Scripts can close an open server inventory with `const window = (await bot.snapshot()).window; if (window) await bot.closeWindow(window.token)`. This is the in-game equivalent of closing that GUI. It closes one token-bound window and waits for the bot action to settle. If the token is stale or another inventory opens, the call fails instead of closing the replacement. A script that needs to chat after closing should await the call first.
+
 ### Saved script variables
 
 Use `await bot.getVar(key)`, `await bot.setVar(key, value)` and `await bot.deleteVar(key)` inside a script:

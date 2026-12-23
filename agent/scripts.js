@@ -34,7 +34,7 @@ const CLICK_DIG_COOLDOWN_MS = 500
 const MAX_INVENTORY_ITEMS = 46
 const MAX_VARIABLE_CALLS_PER_RUN = 256
 const VARIABLE_METHODS = new Set(['getVar', 'setVar', 'deleteVar'])
-const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot', 'trigger', ...VARIABLE_METHODS])
+const BOT_METHODS = new Set(['chat', 'snapshot', 'waitForChat', 'waitForWindow', 'clickSlot', 'trigger', 'closeWindow', ...VARIABLE_METHODS])
 
 function httpError(status, message, extra) {
   const err = new Error(message)
@@ -1261,6 +1261,26 @@ class ScriptSession {
       const current = this.windowSnapshot()
       if (current) return current
       return this.addWaiter('window', ms)
+    }
+
+    if (method === 'closeWindow') {
+      const { token } = params
+      if (!Number.isSafeInteger(token) || token < 1) throw codedError('INVALID_PARAMS', 'closeWindow requires a window token')
+      return this.queueAction(() => {
+        const binding = this.rt.windowBinding
+        if (!binding || binding.token !== token || binding.generation !== this.generation ||
+            this.client.currentWindow !== binding.window || binding.window.id !== binding.id) {
+          throw codedError('STALE_WINDOW', 'window changed; take a fresh snapshot before closing')
+        }
+        return this.trackAction(async () => {
+          // A local windowClose is not proof that Mineflayer's action has settled.
+          await this.client.closeWindow(binding.window)
+          await delay(55)
+          if (!this.validConnection()) throw codedError('DISCONNECTED', 'script no longer owns this connection')
+          if (this.client.currentWindow) throw codedError('WINDOW_OPEN', 'an inventory is still open after close')
+          return null
+        })
+      })
     }
 
     if (method === 'clickSlot') {

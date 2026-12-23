@@ -122,6 +122,7 @@ function variableKey(key) {
 const bot = {
   chat: (text) => rpc('chat', { text }),
   snapshot: () => rpc('snapshot', {}),
+  closeWindow: (token) => rpc('closeWindow', { token }),
   getVar: async (key) => (await rpc('getVar', { key: variableKey(key) }))?.value,
   setVar: async (key, value) => {
     key = variableKey(key)
