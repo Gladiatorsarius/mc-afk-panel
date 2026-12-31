@@ -46,7 +46,7 @@ function fixture(joinCommand = '/login secret') {
   }
 }
 
-function managerFor(state, probes = null) {
+function managerFor(state) {
   const events = []
   const logs = []
   const logChanges = []
@@ -57,8 +57,7 @@ function managerFor(state, probes = null) {
     changed() {},
     log(line) { logs.push(line) },
     logChanged(id, view) { logChanges.push([id, view]) },
-    emit(type, data) { events.push({ type, data }) },
-    probes
+    emit(type, data) { events.push({ type, data }) }
   })
   return { manager, events, logs, logChanges }
 }
@@ -376,7 +375,6 @@ async function main() {
     packetManager.stop(packetBot)
 
     const pinState = fixture('')
-    pinState.servers[0].versionCheck = { acceptedVersions: ['1.21.2'], checkedAt: Date.now(), candidates: ['1.21.2'], lastRun: null }
     pinState.bots[0].settings.version = '1.21.2'
     const { manager: pinManager } = managerFor(pinState)
     managers.push(pinManager)
@@ -399,25 +397,32 @@ async function main() {
     pinManager.tick()
     await waitFor(() => pinClients.length === 2 && pinManager.runtime(pinState.bots[0]).status === 'online', 'pinned bot did not reconnect')
     assert.equal(pinClients[1].options.version, '1.21.3', 'reconnect did not retain the pinned protocol')
+
+    // Changing the saved version rejoins the running bot with the new one.
+    assert.equal(pinManager.applySettings(pinState.bots[0], { version: '1.21.2' }).rejoining, false,
+      'saving the same version must not rejoin')
+    pinState.bots[0].settings.version = '1.20.4'
+    assert.equal(pinManager.applySettings(pinState.bots[0], { version: '1.21.2' }).rejoining, true,
+      'a version change must rejoin the running bot')
+    assert.equal(pinClients[1].ended, true, 'the old connection was kept after a version change')
+    pinManager.tick()
+    await waitFor(() => pinClients.length === 3 && pinManager.runtime(pinState.bots[0]).status === 'online',
+      'bot did not rejoin after a version change')
+    assert.equal(pinClients[2].options.version, '1.20.4', 'the rejoined bot did not use the newly chosen version')
+    assert.ok(pinManager.botLogs(pinState.bots[0], 'debug').some((line) => /version changed to 1\.20\.4; rejoining/.test(line.text)),
+      'the rejoin was not logged')
     pinManager.stop(pinState.bots[0])
 
     const staleState = fixture('')
-    staleState.servers[0].versionCheck = { acceptedVersions: ['1.20.3'], checkedAt: Date.now(), candidates: ['1.20.3'], lastRun: null }
-    staleState.bots[0].settings.version = '1.20.2'
+    staleState.bots[0].settings.version = '1.19.4'
     const { manager: staleManager } = managerFor(staleState)
     managers.push(staleManager)
-    mineflayer.createBot = () => { throw new Error('stale pin reached Mineflayer') }
+    mineflayer.createBot = () => { throw new Error('an unsupported pin reached Mineflayer') }
     staleManager.start(staleState.bots[0])
     staleManager.tick()
-    await waitFor(() => staleManager.runtime(staleState.bots[0]).status === 'fatal', 'stale pin did not fail visibly')
-    assert.match(staleManager.runtime(staleState.bots[0]).lastError, /no longer accepted/)
+    await waitFor(() => staleManager.runtime(staleState.bots[0]).status === 'fatal', 'an unsupported pin did not fail visibly')
+    assert.match(staleManager.runtime(staleState.bots[0]).lastError, /not supported by this panel/)
     versions.ensureServerVersion = autoEnsure
-
-    const conflictState = fixture()
-    const { manager: conflictManager } = managerFor(conflictState, { hasConflict: () => true })
-    managers.push(conflictManager)
-    assert.throws(() => conflictManager.start(conflictState.bots[0]), /version check is running/)
-    assert.equal(conflictState.bots[0].desiredState, 'stopped')
 
     const joinState = fixture()
     const { manager: joinManager } = managerFor(joinState)

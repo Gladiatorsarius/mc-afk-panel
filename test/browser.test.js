@@ -100,8 +100,7 @@ async function main() {
     accounts: [{ id: 'account', label: 'Browser Account', name: 'BrowserName', needsLogin: false, lastError: null, createdAt: now }],
     servers: [{
       id: 'server', name: 'Browser Server', host: '127.0.0.1', port: fakeServer.port,
-      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now,
-      versionCheck: { acceptedVersions: ['1.20.4'], checkedAt: now, candidates: [], lastRun: null }
+      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now
     }],
     bots: [{
       id: 'bot', name: 'BrowserBot', accountId: 'account', serverId: 'server', desiredState: 'stopped',

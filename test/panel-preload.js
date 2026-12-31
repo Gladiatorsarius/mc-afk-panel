@@ -190,15 +190,6 @@ class FakeClient extends EventEmitter {
 
 mineflayer.createBot = (options) => {
   const client = new FakeClient(options)
-  if (failing('probe-hold')) {
-    const timer = setInterval(() => {
-      if (failing('probe-hold')) return
-      clearInterval(timer)
-      if (!client.ended) client.emit('spawn')
-    }, 10)
-    client.on('end', () => clearInterval(timer))
-  } else {
-    setImmediate(() => { if (!client.ended) client.emit('spawn') })
-  }
+  setImmediate(() => { if (!client.ended) client.emit('spawn') })
   return client
 }

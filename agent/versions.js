@@ -14,7 +14,7 @@ const RELEASES = minecraftData.versions.pc.filter((entry) => entry.releaseType !
 
 // Every stable release Mineflayer can actually load, including patch aliases
 // omitted from Mineflayer's testedVersions and minecraft-protocol's list.
-function probeTargets() {
+function buildJoinTargets() {
   const cutoff = PC['1.20'].dataVersion
   const releases = RELEASES
     .filter((entry) => entry.releaseType === 'release' && entry.dataVersion >= cutoff)
@@ -37,24 +37,28 @@ function probeTargets() {
   return targets
 }
 
-function probeCandidates() {
-  return probeTargets().map((target) => target.version)
+let cachedTargets = null
+
+function joinTargets() {
+  if (!cachedTargets) cachedTargets = buildJoinTargets()
+  return cachedTargets
 }
 
-function probeJoinVersion(version) {
-  const target = probeTargets().find((item) => item.version === version)
+// The versions a bot may be pinned to, oldest first. This is the whole list
+// the per-bot picker offers; nothing is checked against a server first.
+function supportedVersions() {
+  return joinTargets().map((target) => target.version)
+}
+
+function isSupportedVersion(version) {
+  return typeof version === 'string' && supportedVersions().includes(version)
+}
+
+// Concrete version to join with for a chosen version, or null when the panel
+// cannot join with it.
+function joinVersionFor(version) {
+  const target = joinTargets().find((item) => item.version === version)
   return target ? target.joinVersion : null
-}
-
-function acceptedVersions(server) {
-  const accepted = server && server.versionCheck && server.versionCheck.acceptedVersions
-  if (!Array.isArray(accepted)) return []
-  const candidates = new Set(probeCandidates())
-  return accepted.filter((version) => candidates.has(version))
-}
-
-function isAcceptedVersion(server, version) {
-  return typeof version === 'string' && acceptedVersions(server).includes(version)
 }
 
 // protocol -> concrete Minecraft version. Newer than the newest supported
@@ -128,11 +132,10 @@ module.exports = {
   latestProtocol: LATEST_PROTOCOL,
   oldestProtocol: OLDEST_PROTOCOL,
   resolveProtocol,
-  probeTargets,
-  probeCandidates,
-  probeJoinVersion,
-  acceptedVersions,
-  isAcceptedVersion,
+  joinTargets,
+  supportedVersions,
+  isSupportedVersion,
+  joinVersionFor,
   ping,
   refreshServer,
   ensureServerVersion

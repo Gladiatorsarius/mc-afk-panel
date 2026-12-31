@@ -1,6 +1,6 @@
 'use strict'
 
-const STATE_VERSION = 3
+const STATE_VERSION = 4
 
 function defaultBotSettings() {
   return {
@@ -10,10 +10,6 @@ function defaultBotSettings() {
     webhookUrl: '',
     version: null
   }
-}
-
-function defaultVersionCheck() {
-  return { acceptedVersions: [], checkedAt: null, candidates: [], lastRun: null }
 }
 
 function isNewerState(state) {
@@ -39,16 +35,9 @@ function migrateBotSettings(state) {
     }
     delete bot.settings.detailedLogs
   }
-  for (const server of state.servers || []) {
-    const current = server.versionCheck && typeof server.versionCheck === 'object' ? server.versionCheck : {}
-    server.versionCheck = {
-      ...current,
-      acceptedVersions: Array.isArray(current.acceptedVersions) ? [...current.acceptedVersions] : [],
-      checkedAt: current.checkedAt === undefined ? null : current.checkedAt,
-      candidates: Array.isArray(current.candidates) ? [...current.candidates] : [],
-      lastRun: current.lastRun === undefined ? null : current.lastRun
-    }
-  }
+  // The per-server accepted-version probe snapshot is gone; bots pick their own
+  // version now, so nothing about a server's history decides what they may use.
+  for (const server of state.servers || []) delete server.versionCheck
   const settings = { ...legacy }
   for (const key of ['joinDelayMs', 'extraCommands', 'antiIdle', 'webhookUrl', 'detailedLogs']) delete settings[key]
   settings.staggerMs = legacy.staggerMs === undefined ? 2000 : legacy.staggerMs
@@ -56,4 +45,4 @@ function migrateBotSettings(state) {
   state.version = STATE_VERSION
 }
 
-module.exports = { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings }
+module.exports = { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings }

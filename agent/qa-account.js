@@ -18,7 +18,7 @@ function readProductionState(socketPath) {
         try {
           const { bots, servers } = JSON.parse(Buffer.concat(chunks))
           if (!Array.isArray(bots) || bots.some((row) => !row || typeof row.accountId !== 'string') ||
-              !Array.isArray(servers) || servers.some((row) => !row || typeof row.probeActive !== 'boolean')) {
+              !Array.isArray(servers) || servers.some((row) => !row || typeof row.id !== 'string')) {
             throw new Error('invalid response')
           }
           resolve({ bots, servers })
@@ -37,11 +37,6 @@ function qaAccountGuard(socketPath) {
     try { state = await readProductionState(socketPath) } catch {
       throw new Error('QA connection blocked: production bot state could not be verified')
     }
-    if (state.servers.some((server) => {
-      if (!server.probeActive) return false
-      const probeAccount = server.versionCheck?.lastRun?.accountId
-      return typeof probeAccount !== 'string' || !probeAccount || probeAccount === accountId
-    })) throw new Error('QA connection blocked: a production version check may be using this account')
     const matching = state.bots.filter((row) => row.accountId === accountId)
     if (!matching.length) throw new Error('QA connection blocked: no saved production bot matches this account')
     if (matching.some((row) => row.status !== 'offline' || row.desiredState !== 'stopped' || (row.retryAt !== null && row.retryAt !== 0))) {

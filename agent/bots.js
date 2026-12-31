@@ -92,7 +92,7 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, probes, beforeConnect }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, redact = String, beforeConnect }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
@@ -100,7 +100,6 @@ class BotManager {
     this.log = log
     this.logChanged = logChanged
     this.redact = redact
-    this.probes = probes || null
     this.beforeConnect = beforeConnect
     this.runtimes = new Map()
     this.shuttingDown = false
@@ -136,7 +135,8 @@ class BotManager {
         windowBinding: null,
         windowToken: 0,
         scriptRun: null,
-        scriptReservation: null
+        scriptReservation: null,
+        rejoining: false
       })
     }
     return this.runtimes.get(bot.id)
@@ -239,11 +239,6 @@ class BotManager {
 
   start(bot, index = 0, { alreadySaved = false } = {}) {
     const rt = this.runtime(bot)
-    if (this.probes && this.probes.hasConflict(bot.accountId, this.server(bot))) {
-      const error = new Error('version check is running for this account and server')
-      error.status = 409
-      throw error
-    }
     bot.desiredState = 'running'
     if (!alreadySaved) this.saveNow()
     if (rt.bot || rt.status === 'connecting' || rt.status === 'online') {
@@ -307,9 +302,6 @@ class BotManager {
     const server = this.server(bot)
     if (!account || !server) return this.failed(bot, rt, new Error('account or server missing'), { cls: 'fatal' })
     if (account.needsLogin) return this.needsLogin(bot, rt, account, 'Microsoft sign-in required')
-    if (this.probes && this.probes.hasConflict(account.id, server)) {
-      return this.failed(bot, rt, new Error('version check is running for this account and server'), { cls: 'fatal' })
-    }
 
     const duplicate = this.state.bots.find((other) => other.id !== bot.id &&
       other.desiredState === 'running' && other.accountId === bot.accountId)
@@ -321,6 +313,7 @@ class BotManager {
     }
 
     rt.status = 'connecting'
+    rt.rejoining = false
     rt.lastError = null
     rt.retryAt = 0
     rt.spawnedThisAttempt = false
@@ -332,10 +325,10 @@ class BotManager {
     const pinned = bot.settings.version == null ? null : bot.settings.version
     let version
     if (pinned !== null) {
-      if (!versions.isAcceptedVersion(server, pinned)) {
-        return this.failed(bot, rt, new Error(`selected version ${pinned} is no longer accepted; choose Auto or re-run the server version check`), { cls: 'fatal' })
+      version = versions.joinVersionFor(pinned)
+      if (!version) {
+        return this.failed(bot, rt, new Error(`selected version ${pinned} is not supported by this panel; choose another version or Auto`), { cls: 'fatal' })
       }
-      version = versions.probeJoinVersion(pinned)
     } else {
       try {
         const resolved = await versions.ensureServerVersion(server)
@@ -508,6 +501,14 @@ class BotManager {
         }
         rt.spawnedThisAttempt = true
         rt.status = 'online'
+        const expectedVersion = this.expectedJoinVersion(bot, server)
+        if (expectedVersion && expectedVersion !== version) {
+          // The version was changed while this attempt was connecting; rejoin
+          // with the saved version instead of keeping the one we joined with.
+          finish(null)
+          this.rejoin(bot, 'version changed while connecting; rejoining to apply it')
+          return
+        }
         rt.onlineAt = Date.now()
         rt.lastError = null
         rt.lastLook = Date.now()
@@ -594,6 +595,14 @@ class BotManager {
   }
 
   failed(bot, rt, err, info, display) {
+    if (rt.rejoining) {
+      // A version change interrupted this attempt; its rejoin is already queued.
+      rt.rejoining = false
+      rt.status = 'scheduled'
+      rt.retryAt = 0
+      this.changed()
+      return
+    }
     const message = info.cls === 'auth' ? 'Microsoft sign-in required' : (display || this.redact(err?.message || err).slice(0, 300))
     rt.lastError = message
     rt.bot = null
@@ -681,9 +690,49 @@ class BotManager {
     return sent
   }
 
-  applySettings(bot) {
+  // The version a bot joins with right now, from its settings and the server's
+  // resolved version.
+  expectedJoinVersion(bot, server) {
+    const pinned = bot.settings.version == null ? null : bot.settings.version
+    return pinned === null ? (server && server.version ? server.version : null) : versions.joinVersionFor(pinned)
+  }
+
+  applySettings(bot, previous = null) {
     const rt = this.runtime(bot)
     if (rt.status === 'online' && rt.bot) rt.bot.physicsEnabled = !!bot.settings.antiIdle
+    const before = previous && previous.version !== undefined ? previous.version : null
+    const after = bot.settings.version == null ? null : bot.settings.version
+    if (previous && before !== after && bot.desiredState === 'running') {
+      return { rejoining: this.rejoin(bot, `version changed to ${after || 'Auto'}; rejoining to apply it`) }
+    }
+    return { rejoining: false }
+  }
+
+  // A version only takes effect on a new connection, so a running bot rejoins
+  // at once instead of keeping the old version until it happens to drop.
+  rejoin(bot, reason) {
+    const rt = this.runtime(bot)
+    if (this.shuttingDown || bot.desiredState !== 'running') return false
+    clearTimeout(rt.joinTimer)
+    clearTimeout(rt.resetTimer)
+    const client = rt.bot
+    rt.bot = null
+    rt.windowBinding = null
+    rt.status = 'scheduled'
+    rt.retryAt = 0
+    rt.attempt = 0
+    rt.needsLogin = false
+    rt.spawnedThisAttempt = false
+    rt.kickReason = ''
+    rt.kickDisplay = ''
+    rt.rejoining = true
+    if (this.scripts) this.scripts.onBotStopped(bot, rt)
+    if (client) {
+      try { client.quit(reason) } catch { try { client.end() } catch {} }
+    }
+    this.logBot(bot, reason)
+    this.changed()
+    return true
   }
 
   tick() {

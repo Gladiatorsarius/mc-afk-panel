@@ -10,10 +10,9 @@ const versions = require('./versions')
 const { BotManager } = require('./bots')
 const { ScriptManager } = require('./scripts')
 const { Schedules } = require('./schedules')
-const { VersionProbeManager } = require('./version-probe')
 const { qaAccountGuard } = require('./qa-account')
 const webhooks = require('./webhooks')
-const { STATE_VERSION, defaultBotSettings, defaultVersionCheck, isNewerState, migrateBotSettings } = require('./bot-settings')
+const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
 const ROOT = path.join(__dirname, '..')
 const DATA_DIR = process.env.PANEL_DATA_DIR || path.join(ROOT, 'data')
@@ -268,16 +267,6 @@ function stateChanged() {
 
 const beforeConnect = qaAccountGuard(process.env.PANEL_QA_PRODUCTION_SOCKET)
 
-const versionProbes = new VersionProbeManager({
-  state,
-  saveNow,
-  save,
-  changed: stateChanged,
-  log,
-  redact,
-  beforeConnect
-})
-
 const botManager = new BotManager({
   state,
   saveNow,
@@ -286,7 +275,6 @@ const botManager = new BotManager({
   log,
   logChanged: botLogsChanged,
   redact,
-  probes: versionProbes,
   beforeConnect
 })
 
@@ -332,9 +320,6 @@ const schedules = new Schedules({
         }
       }
     }
-    if (action === 'start' && versionProbes.hasConflict(bot.accountId, findServer(bot.serverId))) {
-      return { message: 'Skipped: a version check was running' }
-    }
     const alreadySaved = { alreadySaved: true }
     return action === 'start' ? {
       message: 'Start requested', desiredState: 'running', run: () => botManager.start(bot, 0, alreadySaved)
@@ -379,7 +364,9 @@ function publicAccount(account, sessionId) {
 function publicState(sessionId) {
   return {
     accounts: state.accounts.map((account) => publicAccount(account, sessionId)),
-    servers: state.servers.map((server) => versionProbes.publicServer(server)),
+    servers: state.servers.map((server) => ({ ...server })),
+    // Every version a bot may be pinned to, oldest first.
+    versions: versions.supportedVersions(),
     bots: state.bots.map((bot) => ({
       id: bot.id,
       name: bot.name,
@@ -617,7 +604,6 @@ async function route(req, res) {
     const account = parts.length >= 2 ? findAccount(parts[1]) : null
     if (parts.length === 2 && account && method === 'DELETE') {
       if (loginAttempts.has(account.id)) return sendJson(res, 409, { error: 'sign-in is in progress' })
-      if (versionProbes.isAccountActive(account.id)) return sendJson(res, 409, { error: 'version check is in progress for this account' })
       if (state.bots.some((bot) => bot.accountId === account.id)) {
         return sendJson(res, 409, { error: 'account has bots attached' })
       }
@@ -660,7 +646,6 @@ async function route(req, res) {
         clamped: false,
         lastPing: null,
         lastError: null,
-        versionCheck: defaultVersionCheck(),
         favoriteCommands: [],
         createdAt: Date.now()
       }
@@ -680,7 +665,6 @@ async function route(req, res) {
     const server = parts.length >= 2 ? findServer(parts[1]) : null
 
     if (parts.length === 2 && server && method === 'DELETE') {
-      if (versionProbes.isServerActive(server.id)) return sendJson(res, 409, { error: 'version check is in progress' })
       if (state.bots.some((bot) => bot.serverId === server.id)) {
         return sendJson(res, 409, { error: 'server has bots attached' })
       }
@@ -692,7 +676,6 @@ async function route(req, res) {
     }
 
     if (parts.length === 2 && server && (method === 'PUT' || method === 'PATCH')) {
-      if (versionProbes.isServerActive(server.id)) return sendJson(res, 409, { error: 'version check is in progress' })
       const body = await readJson(req)
       let host, port
       try {
@@ -710,7 +693,6 @@ async function route(req, res) {
         server.protocol = null
         server.clamped = false
         server.lastPing = null
-        server.versionCheck = defaultVersionCheck()
       }
       try {
         await versions.refreshServer(server)
@@ -747,18 +729,6 @@ async function route(req, res) {
       }
       sseBroadcast('state', { at: Date.now() })
       return sendJson(res, 200, { favoriteCommands: server.favoriteCommands })
-    }
-
-    if (parts.length === 3 && parts[2] === 'probe-versions' && server && method === 'POST') {
-      if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
-      const body = await readJson(req)
-      const account = findAccount(body.accountId)
-      try {
-        const result = versionProbes.start(server, account)
-        return sendJson(res, 202, result)
-      } catch (err) {
-        return sendJson(res, err.status || 400, { error: err.message })
-      }
     }
 
     if (parts.length === 3 && parts[2] === 'test' && server && method === 'POST') {
@@ -826,8 +796,6 @@ async function route(req, res) {
         if (selected.length !== new Set(body.botIds).size) return sendJson(res, 404, { error: 'bot not found' })
       }
       if (parts[1] === 'start') {
-        const conflict = selected.find((bot) => versionProbes.hasConflict(bot.accountId, findServer(bot.serverId)))
-        if (conflict) return sendJson(res, 409, { error: `version check is running for ${conflict.name}'s account and server` })
         selected.forEach((bot, index) => botManager.start(bot, index))
       } else selected.forEach((bot) => botManager.stop(bot))
       return sendJson(res, 200, { ok: true, count: selected.length })
@@ -913,8 +881,8 @@ async function route(req, res) {
         joinCommand = cleanCommand(body.joinCommand)
         joinDelayMs = body.joinDelayMs
         version = body.version
-        if (version !== null && !versions.isAcceptedVersion(findServer(bot.serverId), version)) {
-          throw new Error('version must be Auto or an accepted version for this bot\'s server')
+        if (version !== null && !versions.isSupportedVersion(version)) {
+          throw new Error('version must be Auto or one of the Minecraft versions this panel supports')
         }
         if (joinDelayMs !== null && (!Number.isInteger(joinDelayMs) || joinDelayMs < 0 || joinDelayMs > 60000)) {
           throw new Error('joinDelayMs must be null or an integer from 0 to 60000')
@@ -950,10 +918,10 @@ async function route(req, res) {
         const error = saved.blocked ? 'state uses a newer settings format; writes are disabled' : 'settings could not be saved; previous settings kept'
         return sendJson(res, status, { error })
       }
-      botManager.applySettings(bot)
-      log(`bot ${bot.id} settings updated`)
+      const applied = botManager.applySettings(bot, previous.settings)
+      log(`bot ${bot.id} settings updated${applied.rejoining ? '; rejoining with the new version' : ''}`)
       stateChanged()
-      return sendJson(res, 200, { settings: bot.settings, joinCommand: bot.joinCommand })
+      return sendJson(res, 200, { settings: bot.settings, joinCommand: bot.joinCommand, rejoining: applied.rejoining })
     }
 
     if (parts.length === 3 && parts[2] === 'test-webhook' && method === 'POST') {
@@ -1049,7 +1017,6 @@ function shutdown(signal) {
   clearInterval(watchdogTimer)
   clearInterval(schedulerTimer)
   scripts.cancelAll()
-  versionProbes.shutdown()
   botManager.shutdown()
   saveNow()
   server.close()
