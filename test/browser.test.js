@@ -367,8 +367,8 @@ if (event) {
     await saveRule()
     await waitFor(async () => (await attachment.locator('[data-trigger-type=chat]').getByText(/Paused/).count()) === 0, 'rule did not resume')
     await startRule('chat')
-    assert.deepEqual(await dialog.getByLabel('Match', { exact: true }).locator('option').allTextContents(), ['Contains', 'Exact match', 'Starts with', 'Ends with'])
-    await dialog.getByLabel('Match', { exact: true }).selectOption('exact')
+    assert.deepEqual(await dialog.getByLabel('Match').locator('option').allTextContents(), ['Contains', 'Exact match', 'Starts with', 'Ends with'])
+    await dialog.getByLabel('Match').selectOption('exact')
     await dialog.getByLabel('Text', { exact: true }).fill('never match this fixture')
     await saveRule()
     await attachment.getByText(/never match this fixture/).waitFor()
@@ -530,7 +530,7 @@ await new Promise(() => {})`
     await waitFor(async () => (await extraRow.locator('.script-rank').textContent()) === '#1', 'keyboard priority was not saved')
     const grabbedGrip = await grip.elementHandle()
     const beforeDragTrigger = (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments
-      .find((row) => row.scriptId === scriptId).rules.find((rule) => rule.type === 'chat').last.at
+      .find((row) => row.scriptId === scriptId).rules.find((rule) => rule.type === 'chat').last?.at ?? 0
     await grip.evaluate((node) => node.scrollIntoView({ block: 'center' }))
     const start = await grip.boundingBox()
     assert.ok(start)
