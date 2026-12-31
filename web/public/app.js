@@ -105,6 +105,8 @@ function updateBadge(node, status) {
   if (status === 'needsLogin' || status === 'fatal' || status === 'scheduled' || status === 'connecting') node.classList.add('warn')
 }
 
+const schedulesView = createSchedulesView({ $, el, api, showError })
+
 // ---- navigation ------------------------------------------------------------
 
 function showPanel(name) {
@@ -117,6 +119,7 @@ function showPanel(name) {
     else button.removeAttribute('aria-current')
   }
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
+  if (name === 'schedules') schedulesView.refresh(bots)
   syncConsole()
   if (name === 'scripts') loadScriptsPanel()
   if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
@@ -228,6 +231,7 @@ function showLogin(message) {
   $('logout-everywhere').hidden = true
   syncConsole()
   resetAuth()
+  schedulesView.reset()
   sseRevision += 1
   clearTimeout(sseRetryTimer)
   sseRetryTimer = null
@@ -728,6 +732,7 @@ async function refresh({ passive = false } = {}) {
     renderBots(bots)
     renderBotDetail()
     updateAttachmentControls()
+    if (activePanel === 'schedules') schedulesView.refresh(bots)
   } catch (err) {
     if (revision !== refreshRevision) return
     if (err.status === 401) return showLogin()

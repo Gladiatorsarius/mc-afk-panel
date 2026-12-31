@@ -316,6 +316,18 @@ a { color: var(--accent); }
 .script-revision-actions { display: flex; gap: 8px; }
 .script-revision-actions button { padding: 5px 10px; }
 
+.schedule-bot { max-width: 360px; }
+.schedule-list { margin-top: 14px; }
+.schedule-item { flex-wrap: wrap; }
+.schedule-item .grow { min-width: min(100%, 280px); }
+.schedule-item p { margin: 4px 0 0; }
+.schedule-fields { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 12px; }
+.schedule-fields div { min-width: 0; }
+.schedule-fields textarea { resize: vertical; }
+.schedule-fields p { margin: 0; }
+.schedule-wide { grid-column: 1 / -1; }
+.schedule-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
 @media (max-width: 800px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar { position: static; }
@@ -336,6 +348,7 @@ a { color: var(--accent); }
   .password-card input, .password-card button { min-height: 44px; }
   .password-card button { width: 100%; }
   .agent { font-size: 12px; }
+  .nav-item[data-panel=schedules] { flex-basis: 100%; }
   form.row, .webhook-row, .settings-footer, .script-run-form, .script-toolbar { align-items: stretch; flex-direction: column; }
   .facts { grid-template-columns: 110px 1fr; }
   .item { flex-wrap: wrap; }
