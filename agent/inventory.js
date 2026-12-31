@@ -5,10 +5,25 @@ const PLAYER_SLOTS = 46
 const MAIN_FIRST = 9
 const MAIN_END = 45
 
+const ID = /^[a-z0-9_]{1,64}$/
+
 function itemSummary(item) {
   if (!item || !Number.isSafeInteger(item.count) || item.count < 1) return null
   const name = item.displayName || item.name
-  return typeof name === 'string' && name ? { name: name.slice(0, 100), count: item.count } : null
+  if (typeof name !== 'string' || !name) return null
+  const summary = { name: name.slice(0, 100), count: item.count }
+  // The registry id lets the panel show the real item icon; the display name
+  // alone cannot be mapped back to a texture.
+  if (typeof item.name === 'string' && ID.test(item.name)) summary.id = item.name
+  const enchants = Array.isArray(item.enchants)
+    ? item.enchants
+      .filter(entry => entry && typeof entry.name === 'string' && ID.test(entry.name) && Number.isInteger(entry.lvl) && entry.lvl > 0)
+      .slice(0, 12)
+      .map(entry => ({ name: entry.name, lvl: entry.lvl }))
+    : []
+  if (enchants.length) summary.enchants = enchants
+  if (typeof item.customName === 'string' && item.customName) summary.customName = item.customName.slice(0, 100)
+  return summary
 }
 
 // Mineflayer sends changes to the active menu's player region while a menu is

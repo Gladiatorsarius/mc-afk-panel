@@ -357,6 +357,41 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
   res.json({ ok: true })
 })
 
+// Real Minecraft item icons come from the packaged texture tables that ship with
+// the panel's dependencies. Only registry-shaped names are served, and a missing
+// texture is a 404 so the panel can fall back to a neutral slot.
+const ICON_ID = /^[a-z0-9_]{1,64}$/
+function iconDirectory() {
+  try {
+    const entry = require.resolve('minecraft-assets/package.json')
+    return path.join(path.dirname(entry), 'minecraft-assets', 'data', '1.21.8')
+  } catch {
+    return null
+  }
+}
+
+app.get('/item-icon/:name.png', requireSession, (req, res) => {
+  const { name } = req.params
+  const root = iconDirectory()
+  if (!root || !ICON_ID.test(name)) return res.sendStatus(404)
+  // Item icons come first; a block item uses its block texture. Blocks drawn
+  // with a different texture per face (crafting table, furnace) have no single
+  // texture, so fall back to their top or front face.
+  const candidates = [
+    path.join(root, 'items', `${name}.png`),
+    path.join(root, 'blocks', `${name}.png`),
+    path.join(root, 'blocks', `${name}_top.png`),
+    path.join(root, 'blocks', `${name}_front.png`),
+    path.join(root, 'blocks', `${name}_side.png`)
+  ]
+  const file = candidates.find(candidate => fs.existsSync(candidate))
+  if (!file) return res.sendStatus(404)
+  res.setHeader('Cache-Control', 'private, max-age=86400')
+  res.sendFile(file, { headers: { 'Content-Type': 'image/png' } }, error => {
+    if (error && !res.headersSent) res.sendStatus(404)
+  })
+})
+
 // Automatic Console reads, the Inventory view and browser event reconnects are
 // not user activity: these exact paths keep the same session checks without
 // extending idle expiry.

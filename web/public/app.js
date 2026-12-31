@@ -206,10 +206,79 @@ $('back-to-bots').addEventListener('click', () => {
 // Minecraft 1.21.8 window 0 indices. Keep slot order even when a slot is empty.
 const inventoryGroups = [
   ['Equipment', [5, 6, 7, 8, 45], ['Head', 'Chest', 'Legs', 'Feet', 'Offhand']],
-  ['Hotbar · 9 slots', Array.from({ length: 9 }, (_, i) => i + 36)],
-  ['Backpack · 27 slots', Array.from({ length: 27 }, (_, i) => i + 9)],
-  ['Personal crafting', [1, 2, 3, 4, 0], ['1', '2', '3', '4', 'Output']]
+  ['Hotbar', Array.from({ length: 9 }, (_, i) => i + 36)],
+  ['Backpack', Array.from({ length: 27 }, (_, i) => i + 9)],
+  ['Crafting', [1, 2, 3, 4, 0], ['1', '2', '3', '4', 'Output']]
 ]
+
+// Enchantment ids are sent by the agent; the readable name is what Minecraft
+// shows in a tooltip.
+function enchantmentName(id) {
+  return id.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+}
+
+function itemTooltip(item) {
+  const lines = []
+  const name = item.customName || item.name
+  lines.push({ text: name, class: item.customName ? 'tooltip-name tooltip-renamed' : 'tooltip-name' })
+  for (const enchantment of item.enchants || []) {
+    lines.push({ text: `${enchantmentName(enchantment.name)} ${enchantment.lvl}`, class: 'tooltip-enchant' })
+  }
+  if (item.count > 1) lines.push({ text: `Count: ${item.count}`, class: 'tooltip-count' })
+  return lines
+}
+
+function hideItemTooltip() {
+  const tooltip = $('item-tooltip')
+  if (tooltip) tooltip.hidden = true
+}
+
+// A tooltip follows the pointer on a mouse and sits under the tapped slot on a
+// touch screen, kept inside the viewport.
+function showItemTooltip(item, anchor, pointer) {
+  const tooltip = $('item-tooltip')
+  if (!tooltip) return
+  tooltip.replaceChildren(...itemTooltip(item).map((line) => el('span', { class: line.class, text: line.text })))
+  tooltip.hidden = false
+  const box = anchor.getBoundingClientRect()
+  const width = tooltip.offsetWidth
+  const height = tooltip.offsetHeight
+  const x = pointer ? pointer.x + 14 : box.left + box.width / 2 - width / 2
+  const y = pointer ? pointer.y + 16 : box.bottom + 8
+  tooltip.style.left = `${Math.max(6, Math.min(x, window.innerWidth - width - 6))}px`
+  tooltip.style.top = `${Math.max(6, Math.min(y, window.innerHeight - height - 6))}px`
+}
+
+function inventorySlot(index, item, options = {}) {
+  const selected = options.selected
+  const label = options.label || String((index % 9) + 1)
+  const slot = el('li', {
+    class: 'mc-slot' + (selected ? ' selected' : ''),
+    tabindex: item ? '0' : '-1',
+    'aria-label': item ? `${item.name}${item.count > 1 ? ` x${item.count}` : ''}` : 'Empty slot'
+  })
+  if (item) {
+    if (item.id) {
+      const icon = el('img', { class: 'mc-icon', src: `/item-icon/${item.id}.png`, alt: '', draggable: 'false', loading: 'lazy' })
+      // A texture the packaged art does not carry keeps the slot readable instead
+      // of showing a broken image.
+      icon.addEventListener('error', () => icon.replaceWith(el('span', { class: 'mc-icon-fallback', text: item.name.slice(0, 2) })))
+      slot.append(icon)
+    } else {
+      slot.append(el('span', { class: 'mc-icon-fallback', text: item.name.slice(0, 2) }))
+    }
+    if (item.count > 1) slot.append(el('span', { class: 'mc-count', text: String(item.count) }))
+    slot.addEventListener('pointerenter', (event) => { if (event.pointerType === 'mouse') showItemTooltip(item, slot, { x: event.clientX, y: event.clientY }) })
+    slot.addEventListener('pointermove', (event) => { if (event.pointerType === 'mouse') showItemTooltip(item, slot, { x: event.clientX, y: event.clientY }) })
+    slot.addEventListener('pointerleave', hideItemTooltip)
+    slot.addEventListener('focus', () => showItemTooltip(item, slot))
+    slot.addEventListener('blur', hideItemTooltip)
+    slot.addEventListener('click', (event) => {
+      showItemTooltip(item, slot, event.pointerType === 'mouse' ? { x: event.clientX, y: event.clientY } : null)
+    })
+  }
+  return slot
+}
 
 function showInventory(snapshot) {
   const { status, slots, selectedHotbar } = snapshot
@@ -224,18 +293,16 @@ function showInventory(snapshot) {
   })[status] || 'Inventory is unavailable.'
   const note = $('inventory-status')
   if (note.textContent !== (ready ? '' : message)) note.textContent = ready ? '' : message
+  if (!ready) hideItemTooltip()
   $('inventory-slots').replaceChildren(...(ready ? inventoryGroups.map(([title, indexes, labels]) => {
-    const entries = indexes.map((index, i) => {
-      const item = slots[index]
-      const label = labels ? labels[i] : String(i + 1)
-      const selected = index >= 36 && index <= 44 && index - 36 === selectedHotbar
-      return el('li', { class: 'inventory-slot' + (item ? '' : ' empty') + (selected ? ' selected' : '') }, [
-        el('span', { class: 'inventory-position', text: selected ? `${label} · Selected` : label }),
-        item ? el('strong', { text: item.name }) : el('span', { class: 'muted small', text: 'Empty' }),
-        item ? el('span', { class: 'inventory-count', text: `×${item.count}` }) : null
-      ])
-    })
-    return el('section', null, [el('h4', { text: title }), el('ol', { class: 'inventory-grid' + (labels ? ' compact' : '') }, entries)])
+    const entries = indexes.map((index, i) => inventorySlot(index, slots[index], {
+      label: labels ? labels[i] : String(i + 1),
+      selected: index >= 36 && index <= 44 && index - 36 === selectedHotbar
+    }))
+    return el('section', { class: 'mc-section' }, [
+      el('h4', { text: title }),
+      el('ol', { class: 'mc-grid' + (labels ? ' compact' : '') }, entries)
+    ])
   }) : []))
 }
 

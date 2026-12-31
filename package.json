@@ -21,6 +21,7 @@
   "dependencies": {
     "@js-temporal/polyfill": "0.5.1",
     "express": "^4.21.2",
+    "minecraft-assets": "1.19.0",
     "minecraft-data": "^3.120.0",
     "mineflayer": "^4.39.1",
     "prismarine-chat": "^1.13.0"
