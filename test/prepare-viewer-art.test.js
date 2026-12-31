@@ -69,11 +69,13 @@ test('a block the packaged tables skip wears its own texture on the placeholder 
     }
   }
   const planks = cubeFromTemplate(template, 'pale_oak_planks', textures)
-  const part = planks.variants.normal.model
+  // The cube answers to the empty variant, the one a block with properties asks for.
+  assert.deepEqual(Object.keys(planks.variants), [''])
+  const part = planks.variants[''][0].model
   assert.equal(part.textures.all.u, 0.1)
   for (const side of sides) assert.equal(part.elements[0].faces[side].texture.u, 0.1)
   const log = cubeFromTemplate(template, 'pale_oak_log', textures)
-  const faces = log.variants.normal.model.elements[0].faces
+  const faces = log.variants[''][0].model.elements[0].faces
   assert.equal(faces.up.texture.u, 0.3)
   assert.equal(faces.north.texture.u, 0.2)
   assert.equal(template.variants.normal.model.textures.all.u, 0)

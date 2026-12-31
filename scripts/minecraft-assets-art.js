@@ -65,7 +65,13 @@ function cubeFromTemplate(template, texture, textures) {
     const uv = face === 'up' || face === 'down' ? top : side
     return { u: uv.u, v: uv.v, su: uv.su, sv: uv.sv }
   }
-  for (const variant of Object.values(cube.variants || {})) {
+  // The placeholder model answers to the variant name "normal", which a block
+  // with properties (a stair, a slab) never asks for. Re-key it to the empty
+  // variant so the cube answers for every state of the block.
+  const variants = Object.values(cube.variants || {})
+  const parts = variants.flatMap((variant) => (Array.isArray(variant) ? variant : [variant]))
+  cube.variants = { '': parts }
+  for (const variant of Object.values(cube.variants)) {
     for (const part of Array.isArray(variant) ? variant : [variant]) {
       const model = part && part.model
       if (!model) continue
