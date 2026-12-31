@@ -8,6 +8,7 @@ const { pipeline } = require('node:stream/promises')
 const { createReadStream, createWriteStream } = require('node:fs')
 const { VERSION } = require('../agent/live-view')
 const { originalArt } = require('./live-view-original-art')
+const { available: hasMinecraftAssets, bakedMinecraftAssetsArt } = require('./minecraft-assets-art')
 const root = path.join(__dirname, '..')
 const target = path.join(root, 'web', 'viewer-assets')
 
@@ -107,7 +108,12 @@ async function buildViewer({ output = target, artDirectory } = {}) {
       inject: ['web/viewer/buffer-shim.mjs']
     })
     await writeNotices(result.metafile, outdir)
-    const { atlas, models } = artDirectory ? await localArt(artDirectory) : originalArt()
+    // Real Minecraft textures are the default look: they come from the packaged
+    // minecraft-assets tables at build time and stay out of Git, the same way a
+    // user-supplied pack does. Without that package the build falls back to the
+    // flat placeholder palette.
+    const { atlas, models } = artDirectory ? await localArt(artDirectory)
+      : hasMinecraftAssets() ? await bakedMinecraftAssetsArt() : originalArt()
     await Promise.all([fs.writeFile(path.join(outdir, 'atlas.png'), atlas), fs.writeFile(path.join(outdir, 'models.json'), models)])
     const files = ['renderer.js', 'worker.js', 'models.json']
     await Promise.all(files.map(name => {

@@ -108,13 +108,13 @@ function resolveModels(source) {
   return models
 }
 
-async function prepareArt(assets, output) {
-  const readJson = directory => readFlat(directory, '.json', 128 * 1024, 32 * 1024 * 1024, bytes => JSON.parse(bytes))
-  const states = await readJson(path.join(assets, 'blockstates'))
-  const sourceModels = await readJson(path.join(assets, 'models', 'block'))
-  if (!sourceModels.cube_all) throw new Error('Expected a complete Java assets/minecraft directory with the base cube_all model')
+// Bake one atlas plus a model table from in-memory tables. Any source that can
+// produce block states, block models and block textures can use it: the user's
+// own assets/minecraft directory, or the textures that ship with minecraft-assets.
+function bakeArt({ states, models: sourceModels, textures: textureFiles }) {
+  if (!sourceModels.cube_all) throw new Error('Expected a complete block model set with the base cube_all model')
   const models = resolveModels(sourceModels)
-  const atlas = atlasFor(await readFlat(path.join(assets, 'textures', 'block'), '.png', 4 * 1024 * 1024, 128 * 1024 * 1024))
+  const atlas = atlasFor(textureFiles)
   // Some template textures are only bound on leaf models. Use our own cube
   // here so the upstream baker can use it to construct its fallback model.
   models.cube_all = { elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces: Object.fromEntries(
@@ -132,16 +132,36 @@ async function prepareArt(assets, output) {
     } catch { skipped.push(name) }
   }
   if (Object.keys(baked).length < 2) throw new Error('No compatible block models found')
+  // A block the art source has no model for still needs a model, or the viewer
+  // leaves a hole where it stands. The packaged tables can lag a release by a few
+  // blocks, so fall back to the visible placeholder cube for those names.
+  for (const { name } of require('minecraft-data')(VERSION).blocksArray) {
+    if (!baked[name] && baked.missing_texture) baked[name] = baked.missing_texture
+  }
   const modelJson = JSON.stringify(baked)
   if (Buffer.byteLength(modelJson) > 16 * 1024 * 1024 || atlas.image.length > 4 * 1024 * 1024) throw new Error('Prepared art exceeds the Live View size limit')
+  return { image: atlas.image, models: modelJson, converted: Object.keys(baked).length - 1, skipped }
+}
+
+async function writeArt(art, output) {
   await fs.mkdir(output)
   try {
-    await Promise.all([fs.writeFile(path.join(output, 'atlas.png'), atlas.image), fs.writeFile(path.join(output, 'models.json'), modelJson)])
+    await Promise.all([fs.writeFile(path.join(output, 'atlas.png'), art.image), fs.writeFile(path.join(output, 'models.json'), art.models)])
   } catch (error) {
     await fs.rm(output, { recursive: true, force: true })
     throw error
   }
-  return { converted: Object.keys(baked).length - 1, skipped }
+  return { converted: art.converted, skipped: art.skipped }
+}
+
+async function prepareArt(assets, output) {
+  const readJson = directory => readFlat(directory, '.json', 128 * 1024, 32 * 1024 * 1024, bytes => JSON.parse(bytes))
+  const [states, sourceModels, textures] = await Promise.all([
+    readJson(path.join(assets, 'blockstates')),
+    readJson(path.join(assets, 'models', 'block')),
+    readFlat(path.join(assets, 'textures', 'block'), '.png', 4 * 1024 * 1024, 128 * 1024 * 1024)
+  ])
+  return writeArt(bakeArt({ states, models: sourceModels, textures }), output)
 }
 
 if (require.main === module) {
@@ -156,4 +176,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { prepareArt }
+module.exports = { prepareArt, bakeArt, writeArt }

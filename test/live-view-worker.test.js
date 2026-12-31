@@ -34,7 +34,10 @@ test('viewer rebuild replaces old art, and the built worker meshes and updates 1
   const defaultModelTable = JSON.parse(defaultModels)
   assert.ok(defaultModelTable.missing_texture)
   assert.notDeepEqual(defaultModelTable.red_wool, defaultModelTable.blue_wool)
-  assert.ok(defaultModelTable.pale_oak_planks)
+  // The packaged 1.21.8 tables predate a few late 1.21.8 blocks, so check a
+  // representative block that the packaged art does carry.
+  assert.ok(defaultModelTable.stone_bricks)
+  assert.notDeepEqual(defaultModelTable.stone_bricks, defaultModelTable.red_wool)
 
   const Chunk = require('prismarine-chunk')(VERSION)
   const { blocksByName } = require('minecraft-data')(VERSION)

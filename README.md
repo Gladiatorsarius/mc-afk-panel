@@ -96,7 +96,10 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
 
 Select a bot, open **Live View**, then choose **Start viewing**. The preview targets Minecraft Java **1.21.8** using Prismarine Viewer's block mesher. It shows nearby loaded blocks from the bot's point of view, not the actual game screen, entities, or custom resource packs. Newer blocks missing from the chosen art use a placeholder. The authenticated stream contains the whole nearby block snapshot needed to reconstruct the scene, including blocks outside the camera's view; it omits block entities and light arrays. Other versions, including 26.1.2, are not enabled.
 
-The optional build generates its own simple colors and cube shapes. It does not include official Minecraft artwork, and it approximates shapes and lighting. Build it with Node 22 before starting or restarting the web service:
+The optional build uses the real Minecraft block textures and block shapes: it bakes them from the
+`minecraft-assets` development dependency at build time, so the art lands in the generated
+`web/viewer-assets/` directory and never in Git. Build it with Node 22 before starting or restarting the
+web service:
 
 ```sh
 npm ci
@@ -104,7 +107,7 @@ npm run build:viewer
 npm prune --omit=dev
 ```
 
-Normal panel use can still install with `npm ci --omit=dev`. To use your own permitted art, run `npm run build:viewer -- /path/to/local-viewer-art` before pruning. That directory must contain an already baked Prismarine Viewer `models.json` and matching `atlas.png`; a normal Java resource-pack ZIP is not accepted. Keep these files outside Git. A default rebuild replaces any old custom pack with original colors. On a storage-limited VPS, build in a separate checkout or machine and copy only the generated `web/viewer-assets/` directory. See the [browser dependency notices](web/viewer/THIRD-PARTY-NOTICES.txt). The tab uses the existing authenticated SSH-forwarded panel, has no game controls, and does not open another port. One viewer can stream at a time across the panel, within one chunk of the bot on each horizontal axis. Leaving the panel tab, hiding the browser tab, or signing out stops the stream; select **Start viewing** again when you return. If the bot reconnects or changes dimensions with the viewer open, the scene loads a fresh snapshot.
+Normal panel use can still install with `npm ci --omit=dev`. To use your own permitted art, run `npm run build:viewer -- /path/to/local-viewer-art` before pruning. That directory must contain an already baked Prismarine Viewer `models.json` and matching `atlas.png`; a normal Java resource-pack ZIP is not accepted. Keep these files outside Git. A default rebuild replaces any old custom pack with the packaged textures. On a storage-limited VPS, build in a separate checkout or machine and copy only the generated `web/viewer-assets/` directory. See the [browser dependency notices](web/viewer/THIRD-PARTY-NOTICES.txt). The tab uses the existing authenticated SSH-forwarded panel, has no game controls, and does not open another port. One viewer can stream at a time across the panel, within one chunk of the bot on each horizontal axis. Leaving the panel tab, hiding the browser tab, or signing out stops the stream; select **Start viewing** again when you return. If the bot reconnects or changes dimensions with the viewer open, the scene loads a fresh snapshot.
 
 #### Prepare a local textured view
 
