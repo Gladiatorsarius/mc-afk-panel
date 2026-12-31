@@ -53,17 +53,56 @@ async function minecraftAssetsArt() {
   return { states, models, textures }
 }
 
+// A block the packaged tables do not describe still has its own texture in the
+// atlas for most newer families (pale oak and friends arrived after the art
+// snapshot). Draw it on the placeholder cube instead of the magenta
+// missing-texture tile: the shape is plain, the texture is the real one.
+function cubeFromTemplate(template, texture, textures) {
+  const cube = JSON.parse(JSON.stringify(template))
+  const side = textures[texture]
+  const top = textures[`${texture}_top`] || side
+  const paint = (face) => {
+    const uv = face === 'up' || face === 'down' ? top : side
+    return { u: uv.u, v: uv.v, su: uv.su, sv: uv.sv }
+  }
+  for (const variant of Object.values(cube.variants || {})) {
+    for (const part of Array.isArray(variant) ? variant : [variant]) {
+      const model = part && part.model
+      if (!model) continue
+      for (const key of Object.keys(model.textures || {})) model.textures[key] = { ...side }
+      for (const element of model.elements || []) {
+        for (const [name, face] of Object.entries(element.faces || {})) {
+          if (face && face.texture && typeof face.texture === 'object') {
+            face.texture = { ...face.texture, ...paint(name) }
+          }
+        }
+      }
+    }
+  }
+  return cube
+}
+
 // Same shape the directory-based art preparation produces, baked straight from
 // the packaged textures: an atlas plus the model table the viewer bundles.
 async function bakedMinecraftAssetsArt() {
   const art = bakeArt(await minecraftAssetsArt())
   // The packaged tables can lag a release by a few blocks. A block with no model
-  // would leave a hole where it stands, so it borrows the placeholder cube.
+  // would leave a hole where it stands, so it borrows the placeholder cube - and
+  // when its own texture is in the atlas, the placeholder wears that texture.
   const models = JSON.parse(art.models)
+  const textures = art.textures || {}
   for (const { name } of require('minecraft-data')(VERSION).blocksArray) {
-    if (!models[name] && models.missing_texture) models[name] = models.missing_texture
+    if (models[name] || !models.missing_texture) continue
+    // A bark block ("wood", nether "hyphae") has no texture of its own; its
+    // sides are the log texture.
+    const texture = textures[name] ? name
+      : textures[name.replace(/_(wood|hyphae)$/, '_log')] ? name.replace(/_(wood|hyphae)$/, '_log')
+        : null
+    models[name] = texture
+      ? cubeFromTemplate(models.missing_texture, texture, textures)
+      : models.missing_texture
   }
   return { atlas: art.image, models: JSON.stringify(models), converted: art.converted, skipped: art.skipped }
 }
 
-module.exports = { available, minecraftAssetsArt, bakedMinecraftAssetsArt, assetsDirectory }
+module.exports = { available, minecraftAssetsArt, bakedMinecraftAssetsArt, cubeFromTemplate, assetsDirectory }

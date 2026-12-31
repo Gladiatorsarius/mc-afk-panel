@@ -134,7 +134,7 @@ function bakeArt({ states, models: sourceModels, textures: textureFiles }) {
   if (Object.keys(baked).length < 2) throw new Error('No compatible block models found')
   const modelJson = JSON.stringify(baked)
   if (Buffer.byteLength(modelJson) > 16 * 1024 * 1024 || atlas.image.length > 4 * 1024 * 1024) throw new Error('Prepared art exceeds the Live View size limit')
-  return { image: atlas.image, models: modelJson, converted: Object.keys(baked).length - 1, skipped }
+  return { image: atlas.image, models: modelJson, converted: Object.keys(baked).length - 1, skipped, textures: atlas.json.textures }
 }
 
 async function writeArt(art, output) {

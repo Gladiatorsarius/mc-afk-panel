@@ -8,6 +8,7 @@ const { test } = require('node:test')
 const { PNG } = require('pngjs')
 const { prepareArt } = require('../scripts/prepare-viewer-art')
 const { buildViewer } = require('../scripts/build-viewer')
+const { cubeFromTemplate } = require('../scripts/minecraft-assets-art')
 
 const sides = ['up', 'down', 'north', 'south', 'west', 'east']
 
@@ -52,4 +53,29 @@ test('local Java block art converts to the supported baked pair without a vanill
   await buildViewer({ output: path.join(root, 'viewer-assets'), artDirectory: output })
   assert.deepEqual(await readFile(path.join(root, 'viewer-assets', 'atlas.png')), await readFile(path.join(output, 'atlas.png')))
   await assert.rejects(prepareArt(assets, output), { code: 'EEXIST' })
+})
+
+test('a block the packaged tables skip wears its own texture on the placeholder cube', () => {
+  const uv = (u) => ({ u, v: 0.5, su: 0.01, sv: 0.01 })
+  const textures = { pale_oak_planks: uv(0.1), pale_oak_log: uv(0.2), pale_oak_log_top: uv(0.3) }
+  const template = {
+    variants: {
+      normal: {
+        model: {
+          textures: { all: uv(0) },
+          elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces: Object.fromEntries(sides.map(side => [side, { texture: { ...uv(0), bu: 1, bv: 1 } }])) }]
+        }
+      }
+    }
+  }
+  const planks = cubeFromTemplate(template, 'pale_oak_planks', textures)
+  const part = planks.variants.normal.model
+  assert.equal(part.textures.all.u, 0.1)
+  for (const side of sides) assert.equal(part.elements[0].faces[side].texture.u, 0.1)
+  const log = cubeFromTemplate(template, 'pale_oak_log', textures)
+  const faces = log.variants.normal.model.elements[0].faces
+  assert.equal(faces.up.texture.u, 0.3)
+  assert.equal(faces.north.texture.u, 0.2)
+  assert.equal(template.variants.normal.model.textures.all.u, 0)
+  assert.equal(template.variants.normal.model.elements[0].faces.up.texture.u, 0)
 })
