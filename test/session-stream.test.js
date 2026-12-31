@@ -201,7 +201,7 @@ async function runCase(label, env) {
     stream = await openStream(port, cookie)
     assert.equal(stream.closed, false, 'event stream did not reconnect before expiry')
 
-    const reads = ['/api/bots/0123456789abcdef/logs?view=debug', '/api/health?passive=1', '/api/state?passive=1']
+    const reads = ['/api/bots/0123456789abcdef/logs?view=debug', '/api/bots/0123456789abcdef/inventory', '/api/health?passive=1', '/api/state?passive=1']
     for (let i = 0; i < 3; i++) {
       await delay(30)
       for (const path of reads) {

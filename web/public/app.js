@@ -27,6 +27,10 @@ let consoleContext = null
 const CONSOLE_READ_TIMEOUT_MS = 4000
 const CONSOLE_RETRY_LIMIT = 2
 let supportedVersions = []
+let inventoryView = null
+let wasInInventory = false
+const logLines = new Map()
+const probeAccountSelections = new Map()
 let scriptSummaries = []
 let selectedScriptId = null
 let scriptDetail = null
@@ -126,6 +130,7 @@ function showPanel(name) {
   syncConsole()
   if (name === 'scripts') loadScriptsPanel()
   if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
+  syncInventoryView()
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -145,7 +150,7 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'scripts', 'console', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'scripts', 'console', 'inventory', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
 }
 
 function selectBotTab(name) {
@@ -157,6 +162,7 @@ function selectBotTab(name) {
     renderAttachments()
     loadBotScripts()
   }
+  syncInventoryView()
 }
 
 for (const button of document.querySelectorAll('[data-bot-tab]')) {
@@ -194,6 +200,182 @@ $('back-to-bots').addEventListener('click', () => {
   renderBotNavigation(bots)
   renderBotDetail()
 })
+
+// ---- inventory -------------------------------------------------------------
+
+// Minecraft 1.21.8 window 0 indices. Keep slot order even when a slot is empty.
+const inventoryGroups = [
+  ['Equipment', [5, 6, 7, 8, 45], ['Head', 'Chest', 'Legs', 'Feet', 'Offhand']],
+  ['Hotbar', Array.from({ length: 9 }, (_, i) => i + 36)],
+  ['Backpack', Array.from({ length: 27 }, (_, i) => i + 9)],
+  ['Crafting', [1, 2, 3, 4, 0], ['1', '2', '3', '4', 'Output']]
+]
+
+// Enchantment ids are sent by the agent; the readable name is what Minecraft
+// shows in a tooltip.
+function enchantmentName(id) {
+  return id.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+}
+
+function itemTooltip(item) {
+  const lines = []
+  const name = item.customName || item.name
+  lines.push({ text: name, class: item.customName ? 'tooltip-name tooltip-renamed' : 'tooltip-name' })
+  for (const enchantment of item.enchants || []) {
+    lines.push({ text: `${enchantmentName(enchantment.name)} ${enchantment.lvl}`, class: 'tooltip-enchant' })
+  }
+  if (item.count > 1) lines.push({ text: `Count: ${item.count}`, class: 'tooltip-count' })
+  return lines
+}
+
+function hideItemTooltip() {
+  const tooltip = $('item-tooltip')
+  if (tooltip) tooltip.hidden = true
+}
+
+// A tooltip follows the pointer on a mouse and sits under the tapped slot on a
+// touch screen, kept inside the viewport.
+function showItemTooltip(item, anchor, pointer) {
+  const tooltip = $('item-tooltip')
+  if (!tooltip) return
+  tooltip.replaceChildren(...itemTooltip(item).map((line) => el('span', { class: line.class, text: line.text })))
+  tooltip.hidden = false
+  const box = anchor.getBoundingClientRect()
+  const width = tooltip.offsetWidth
+  const height = tooltip.offsetHeight
+  const x = pointer ? pointer.x + 14 : box.left + box.width / 2 - width / 2
+  const y = pointer ? pointer.y + 16 : box.bottom + 8
+  tooltip.style.left = `${Math.max(6, Math.min(x, window.innerWidth - width - 6))}px`
+  tooltip.style.top = `${Math.max(6, Math.min(y, window.innerHeight - height - 6))}px`
+}
+
+function inventorySlot(index, item, options = {}) {
+  const selected = options.selected
+  const label = options.label || String((index % 9) + 1)
+  const slot = el('li', {
+    class: 'mc-slot' + (selected ? ' selected' : ''),
+    tabindex: item ? '0' : '-1',
+    'aria-label': item ? `${item.name}${item.count > 1 ? ` x${item.count}` : ''}` : 'Empty slot'
+  })
+  if (item) {
+    if (item.id) {
+      const icon = el('img', { class: 'mc-icon', src: `/item-icon/${item.id}.png`, alt: '', draggable: 'false', loading: 'lazy' })
+      // A texture the packaged art does not carry keeps the slot readable instead
+      // of showing a broken image.
+      icon.addEventListener('error', () => icon.replaceWith(el('span', { class: 'mc-icon-fallback', text: item.name.slice(0, 2) })))
+      slot.append(icon)
+    } else {
+      slot.append(el('span', { class: 'mc-icon-fallback', text: item.name.slice(0, 2) }))
+    }
+    if (item.count > 1) slot.append(el('span', { class: 'mc-count', text: String(item.count) }))
+    slot.addEventListener('pointerenter', (event) => { if (event.pointerType === 'mouse') showItemTooltip(item, slot, { x: event.clientX, y: event.clientY }) })
+    slot.addEventListener('pointermove', (event) => { if (event.pointerType === 'mouse') showItemTooltip(item, slot, { x: event.clientX, y: event.clientY }) })
+    slot.addEventListener('pointerleave', hideItemTooltip)
+    slot.addEventListener('focus', () => showItemTooltip(item, slot))
+    slot.addEventListener('blur', hideItemTooltip)
+    slot.addEventListener('click', (event) => {
+      showItemTooltip(item, slot, event.pointerType === 'mouse' ? { x: event.clientX, y: event.clientY } : null)
+    })
+  }
+  return slot
+}
+
+function showInventory(snapshot) {
+  const { status, slots, selectedHotbar } = snapshot
+  const ready = status === 'ready' && Array.isArray(slots) && slots.length === 46
+  const message = ({
+    offline: 'Bot is not connected.',
+    loading: 'Loading player inventory…',
+    unsupported: 'Inventory is supported for Minecraft 1.21.8 only.',
+    missing: 'This bot is no longer available.',
+    'agent-unavailable': 'Cannot reach the agent. Inventory is unavailable.',
+    unavailable: 'Could not verify the current inventory or bot status.'
+  })[status] || 'Inventory is unavailable.'
+  const note = $('inventory-status')
+  if (note.textContent !== (ready ? '' : message)) note.textContent = ready ? '' : message
+  if (!ready) hideItemTooltip()
+  $('inventory-slots').replaceChildren(...(ready ? inventoryGroups.map(([title, indexes, labels]) => {
+    const entries = indexes.map((index, i) => inventorySlot(index, slots[index], {
+      label: labels ? labels[i] : String(i + 1),
+      selected: index >= 36 && index <= 44 && index - 36 === selectedHotbar
+    }))
+    return el('section', { class: 'mc-section' }, [
+      el('h4', { text: title }),
+      el('ol', { class: 'mc-grid' + (labels ? ' compact' : '') }, entries)
+    ])
+  }) : []))
+}
+
+function stopInventoryView() {
+  if (!inventoryView) return
+  const view = inventoryView
+  inventoryView = null
+  clearTimeout(view.timer)
+  view.controller.abort()
+  showInventory({ status: 'loading' })
+}
+
+function inventoryWorkspaceActive() {
+  return activePanel === 'bots' && botDetailOpen && activeBotTab === 'inventory' && !!selectedBotId
+}
+
+function showInventorySourceStatus(snapshot) {
+  const status = snapshot.botStatus || (snapshot.status === 'missing' ? 'not found' : 'unavailable')
+  if (snapshot.botStatus || snapshot.status === 'missing') setAgent(true, 'agent online')
+  else if (snapshot.status === 'agent-unavailable') setAgent(null, 'agent unavailable')
+  else setAgent(null, 'agent status unavailable')
+  updateBadge($('detail-bot-status'), status)
+  const bot = selectedBot()
+  if (bot && bot.status !== status) {
+    bot.status = status
+    renderBotNavigation(bots)
+  }
+}
+
+function syncInventoryView() {
+  const open = inventoryWorkspaceActive()
+  const left = wasInInventory && !open
+  wasInInventory = open
+  const signedIn = !$('app-view').hidden
+  if (left && signedIn) refreshInBackground()
+  const id = !document.hidden && signedIn && open ? selectedBotId : null
+  if (id === (inventoryView?.id ?? null)) return
+  stopInventoryView()
+  if (!id) return
+  showInventory({ status: 'loading' })
+  const view = { id, controller: new AbortController(), timer: null, last: null }
+  inventoryView = view
+
+  async function poll() {
+    if (inventoryView !== view) return
+    let snapshot
+    try {
+      snapshot = await api('/api/bots/' + encodeURIComponent(id) + '/inventory', {
+        signal: AbortSignal.any([view.controller.signal, AbortSignal.timeout(3000)])
+      })
+      if (!snapshot.botStatus) snapshot = { status: 'unavailable' }
+    } catch (err) {
+      if (inventoryView !== view) return
+      if (err.status === 401) return showLogin()
+      snapshot = { status: ({ 403: 'unavailable', 404: 'missing', 503: 'agent-unavailable' })[err.status] || 'unavailable' }
+    }
+    if (inventoryView !== view) return
+    const key = JSON.stringify(snapshot)
+    if (key !== view.last) {
+      showInventory(snapshot)
+      showInventorySourceStatus(snapshot)
+      view.last = key
+    }
+    const active = snapshot.status === 'ready' || snapshot.status === 'loading'
+    view.timer = setTimeout(poll, active ? 1000 : 5000)
+  }
+
+  poll()
+}
+
+document.addEventListener('visibilitychange', syncInventoryView)
+window.addEventListener('pagehide', stopInventoryView)
+window.addEventListener('pageshow', syncInventoryView)
 
 // ---- login -----------------------------------------------------------------
 
@@ -233,6 +415,7 @@ function showLogin(message) {
   $('logout').hidden = true
   $('logout-everywhere').hidden = true
   syncConsole()
+  stopInventoryView()
   resetAuth()
   schedulesView.reset()
   scriptTriggerView.reset()
@@ -418,6 +601,11 @@ function startEvents() {
     if (data?.view !== consoleContext.view) return
     const { botIds } = data
     if (botIds === null || (Array.isArray(botIds) && botIds.includes(consoleContext.botId))) requestConsole(consoleContext)
+  })
+  sse.addEventListener('inventory-reset', (event) => {
+    if (!inventoryView || JSON.parse(event.data).botId !== inventoryView.id) return
+    stopInventoryView()
+    syncInventoryView()
   })
   stream.addEventListener('error', () => {
     if (sse !== stream || stream.readyState !== EventSource.CLOSED) return
@@ -648,7 +836,10 @@ function consoleWorkspaceActive() {
 }
 
 function refreshInBackground() {
-  if (!$('app-view').hidden) return refresh({ passive: consoleWorkspaceActive() })
+  if ($('app-view').hidden) return
+  // Console reads and the Inventory view poll passively, so background
+  // refreshes must not extend the session.
+  return refresh({ passive: consoleWorkspaceActive() || inventoryWorkspaceActive() })
 }
 
 async function refresh({ passive = false } = {}) {
@@ -692,9 +883,9 @@ function renderHealth(data) {
 }
 
 function setAgent(online, detail) {
-  $('agent-dot').className = 'dot ' + (online ? 'online' : 'offline')
+  $('agent-dot').className = online == null ? 'dot' : 'dot ' + (online ? 'online' : 'offline')
   $('agent-text').textContent = detail
-  $('f-agent').textContent = online ? 'online' : 'offline'
+  $('f-agent').textContent = online == null ? 'unavailable' : online ? 'online' : 'offline'
 }
 
 function renderAccounts(list) {
@@ -887,6 +1078,7 @@ function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
   syncConsole()
+  syncInventoryView()
   const bot = selectedBot()
   if (!botDetailOpen || !bot) {
     if (!bot) commandView = null

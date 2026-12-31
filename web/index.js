@@ -357,8 +357,28 @@ app.post('/api/logout-everywhere', requireJson, requireSession, (req, res) => {
   res.json({ ok: true })
 })
 
-// Automatic Console reads and browser event reconnects are not user activity.
+// Real Minecraft item icons are baked into web/item-assets by `npm run
+// build:icons`. Only registry-shaped names are served; a missing icon is a 404 so
+// the panel falls back to the item's initials.
+const ITEM_ICONS = path.join(__dirname, 'item-assets')
+const ICON_ID = /^[a-z0-9_]{1,64}$/
+
+app.get('/item-icon/:name.png', requireSession, (req, res) => {
+  const { name } = req.params
+  if (!ICON_ID.test(name)) return res.sendStatus(404)
+  res.setHeader('Cache-Control', 'private, max-age=86400')
+  res.sendFile(path.join(ITEM_ICONS, `${name}.png`), { headers: { 'Content-Type': 'image/png' } }, error => {
+    if (error && !res.headersSent) res.sendStatus(404)
+  })
+})
+
+// Automatic Console reads, the Inventory view and browser event reconnects are
+// not user activity: these exact paths keep the same session checks without
+// extending idle expiry.
 app.get(/^\/api\/events$/, requirePassiveSession, (req, res) => proxy(req, res, '/events'))
+app.get(/^\/api\/bots\/[A-Za-z0-9_-]{1,64}\/inventory$/, requirePassiveSession, (req, res) => {
+  proxy(req, res, req.originalUrl.slice(4))
+})
 app.get(/^\/api\/bots\/[A-Za-z0-9_-]{1,64}\/logs$/, requirePassiveSession, (req, res) => {
   proxy(req, res, req.originalUrl.slice(4))
 })
