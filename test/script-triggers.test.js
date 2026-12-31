@@ -38,20 +38,23 @@ async function main() {
   try {
     assert.deepEqual(rules(), [])
     assert.throws(() => edit('POST', null, { type: 'global', enabled: true }), { status: 400 })
-    edit('POST', null, { type: 'global', enabled: true, contains: 'Shop Open' })
-    edit('POST', null, { type: 'global', enabled: true, sender: 'AlEx' })
-    edit('POST', null, { type: 'whisper', enabled: true, contains: 'shop open' })
+    assert.throws(() => edit('POST', null, { type: 'whisper', enabled: true }), { status: 400 })
+    assert.throws(() => edit('POST', null, { type: 'chat', enabled: true, match: 'regex' }), { status: 400 })
+    edit('POST', null, { type: 'chat', enabled: true, contains: 'Shop Open' })
+    edit('POST', null, { type: 'chat', enabled: true, sender: 'AlEx' })
+    edit('POST', null, { type: 'chat', enabled: true, contains: 'never private' })
     manager.saveAttachment(bot.id, id, { trigger: 'interval', intervalMs: 1000, restartOnConnect: true })
     assert.equal(rules().length, 3)
+    assert.equal(rules()[0].match, 'contains')
     assert.deepEqual(manager.readAttachments().map(({ trigger, intervalMs, restartOnConnect }) => [trigger, intervalMs, restartOnConnect]), [['interval', 1000, true]])
-    const event = { type: 'global', sender: 'Alex', text: 'SHOP OPEN, private-fixture-marker' }
+    const event = { type: 'chat', sender: 'Alex', text: 'SHOP OPEN, private-fixture-marker' }
     manager.receiveTrigger(other, 1, event)
-    assert.equal(launched.length, 0, 'global rules are scoped to the receiving bot')
+    assert.equal(launched.length, 0, 'chat rules are scoped to the receiving bot')
     manager.receiveTrigger(bot, 1, event)
     assert.equal(launched.length, 1, 'same event must not launch two rules on one attachment')
     assert.equal(launched[0].source, 'log("published script")')
     assert.deepEqual(await launched[0].call('trigger', {}), { ...event, at: rules()[0].last.at })
-    assert.equal(rules()[2].last, null, 'global chat is not a whisper')
+    assert.equal(rules()[2].last, null, 'unmatched chat rule stays idle')
     assert.doesNotMatch(JSON.stringify([manager.listRuns(), emitted, readFileSync(join(dir, 'bot-attachments.json'), 'utf8'), logged]), /private-fixture-marker/)
     for (let i = 0; i < 50; i++) manager.receiveTrigger(bot, 1, event)
     assert.equal(launched.length, 1, 'burst must not create a backlog')
@@ -63,9 +66,9 @@ async function main() {
     manager.receiveTrigger(bot, 0, event)
     assert.equal(launched.length, 1, 'stale connection generation must not start')
     mono += 6000
-    manager.receiveTrigger(bot, 1, { ...event, type: 'whisper' })
+    manager.receiveTrigger(bot, 1, { ...event, text: 'NEVER PRIVATE hello' })
     assert.equal(launched.length, 2)
-    assert.equal((await launched[1].call('trigger', {})).type, 'whisper')
+    assert.equal((await launched[1].call('trigger', {})).type, 'chat')
     const time = { type: 'time', enabled: true, repeat: 'once', date: '2026-12-22', time: '12:01', zone: 'Europe/Berlin' }
     edit('POST', null, time)
     assert.equal(rules()[3].nextAt, now + 60000)
@@ -103,20 +106,78 @@ async function main() {
     assert.equal(rules()[5].last.status, 'missed')
     const senderResult = rules()[1].last
     manager.receiveTrigger(bot, 1, { ...event, sender: null })
-    assert.equal(launched.length, 4, 'an unrostered protocol message can still match literal words')
+    assert.equal(launched.length, 4, 'an unrostered chat message can still match literal words')
     assert.equal((await launched[3].call('trigger', {})).sender, null)
     assert.deepEqual(rules()[1].last, senderResult, 'an unrostered message cannot satisfy a sender rule')
     launched[3].finish({ ok: true })
     await tick()
 
+    const legacy = manager.readAttachments()
+    legacy[0].rules = [
+      { id: 'aaaaaaaaaaaaaaaa', type: 'global', enabled: true, contains: 'old public' },
+      { id: 'bbbbbbbbbbbbbbbb', type: 'whisper', enabled: true, sender: 'Alex' }
+    ]
+    manager.writeAttachments(legacy)
+    assert.deepEqual(rules(), [], 'legacy global/whisper rules are dropped')
+    assert.equal(manager.triggers.wantsChat(bot.id), false)
+
     manager.removeAttachment(bot.id, id)
     assert.deepEqual(manager.listAttachments(bot.id), [])
-    assert.equal(manager.triggers.wantsChat(bot.id), false)
-    console.log('script triggers: per-bot global/whisper, private run context, cooldown, busy/offline/missed time and restart passed')
+    console.log('script triggers: per-bot chat, private run context, cooldown, busy/offline/missed time and restart passed')
   } finally {
     manager.cancelAll()
     rmSync(dir, { recursive: true, force: true })
   }
 }
 
-main().catch((error) => { console.error(error); process.exitCode = 1 })
+async function matchModes() {
+  const dir = mkdtempSync(join(tmpdir(), 'panel-chat-modes-'))
+  const bot = { id: 'one' }
+  const rt = { status: 'online', bot: new EventEmitter(), connectionGeneration: 1, startupGeneration: 1 }
+  const botManager = { state: { bots: [bot] }, runtime: () => rt, runtimes: new Map([[bot.id, rt]]) }
+  const launched = []
+  const manager = new ScriptManager({ dir, botManager, sandbox() {
+    let finish
+    const promise = new Promise((resolve) => { finish = resolve })
+    launched.push({ finish })
+    return { promise, kill: () => finish({ ok: false }) }
+  } })
+  let mono = 1000
+  manager.triggers.monotonic = () => mono
+  try {
+    const { id } = manager.create('Modes')
+    const draft = manager.saveDraft(id, { baseVersion: 1, source: 'log("mode")' })
+    manager.publish(id, { basePublished: 0, draftVersion: draft.version })
+    manager.saveAttachment(bot.id, id, { trigger: 'manual', intervalMs: 500 })
+    const add = (fields) => manager.triggers.edit(bot.id, id, 'POST', null, { type: 'chat', enabled: true, ...fields })
+    const rules = () => manager.listAttachments(bot.id)[0].rules
+    add({ contains: 'exact target', match: 'exact' })
+    add({ contains: 'begin:', match: 'startsWith' })
+    add({ contains: ':end', match: 'endsWith' })
+    const send = async (text, sender = 'Alex') => {
+      mono += 6000
+      const count = launched.length
+      const before = rules().map((rule) => rule.last)
+      manager.receiveTrigger(bot, 1, { type: 'chat', sender, text })
+      if (launched.length > count) {
+        launched.at(-1).finish({ ok: true })
+        await new Promise((resolve) => setImmediate(resolve))
+        launched.pop()
+      }
+      return rules().map((rule, index) => rule.last !== before[index])
+    }
+    assert.deepEqual(await send('BEGIN: something'), [false, true, false])
+    assert.deepEqual(await send('something :END'), [false, false, true])
+    assert.deepEqual(await send('EXACT TARGET'), [true, false, false])
+    assert.deepEqual(await send('different text'), [false, false, false])
+    add({})
+    assert.deepEqual(await send('anything at all', null), [false, false, false, true])
+    assert.deepEqual(await send(''), [false, false, false, true])
+    console.log('script triggers: contains, exact, startsWith, endsWith and blank-match-all passed')
+  } finally {
+    manager.cancelAll()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+main().then(matchModes).catch((error) => { console.error(error); process.exitCode = 1 })

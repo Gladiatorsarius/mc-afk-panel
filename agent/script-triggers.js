@@ -3,7 +3,8 @@
 const { randomBytes } = require('node:crypto')
 const { clockConfig, edge, GRACE_MS } = require('./schedules')
 
-const TYPES = ['global', 'whisper', 'time']
+const TYPES = ['chat', 'time']
+const MATCHES = ['contains', 'exact', 'startsWith', 'endsWith']
 const STATUSES = ['consumed', 'queued', 'started', 'succeeded', 'failed', 'canceled', 'offline', 'starting', 'busy', 'missed', 'unavailable']
 const ID = /^[a-f0-9]{16}$/
 const PLAYER = /^[a-zA-Z0-9_]{1,16}$/
@@ -24,11 +25,20 @@ function fields(input) {
   if (type === 'time') {
     try { return { type, enabled, ...clockConfig(input) } } catch (err) { throw problem(400, err.message) }
   }
-  const { contains = '', sender = '' } = input
+  const { contains = '', sender = '', match = 'contains' } = input
   if (typeof contains !== 'string' || contains.length > 120 || CONTROL.test(contains)) throw problem(400, 'Enter up to 120 characters of literal text.')
   if (typeof sender !== 'string' || (sender && !PLAYER.test(sender))) throw problem(400, 'Enter a Minecraft username.')
-  if (!contains.trim() && !sender) throw problem(400, 'Enter text to match or a sender.')
-  return { type, enabled, contains: contains.trim(), sender }
+  if (!MATCHES.includes(match)) throw problem(400, 'Choose how to match chat text.')
+  return { type, enabled, contains: contains.trim(), sender, match }
+}
+
+function matchesText(text, rule) {
+  if (!rule.contains) return true
+  const needle = rule.contains.toLowerCase()
+  if (rule.match === 'exact') return text === needle
+  if (rule.match === 'startsWith') return text.startsWith(needle)
+  if (rule.match === 'endsWith') return text.endsWith(needle)
+  return text.includes(needle)
 }
 
 // Read old attachment rows with no trigger settings unchanged. Never dispatch malformed rules.
@@ -149,7 +159,7 @@ class ScriptTriggers {
   }
 
   receive(botId, generation, event, now = Date.now()) {
-    if (!event || !['global', 'whisper'].includes(event.type) || (event.sender !== null && (typeof event.sender !== 'string' || !PLAYER.test(event.sender))) ||
+    if (!event || event.type !== 'chat' || (event.sender !== null && (typeof event.sender !== 'string' || !PLAYER.test(event.sender))) ||
         typeof event.text !== 'string' || event.text.length > MATCH_CAP || CONTROL.test(event.text)) return
     const mono = this.monotonic()
     const entries = this.index().get(botId)
@@ -158,8 +168,8 @@ class ScriptTriggers {
     const text = event.text.toLowerCase()
     const sender = event.sender?.toLowerCase() ?? null
     for (const rule of entries) {
-      if (!rule.enabled || rule.type !== event.type || mono < (this.cooldowns.get(rule.id) ?? 0) ||
-          (rule.sender && rule.sender.toLowerCase() !== sender) || (rule.contains && !text.includes(rule.contains.toLowerCase()))) continue
+      if (!rule.enabled || rule.type !== 'chat' || mono < (this.cooldowns.get(rule.id) ?? 0) ||
+          (rule.sender && rule.sender.toLowerCase() !== sender) || !matchesText(text, rule)) continue
       if (!match.has(rule.scriptId)) match.set(rule.scriptId, [])
       match.get(rule.scriptId).push(rule)
     }
