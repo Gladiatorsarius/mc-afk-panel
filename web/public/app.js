@@ -113,6 +113,15 @@ function updateBadge(node, status) {
 
 const schedulesView = createSchedulesView({ $, el, api, showError })
 const scriptTriggerView = createScriptTriggerView({ el, api, attachmentURL, showError, refresh: () => loadBotScripts({ attachmentsOnly: true }) })
+const setServerMenuBot = createServerMenuPanel(api)
+
+function syncServerMenu() {
+  const visible = activePanel === 'bots' && botDetailOpen && activeBotTab === 'menu' &&
+    !$('app-view').hidden && !document.hidden
+  setServerMenuBot(visible ? selectedBotId : null)
+}
+
+document.addEventListener('visibilitychange', syncServerMenu)
 
 // ---- navigation ------------------------------------------------------------
 
@@ -128,6 +137,7 @@ function showPanel(name) {
   for (const panel of document.querySelectorAll('.panel')) panel.hidden = panel.id !== 'panel-' + name
   if (name === 'schedules') schedulesView.refresh(bots)
   syncConsole()
+  syncServerMenu()
   if (name === 'scripts') loadScriptsPanel()
   if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
   syncInventoryView()
@@ -150,7 +160,8 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'scripts', 'console', 'inventory', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'scripts', 'console', 'inventory', 'menu', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  syncServerMenu()
 }
 
 function selectBotTab(name) {
@@ -416,6 +427,7 @@ function showLogin(message) {
   $('logout-everywhere').hidden = true
   syncConsole()
   stopInventoryView()
+  syncServerMenu()
   resetAuth()
   schedulesView.reset()
   scriptTriggerView.reset()
@@ -1082,6 +1094,7 @@ function renderBotDetail() {
   const bot = selectedBot()
   if (!botDetailOpen || !bot) {
     if (!bot) commandView = null
+    setServerMenuBot(null)
     return
   }
 

@@ -6,6 +6,7 @@ const loadChatMessage = require('prismarine-chat')
 const { installChatComponentNormalization, renderChatText } = require('./chat-components')
 const { MATCH_CAP } = require('./script-triggers')
 const auth = require('./auth')
+const { watchServerMenu } = require('./server-menu')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
 const { watchPlayerInventory } = require('./inventory')
@@ -457,6 +458,7 @@ class BotManager {
       inventorySnapshots.set(client, watchPlayerInventory(client, () => {
         if (rt.bot === client) this.inventoryReset({ botId: bot.id })
       }))
+      watchServerMenu(client, version)
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.

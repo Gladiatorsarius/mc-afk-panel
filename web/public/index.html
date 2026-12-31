@@ -156,6 +156,7 @@
               <button type="button" class="tab" data-bot-tab="scripts" role="tab" aria-selected="false" aria-controls="bot-tab-scripts">Scripts</button>
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
               <button id="inventory-tab" type="button" class="tab" data-bot-tab="inventory" role="tab" aria-selected="false" aria-controls="bot-tab-inventory">Inventory</button>
+              <button type="button" class="tab" data-bot-tab="menu" role="tab" aria-selected="false" aria-controls="bot-tab-menu">Server menu</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
 
@@ -234,6 +235,22 @@
               <p id="inventory-status" class="muted" role="status"></p>
               <div id="inventory-slots"></div>
               <div id="item-tooltip" role="tooltip" hidden></div>
+            </section>
+
+            <section id="bot-tab-menu" class="card tab-panel" role="tabpanel" aria-label="Server menu" hidden>
+              <h3>Server menu</h3>
+              <p id="server-menu-status" class="server-menu-title" role="status"></p>
+              <div id="server-menu-controls" hidden>
+                <p class="muted small">Tap a slot to left-click it in Minecraft. Only use this on servers that allow bots.</p>
+                <p id="server-menu-cursor" class="muted small"></p>
+                <div class="server-menu-actions"><button id="server-menu-close" type="button" class="ghost">Close menu</button></div>
+                <div id="server-menu-slots" class="server-menu-grid" role="group" aria-label="Menu slots"></div>
+                <details id="server-menu-inventory">
+                  <summary>Player inventory in this window</summary>
+                  <div id="server-menu-player-slots" class="server-menu-grid" role="group" aria-label="Player inventory slots"></div>
+                </details>
+              </div>
+              <p id="server-menu-feedback" class="muted small" role="status"></p>
             </section>
 
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>
@@ -391,6 +408,7 @@
   <script src="/ui-state.js"></script>
   <script src="/schedules.js"></script>
   <script src="/script-triggers.js"></script>
+  <script src="/server-menu.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
