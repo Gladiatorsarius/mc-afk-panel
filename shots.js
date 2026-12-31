@@ -67,7 +67,7 @@ async function runLiveView(page, tag) {
   const already = await page.locator('#live-view-canvas').isVisible().catch(() => false)
   if (!already) await page.click('#live-view-toggle')
   await page.waitForSelector('#live-view-canvas canvas', { timeout: 90000 })
-  await sleep(20000)
+  await sleep(35000)
   const info = await page.evaluate(() => {
     const canvas = document.querySelector('#live-view-canvas canvas')
     const status = document.querySelector('#live-view-status')?.textContent || ''
@@ -167,7 +167,16 @@ async function runDiag(page) {
 }
 
 async function main() {
-  const browser = await chromium.launch({ args: ['--no-sandbox'] })
+  const browser = await chromium.launch({
+    channel: 'chromium',
+    args: [
+      '--no-sandbox',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist'
+    ]
+  })
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 } })
   const page = await desktop.newPage()
   page.on('console', (message) => { if (message.type() === 'error') log('page error:', message.text()) })
@@ -185,6 +194,7 @@ async function main() {
   else throw new Error('unknown mode ' + MODE)
 
   // Phone width in the same browser context so the session cookie carries over.
+  await page.close()
   const phone = await browser.newContext({
     viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
