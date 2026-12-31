@@ -103,6 +103,21 @@ async function main() {
     await assert.rejects(call('clickSlot', { token: 2, slot: 89, button: 0, mode: 1 }), { code: 'INVALID_PARAMS' })
     assert.equal(sent.includes('click:90'), false)
 
+    const close = (token) => call('closeWindow', { token })
+    const opened = client.currentWindow
+    await assert.rejects(close('2'), { code: 'INVALID_PARAMS' })
+    let closeCalls = 0
+    client.closeWindow = (window) => {
+      assert.equal(window, opened)
+      closeCalls++
+      client.currentWindow = { id: opened.id, slots: [] }
+    }
+    await assert.rejects(close(3), { code: 'STALE_WINDOW' })
+    assert.equal(closeCalls, 0, 'must not close a newer window with the same server ID')
+    await assert.rejects(close(2), { code: 'WINDOW_OPEN' })
+    assert.equal(closeCalls, 1, 'close must not retry against an unapproved replacement')
+    client.currentWindow = opened
+
     const held = heldClick()
     client.clickWindow = () => held.promise
     const inflight = call('clickSlot', { token: 2, slot: 0, button: 0, mode: 0 })
@@ -114,6 +129,25 @@ async function main() {
     await Promise.all([inflight, canceled])
     assert.equal(rt.scriptReservation, null)
     assert.equal(sent.includes('/never'), false)
+
+    const closeRun = scripts.startRun(id, bot.id)
+    const pending = heldClick()
+    client.closeWindow = (window) => {
+      assert.equal(window, opened)
+      client.currentWindow = null
+      return pending.promise
+    }
+    const closing = assert.rejects(close(2), { code: 'DISCONNECTED' })
+    const queuedChat = assert.rejects(call('chat', { text: '/after-close' }), { code: 'CANCELLED' })
+    await new Promise((resolve) => setTimeout(resolve, 70))
+    assert.equal(client.currentWindow, null)
+    assert.equal(sent.includes('/after-close'), false, 'local window clear must not release the queue')
+    scripts.cancelRun(closeRun.runId)
+    assert.equal(rt.scriptReservation.runId, closeRun.runId)
+    pending.release()
+    await Promise.all([closing, queuedChat])
+    assert.equal(rt.scriptReservation, null)
+    assert.equal(sent.includes('/after-close'), false)
 
     // A replacement connection must finish its own startup even if the last one did.
     rt.connectionGeneration++

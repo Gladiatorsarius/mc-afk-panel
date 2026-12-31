@@ -294,7 +294,8 @@ const scripts = new ScriptManager({
   dir: path.join(DATA_DIR, 'scripts'),
   botManager,
   emit: sseBroadcast,
-  log
+  log,
+  canAutoTrigger: () => !isNewerState(state) && !recoveredBackup
 })
 
 const schedules = new Schedules({
@@ -566,7 +567,7 @@ async function route(req, res) {
       if (method === 'POST' && parts.length === 3 && parts[2] === 'run') {
         const body = await readJson(req)
         if (typeof body.botId !== 'string' || !body.botId) return sendJson(res, 400, { error: 'botId is required' })
-        return sendJson(res, 202, scripts.startRun(id, body.botId))
+        return sendJson(res, 202, await scripts.requestRun(id, body.botId))
       }
     } catch (err) {
       if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
@@ -843,7 +844,10 @@ async function route(req, res) {
       if (body.botId && !state.bots.some((bot) => bot.id === body.botId)) {
         return sendJson(res, 404, { error: 'bot not found' })
       }
-      const sent = botManager.command(body.botId ? [body.botId] : null, command)
+      if (body.console === true && !body.botId) return sendJson(res, 400, { error: 'Console commands must target one bot.' })
+      const sent = body.console === true
+        ? await botManager.consoleCommand(state.bots.find((bot) => bot.id === body.botId), command)
+        : botManager.command(body.botId ? [body.botId] : null, command)
       return sendJson(res, 200, { ok: true, sent })
     }
 
@@ -855,15 +859,24 @@ async function route(req, res) {
         if (method === 'GET' && parts.length === 3) {
           return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
         }
+        if (method === 'PUT' && parts.length === 3) {
+          const body = await readJson(req)
+          scripts.orderAttachments(bot.id, body?.previous, body?.order)
+          return sendJson(res, 200, { attachments: scripts.listAttachments(bot.id) })
+        }
         const scriptId = parts[3]
-        if (parts.length === 4 && method === 'PUT') {
+        if (parts[4] === 'triggers' && ((parts.length === 5 && method === 'POST') ||
+            (parts.length === 6 && ['PUT', 'DELETE'].includes(method)))) {
+          if (!scripts.canAutoTrigger()) return sendJson(res, 409, { error: 'Automatic trigger changes are disabled for recovered or newer state.' })
+          scripts.triggers.edit(bot.id, scriptId, method, parts[5], method === 'DELETE' ? null : await readJson(req))
+        } else if (parts.length === 4 && method === 'PUT') {
           const body = await readJson(req)
           if (!body || typeof body !== 'object' || Array.isArray(body)) return sendJson(res, 400, { error: 'invalid trigger settings' })
           scripts.saveAttachment(bot.id, scriptId, body)
         } else if (parts.length === 4 && method === 'DELETE') {
           scripts.removeAttachment(bot.id, scriptId)
         } else if (parts.length === 5 && method === 'POST' && parts[4] === 'run') {
-          return sendJson(res, 202, scripts.runAttachment(bot.id, scriptId))
+          return sendJson(res, 202, await scripts.runAttachment(bot.id, scriptId))
         } else if (parts.length === 5 && method === 'POST' && parts[4] === 'start') {
           scripts.startRepeat(bot.id, scriptId)
         } else if (parts.length === 5 && method === 'POST' && parts[4] === 'stop') {
@@ -958,6 +971,7 @@ async function route(req, res) {
     if (parts.length === 2 && method === 'DELETE') {
       botManager.remove(bot)
       state.bots = state.bots.filter((item) => item.id !== bot.id)
+      scripts.triggers.invalidate()
       saveNow()
       log(`bot ${bot.id} removed`)
       stateChanged()
@@ -1021,6 +1035,7 @@ const watchdogTimer = setInterval(tick, 15000)
 const schedulerTimer = setInterval(() => {
   schedules.tick()
   botManager.tick()
+  scripts.tickTriggers()
   pruneExpiredAuthCodes()
 }, 1000)
 botManager.restore()

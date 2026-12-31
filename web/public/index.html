@@ -203,7 +203,7 @@
             <section id="bot-tab-scripts" class="tab-panel" role="tabpanel" hidden>
               <div class="card">
                 <div class="section-heading">
-                  <div><h3>Attached scripts</h3><p class="muted small">Run a published script once, or start a repeat for this bot.</p></div>
+                  <div><h3>Attached scripts</h3><p class="muted small">Drag the six-dot handles to reorder. The top script has the highest priority for this bot.</p></div>
                 </div>
                 <form id="bot-script-attach" class="script-attach-form">
                   <label for="bot-script-library">Script from library</label>
@@ -212,8 +212,9 @@
                 </form>
                 <p class="error" id="bot-scripts-error" role="alert"></p>
                 <p class="muted small" id="bot-scripts-status" role="status"></p>
+                <div class="script-command-priority"><div><strong>Manual Chat commands</strong><div class="muted small">Always first · not reorderable</div></div><span class="script-rank">#0</span></div>
                 <div id="bot-script-attachments" class="list"></div>
-                <p class="muted small">Runs are capped at 30 seconds. Busy ticks are skipped. Repeats stop on disconnect or agent restart. If enabled, the saved repeat arms 2 seconds after the bot connects again. Stop repeat does not uncheck the setting for future connections.</p>
+                <p class="muted small">A higher-priority script cancels a lower-priority run on this bot. Busy ticks are skipped. Runs are capped at 10 minutes. Repeats stop on disconnect or agent restart. If enabled, the saved repeat arms 2 seconds after the bot connects again. Stop repeat does not uncheck the setting for future connections.</p>
               </div>
               <div class="card">
                 <div class="section-heading">
@@ -380,6 +381,7 @@
 
   <script src="/ui-state.js"></script>
   <script src="/schedules.js"></script>
+  <script src="/script-triggers.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

@@ -17,18 +17,9 @@ function config(body) {
   if (!body || !ACTIONS.includes(body.action) || typeof body.repeat !== 'string' || !Object.hasOwn(REPEATS, body.repeat)) {
     throw new Error('Choose a valid action and repeat interval.')
   }
-  const { action, repeat, date, time, zone, endTime, commands } = body
-  if (typeof date !== 'string' || !/^20\d\d-\d\d-\d\d$/.test(date)) throw new Error('Enter a valid date (2000–2099).')
-  try { Temporal.PlainDate.from(date) } catch { throw new Error('Enter a valid date.') }
-  if (typeof time !== 'string' || !TIME.test(time)) throw new Error('Enter a valid time.')
-  if (typeof zone !== 'string' || zone.length > 64 || !/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(zone)) {
-    throw new Error('Enter an IANA time zone, such as Europe/Berlin or UTC.')
-  }
-  let canonicalZone
-  try {
-    canonicalZone = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone
-  } catch { throw new Error('Enter an IANA time zone, such as Europe/Berlin or UTC.') }
-  const fields = { action, repeat, date, time, zone: canonicalZone }
+  const { action, endTime, commands } = body
+  const { repeat, date, time, zone } = clockConfig(body)
+  const fields = { action, repeat, date, time, zone }
   if (action === 'window') {
     if (typeof endTime !== 'string' || !TIME.test(endTime) || endTime === time) {
       throw new Error('Enter a valid end time different from the start time.')
@@ -43,6 +34,21 @@ function config(body) {
     fields.commands = commands.map((line) => line.trim())
   }
   return fields
+}
+
+function clockConfig({ repeat, date, time, zone }) {
+  if (typeof repeat !== 'string' || !Object.hasOwn(REPEATS, repeat)) throw new Error('Choose a valid repeat interval.')
+  if (typeof date !== 'string' || !/^20\d\d-\d\d-\d\d$/.test(date)) throw new Error('Enter a valid date (2000–2099).')
+  try { Temporal.PlainDate.from(date) } catch { throw new Error('Enter a valid date.') }
+  if (typeof time !== 'string' || !TIME.test(time)) throw new Error('Enter a valid time.')
+  if (typeof zone !== 'string' || zone.length > 64 || !/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(zone)) {
+    throw new Error('Enter an IANA time zone, such as Europe/Berlin or UTC.')
+  }
+  let canonicalZone
+  try {
+    canonicalZone = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone
+  } catch { throw new Error('Enter an IANA time zone, such as Europe/Berlin or UTC.') }
+  return { repeat, date, time, zone: canonicalZone }
 }
 
 function wallTime(day, time, zone) {
@@ -235,4 +241,4 @@ class Schedules {
   }
 }
 
-module.exports = { Schedules, config, edge }
+module.exports = { Schedules, config, clockConfig, edge, GRACE_MS }

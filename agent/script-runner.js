@@ -11,6 +11,7 @@ const util = require('util')
 const MAX_LOG_LINE = 512
 const MAX_PROTOCOL_LINE = 64 * 1024
 const MAX_TIMEOUT_MS = 30000
+const MAX_VARIABLE_BYTES = 4 * 1024
 
 let finished = false
 const socket = new net.Socket({ fd: 3, readable: true, writable: true })
@@ -111,9 +112,31 @@ function rpc(method, params) {
   })
 }
 
+function variableKey(key) {
+  if (typeof key !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(key)) {
+    throw new TypeError('variable keys must be 1-64 letters, digits, underscores, dots or hyphens')
+  }
+  return key
+}
+
 const bot = {
   chat: (text) => rpc('chat', { text }),
   snapshot: () => rpc('snapshot', {}),
+  closeWindow: (token) => rpc('closeWindow', { token }),
+  getVar: async (key) => (await rpc('getVar', { key: variableKey(key) }))?.value,
+  setVar: async (key, value) => {
+    key = variableKey(key)
+    const json = JSON.stringify(value)
+    if (json === undefined || Buffer.byteLength(json) > MAX_VARIABLE_BYTES) {
+      throw new TypeError('variable values must be JSON of at most 4 KiB')
+    }
+    return rpc('setVar', { key, json })
+  },
+  deleteVar: async (key) => rpc('deleteVar', { key: variableKey(key) }),
+  trigger: async () => {
+    const data = await rpc('trigger', {})
+    return data === null ? null : Object.freeze(data)
+  },
   waitForChat: (timeoutMs) => rpc('waitForChat', timeoutMs === undefined ? {} : { timeoutMs }),
   waitForWindow: (timeoutMs) => rpc('waitForWindow', timeoutMs === undefined ? {} : { timeoutMs }),
   clickSlot: async (token, slot, options) => {

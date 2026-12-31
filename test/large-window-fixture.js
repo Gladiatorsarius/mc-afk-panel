@@ -18,6 +18,10 @@ const paper = moved.slots.slice(0, 36).findIndex((item) => item?.name === 'paper
 if (paper !== 35) throw new Error('fixture confirmation slot missing')
 await bot.clickSlot(window.token, paper, { button: 0, mode: 0 })
 if ((await bot.snapshot()).window) throw new Error('fixture confirmation did not close the window')
+await bot.chat('/open')
+const closer = await bot.waitForWindow(1000)
+await bot.closeWindow(closer.token)
+if ((await bot.snapshot()).window) throw new Error('bound inventory close did not clear the window')
 log('four-row fixture: shifted slot 71, confirmed paper')
 `
 

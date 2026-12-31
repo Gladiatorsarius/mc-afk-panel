@@ -68,6 +68,12 @@ class FakeClient extends EventEmitter {
     super()
     this.options = options
     this.username = 'FakeBot'
+    this._client = new EventEmitter()
+    this._client.uuid = '22222222-2222-4222-8222-222222222222'
+    this.registry = require('prismarine-registry')('1.20.4')
+    this.supportFeature = this.registry.supportFeature
+    this.registry.chatFormattingById = [{ name: 'minecraft:chat', formatString: this.registry.language['chat.type.text'], parameters: ['sender', 'content'] }]
+    this.uuidToUsername = { '11111111-1111-4111-8111-111111111111': 'Tester' }
     this.physicsEnabled = false
     this.chats = []
     this.clicks = []
@@ -106,6 +112,11 @@ class FakeClient extends EventEmitter {
     this.currentWindow = null
     this.emit('windowClose', window)
   }
+  emitFixtureMessage(message, position, sender) {
+    if (position === 'chat') this._client.emit('playerChat', { sender, type: { chatType: 0 } })
+    else this._client.emit('systemChat', { positionId: position === 'system' ? 1 : 2 })
+    this.emit('message', message, position, sender)
+  }
   chat(command) {
     this.chats.push(command)
     if (chatFile) fs.appendFileSync(chatFile, JSON.stringify(command) + '\n')
@@ -117,15 +128,21 @@ class FakeClient extends EventEmitter {
       this.currentWindow = null
       this.emit('respawn')
     } else if (command === '/emit-chat') {
-      this.emit('message', '<Tester> hello from fake', 'chat', '11111111-1111-4111-8111-111111111111')
-      this.emit('message', '  Fixture notice  <b>not markup</b>\nsecond line', 'system')
-      this.emit('message', '[Trade] unknown sender', 'chat')
-      this.emit('message', '', 'system')
-      this.emit('message', 'Fixture HUD', 'game_info')
+      this.emitFixtureMessage('<Tester> hello from fake', 'chat', '11111111-1111-4111-8111-111111111111')
+      this.emitFixtureMessage('  Fixture notice  <b>not markup</b>\nsecond line', 'system')
+      this.emitFixtureMessage('[Trade] unknown sender', 'chat')
+      this.emitFixtureMessage('', 'system')
+      this.emitFixtureMessage('Fixture HUD', 'game_info')
+    } else if (command === '/emit-trigger-chat') {
+      const ChatMessage = require('prismarine-chat')(this.registry)
+      const packet = ChatMessage.fromNetwork(0, { sender: 'Tester', content: 'open the fixture shop' })
+      const sender = '11111111-1111-4111-8111-111111111111'
+      this.emitFixtureMessage(packet, 'chat', sender)
+      this.emitFixtureMessage(packet, 'chat', sender)
     } else if (command === '/emit-chat-repeat') {
-      this.emit('message', 'Repeat sample', 'system')
+      this.emitFixtureMessage('Repeat sample', 'system')
     } else if (command === '/emit-chat-repeat-burst') {
-      for (let i = 0; i < 98; i++) this.emit('message', 'Repeat sample', 'system')
+      for (let i = 0; i < 98; i++) this.emitFixtureMessage('Repeat sample', 'system')
       this.emit('actionBar', 'Fixture HUD')
     }
   }

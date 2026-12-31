@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { ScriptManager } = require('../agent/scripts')
+const { BotManager } = require('../agent/bots')
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 async function until(test) {
@@ -139,12 +140,183 @@ async function fairDispatch() {
       pending = []
       await until(() => manager.activeRunCount() === 0)
     }
-    assert.ok([...counts.values()].every((n) => n === 4), `unfair due-repeat dispatch: ${JSON.stringify([...counts])}`)
-    console.log('same-phase fairness verified: four attachments on three bots each ran four times across eight two-slot ticks')
+    assert.equal(counts.get('a-1'), 0, 'lower-ranked repeat must not beat the higher repeat on the same bot')
+    const served = [counts.get('a-0'), counts.get('b-2'), counts.get('c-3')]
+    assert.ok(Math.max(...served) - Math.min(...served) <= 1, `unfair dispatch between bots: ${JSON.stringify(served)}`)
+    console.log('same-phase repeat priority per bot and fairness across bots passed')
   } finally {
     manager.cancelAll()
     fs.rmSync(dir, { recursive: true, force: true })
   }
 }
 
-main().then(fairDispatch).catch((err) => { console.error(err); process.exitCode = 1 })
+async function priorityFlows() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mc-script-priority-'))
+  const bot = { id: 'bot', name: 'Fixture bot' }
+  const other = { id: 'other', name: 'Other bot' }
+  const client = new EventEmitter()
+  const activity = []
+  client.chat = (text) => activity.push(['chat', text])
+  const bots = new BotManager({ state: { bots: [bot, other] }, log() {} })
+  Object.assign(bots.runtime(other), { status: 'online', bot: new EventEmitter(), connectionGeneration: 1, startupGeneration: 1 })
+  const rt = bots.runtime(bot)
+  Object.assign(rt, { status: 'online', bot: client, connectionGeneration: 1, startupGeneration: 1 })
+  const runs = []
+  const manager = new ScriptManager({ dir, botManager: bots, maxConcurrent: 1, sandbox(options) {
+    let finish
+    const promise = new Promise((resolve) => { finish = resolve })
+    const item = { ...options, finish, killed: false }
+    runs.push(item)
+    return { promise, kill() { item.killed = true } }
+  } })
+  manager.scheduleRepeatTick = () => {}
+  const attach = (name, trigger = 'manual') => {
+    const { id } = manager.create(name)
+    const draft = manager.saveDraft(id, { baseVersion: 1, source: name })
+    manager.publish(id, { draftVersion: draft.version, basePublished: 0 })
+    manager.saveAttachment(bot.id, id, { trigger, intervalMs: 1000 })
+    return id
+  }
+  try {
+    const low = attach('Repeat', 'interval')
+    const high = attach('Chat alert')
+    const before = [low, high]
+    const after = [high, low]
+    assert.throws(() => manager.orderAttachments(bot.id, before, [high, high]), { status: 400 })
+    manager.orderAttachments(bot.id, before, after)
+    assert.throws(() => manager.orderAttachments(bot.id, before, before), { status: 409 })
+    assert.deepEqual(manager.readAttachments().map((row) => row.scriptId), after)
+    manager.triggers.edit(bot.id, high, 'POST', null, { type: 'global', enabled: true, contains: 'ready' })
+    manager.startRepeat(bot.id, low)
+    const repeat = manager.repeats.get(manager.attachmentKey(bot.id, low))
+    const tick = () => { repeat.nextAt = 0; manager.dispatchRepeats() }
+    tick()
+    assert.equal(runs[0].source, 'Repeat')
+    let settleClick
+    client.currentWindow = { id: 9, slots: [null] }
+    rt.windowBinding = { id: 9, token: 123, window: client.currentWindow, generation: 1 }
+    client.clickWindow = () => new Promise((resolve) => { settleClick = resolve })
+    const click = runs[0].call('clickSlot', { token: 123, windowId: 9, slot: 0, button: 0, mode: 0 })
+    await until(() => settleClick)
+    manager.receiveTrigger(bot, 1, { type: 'global', sender: 'Test', text: 'ready' })
+    assert.equal(manager.listAttachments(bot.id)[0].rules[0].last.status, 'queued')
+    assert.equal(runs[0].killed, true)
+    assert.equal(manager.repeats.get(manager.attachmentKey(bot.id, low)), repeat)
+    assert.equal(runs.length, 1, 'higher run must wait until canceled work settles')
+    runs[0].finish({ ok: false })
+    await delay(30)
+    assert.equal(runs.length, 1, 'runner exit must not bypass pending bot operation')
+    assert.throws(() => manager.startRun(high, other.id), { status: 429 }, 'another bot cannot steal the reserved handoff slot')
+    settleClick()
+    await click
+    await until(() => runs.length === 2)
+    assert.equal(runs[1].source, 'Chat alert')
+    await until(() => manager.listAttachments(bot.id)[0].rules[0].last.status === 'started')
+    assert.throws(() => manager.runAttachment(bot.id, high), { status: 409 }, 'same rank must not preempt')
+    tick()
+    assert.equal(runs.length, 2, 'lower rank tick must be skipped')
+    const first = client.currentWindow
+    const replacement = { id: first.id }
+    client.closeWindow = (window) => {
+      activity.push(['close', window])
+      client.currentWindow = window === first ? replacement : null
+    }
+    const sent = bots.consoleCommand(bot, '/manual')
+    assert.equal(runs[1].killed, true)
+    assert.deepEqual(activity, [], 'manual command must wait until the current runner stops')
+    runs[1].finish({ ok: false })
+    await until(() => activity.length === 1)
+    tick()
+    assert.equal(runs.length, 2, 'manual claim must block starts while the GUI closes')
+    assert.deepEqual(await sent, [bot.id])
+    assert.deepEqual(activity, [['close', first], ['close', replacement], ['chat', '/manual']])
+    tick()
+    assert.equal(runs.length, 3, 'preempted repeat may run on a future tick')
+    runs[2].finish({ ok: true })
+    await until(() => manager.activeRunCount() === 0)
+    activity.length = 0
+    client.currentWindow = first
+    client.closeWindow = (window) => activity.push(['close', window])
+    const beganClosing = performance.now()
+    await assert.rejects(bots.consoleCommand(bot, '/never'), /Inventory did not close/)
+    assert.ok(performance.now() - beganClosing >= 265, 'each close must allow its settling delay')
+    assert.equal(activity.length, 5)
+    assert.ok(activity.every(([kind, window]) => kind === 'close' && window === first))
+    activity.length = 0
+    client.closeWindow = () => { rt.connectionGeneration++; rt.startupGeneration++ }
+    await assert.rejects(bots.consoleCommand(bot, '/stale'), /disconnected/)
+    assert.deepEqual(activity, [])
+    client.currentWindow = null
+    await bots.consoleCommand(bot, '/closed')
+    assert.deepEqual(activity, [['chat', '/closed']])
+    activity.length = 0
+    client.currentWindow = first
+    let completeClose
+    client.closeWindow = () => {
+      client.currentWindow = null // Mineflayer does this before its Promise settles.
+      return new Promise((resolve) => { completeClose = resolve })
+    }
+    const asyncSend = bots.consoleCommand(bot, '/after-close')
+    await delay(75)
+    assert.deepEqual(activity, [], 'locally closed window must not bypass its pending action')
+    assert.throws(() => manager.runAttachment(bot.id, high), { status: 409 })
+    completeClose()
+    await asyncSend
+    assert.deepEqual(activity, [['chat', '/after-close']])
+
+    activity.length = 0
+    client.currentWindow = first
+    await assert.rejects(bots.consoleCommand(bot, '/timed-out'), /Inventory close could not finish/)
+    assert.throws(() => manager.runAttachment(bot.id, high), { status: 409 }, 'timed-out close keeps ownership until it settles')
+    assert.throws(() => bots.consoleCommand(bot, '/still-pending'), { status: 409 })
+    completeClose()
+    await until(() => !manager.consoleClosePending(rt))
+    assert.deepEqual(activity, [], 'an abandoned send must not resume later')
+
+    let mono = performance.now() + 60000
+    manager.triggers.monotonic = () => mono
+    const original = { type: 'global', enabled: true, contains: 'ready' }
+    const edited = { ...original, contains: 'changed' }
+    const ruleId = () => manager.listAttachments(bot.id)[0].rules[0].id
+    for (const change of ['edit', 'pause and resume', 'delete']) {
+      mono += 6000
+      const started = runs.length
+      tick()
+      assert.equal(runs.length, started + 1)
+      manager.receiveTrigger(bot, rt.connectionGeneration, { type: 'global', sender: 'Test', text: 'ready' })
+      assert.equal(runs.at(-1).killed, true)
+      assert.equal(manager.listAttachments(bot.id)[0].rules[0].last.status, 'queued')
+      const rule = ruleId()
+      if (change === 'edit') manager.triggers.edit(bot.id, high, 'PUT', rule, edited)
+      if (change === 'pause and resume') {
+        manager.triggers.edit(bot.id, high, 'PUT', rule, { ...original, enabled: false })
+        manager.triggers.edit(bot.id, high, 'PUT', rule, original)
+      }
+      if (change === 'delete') manager.triggers.edit(bot.id, high, 'DELETE', rule)
+      runs.at(-1).finish({ ok: false })
+      await until(() => !manager.handoffs.has(bot.id))
+      assert.equal(runs.length, started + 1, 'a changed rule must not launch after handoff: ' + change)
+      if (change === 'edit') manager.triggers.edit(bot.id, high, 'PUT', rule, original)
+    }
+    const at = Date.parse('2026-12-24T11:00:00Z')
+    const schedule = { type: 'time', enabled: true, repeat: 'once', date: '2026-12-24', time: '12:01', zone: 'Europe/Berlin' }
+    manager.triggers.edit(bot.id, high, 'POST', null, schedule, at)
+    tick()
+    const clockRunCount = runs.length
+    manager.triggers.tick(at + 60000)
+    assert.equal(runs.at(-1).killed, true)
+    assert.equal(manager.listAttachments(bot.id)[0].rules[0].last.status, 'queued')
+    assert.equal(manager.readAttachments()[0].rules[0].last.status, 'consumed', 'in-flight status must not survive a restart as queued')
+    manager.triggers.edit(bot.id, high, 'PUT', ruleId(), { ...schedule, time: '12:02' }, at + 60001)
+    runs.at(-1).finish({ ok: false })
+    await until(() => !manager.handoffs.has(bot.id))
+    assert.equal(runs.length, clockRunCount, 'edited clock trigger must not launch its old occurrence')
+    assert.equal(manager.listAttachments(bot.id)[0].rules[0].nextAt, at + 120000)
+    console.log('priority, safe handoff and rule edits, continuing repeats, and Console close/retry ownership passed')
+  } finally {
+    manager.cancelAll()
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+main().then(fairDispatch).then(priorityFlows).catch((err) => { console.error(err); process.exitCode = 1 })
