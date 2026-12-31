@@ -152,7 +152,7 @@ async function run() {
     assert.equal(first.title, 'Chest menu | <Test>')
     assert.equal(first.containerSlots, 27)
     assert.equal(first.slots.length, 63)
-    assert.deepEqual(first.slots[0], { name: 'Lobby selector', count: 1, lore: ['Join the Survival lobby'] })
+    assert.deepEqual(first.slots[0], { name: 'Lobby selector', count: 1, lore: ['Join the Survival lobby'], id: 'compass' })
     assert.equal(first.slots[1], null)
     assert.equal(first.slots[13].name, 'Diamond')
     assert.equal(first.cursor, null)
@@ -235,7 +235,7 @@ async function run() {
       const menu = await read()
       return menu.title === 'Open before contents' && menu
     }, 'open-first contents synced')
-    assert.deepEqual(openFirst.cursor, { name: 'Diamond', count: 4, lore: [] })
+    assert.deepEqual(openFirst.cursor, { name: 'Diamond', count: 4, lore: [], id: 'diamond' })
     client.write('close_window', { windowId: 1 })
     await waitFor(async () => (await read()).status === 'closed', 'closed before contents-first sync')
 
@@ -245,7 +245,7 @@ async function run() {
       const menu = await read()
       return menu.title === 'Contents before open' && menu
     }, 'buffered contents synced')
-    assert.deepEqual(contentsFirst.cursor, { name: 'Diamond', count: 4, lore: [] })
+    assert.deepEqual(contentsFirst.cursor, { name: 'Diamond', count: 4, lore: [], id: 'diamond' })
     assert.equal((await post({ token: contentsFirst.token, slot: 1 })).status, 200)
     const placement = await waitFor(() => clicks[2], 'click used the initial carried stack')
     assert.equal(placement.cursorItem.itemCount, 0)
@@ -262,7 +262,7 @@ async function run() {
       const menu = await read()
       return menu.title === 'Corrected before ready' && menu
     }, 'pre-ready cursor correction synced')
-    assert.deepEqual(corrected.cursor, { name: 'Apple', count: 2, lore: [] })
+    assert.deepEqual(corrected.cursor, { name: 'Apple', count: 2, lore: [], id: 'apple' })
 
     open('Unsupported anvil', 8)
     await waitFor(async () => (await read()).status === 'unsupported-window', 'unsupported replacement hides the old menu')

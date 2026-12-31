@@ -17,6 +17,8 @@ function text(read, maxLength) {
   }
 }
 
+const ITEM_ID = /^[a-z0-9_]{1,64}$/
+
 function describeItem(ItemChat, stack) {
   if (!stack) return null
   const component = (value) => text(() => ItemChat.fromNotch(value).toString(), 96)
@@ -24,7 +26,17 @@ function describeItem(ItemChat, stack) {
   const name = customName || text(() => stack.displayName, 96) || 'Unknown item'
   const lines = stack.customLore
   const lore = Array.isArray(lines) ? lines.slice(0, 3).map(component).filter(Boolean) : []
-  return { name, count: stack.count, lore }
+  const item = { name, count: stack.count, lore }
+  // The registry id is what lets the panel draw the real item icon.
+  if (typeof stack.name === 'string' && ITEM_ID.test(stack.name)) item.id = stack.name
+  const enchants = Array.isArray(stack.enchants)
+    ? stack.enchants
+      .filter(entry => entry && typeof entry.name === 'string' && ITEM_ID.test(entry.name) && Number.isInteger(entry.lvl) && entry.lvl > 0)
+      .slice(0, 12)
+      .map(entry => ({ name: entry.name, lvl: entry.lvl }))
+    : []
+  if (enchants.length) item.enchants = enchants
+  return item
 }
 
 function watchServerMenu(client, version) {
@@ -167,4 +179,4 @@ async function clickServerMenu(runtime, body) {
   }
 }
 
-module.exports = { watchServerMenu, readServerMenu, clickServerMenu }
+module.exports = { VERSION, watchServerMenu, readServerMenu, clickServerMenu }

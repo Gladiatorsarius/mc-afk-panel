@@ -24,26 +24,88 @@ function createServerMenuPanel(api) {
     return item.name + (item.count === 1 ? '' : ` ×${item.count}`)
   }
 
+  function enchantmentName(id) {
+    return id.split('_').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+  }
+
+  function tooltipLines(item) {
+    const lines = [{ text: item.name, class: 'tooltip-name' }]
+    for (const enchantment of item.enchants || []) {
+      lines.push({ text: `${enchantmentName(enchantment.name)} ${enchantment.lvl}`, class: 'tooltip-enchant' })
+    }
+    if (item.count > 1) lines.push({ text: `Count: ${item.count}`, class: 'tooltip-count' })
+    for (const line of item.lore || []) lines.push({ text: line, class: 'tooltip-lore' })
+    return lines
+  }
+
+  // The tooltip is shared by both grids: it follows the pointer on a mouse and
+  // sits under the tapped slot on a touch screen, kept inside the viewport.
+  function showTooltip(item, anchor, pointer) {
+    const tooltip = byId('item-tooltip')
+    if (!tooltip) return
+    tooltip.replaceChildren(...tooltipLines(item).map((line) => {
+      const span = document.createElement('span')
+      span.className = line.class
+      span.textContent = line.text
+      return span
+    }))
+    tooltip.hidden = false
+    const box = anchor.getBoundingClientRect()
+    const width = tooltip.offsetWidth
+    const height = tooltip.offsetHeight
+    const x = pointer ? pointer.x + 14 : box.left + box.width / 2 - width / 2
+    const y = pointer ? pointer.y + 16 : box.bottom + 8
+    tooltip.style.left = `${Math.max(6, Math.min(x, window.innerWidth - width - 6))}px`
+    tooltip.style.top = `${Math.max(6, Math.min(y, window.innerHeight - height - 6))}px`
+  }
+
+  function hideTooltip() {
+    const tooltip = byId('item-tooltip')
+    if (tooltip) tooltip.hidden = true
+  }
+
   function drawSlots(grid, slots, offset) {
     grid.replaceChildren(...slots.map((item, index) => {
       const slot = offset + index
       const button = document.createElement('button')
-      const number = document.createElement('span')
-      const label = document.createElement('span')
       button.type = 'button'
-      button.className = 'server-menu-slot' + (item ? '' : ' empty')
+      button.className = 'server-menu-slot mc-slot' + (item ? '' : ' empty')
       button.dataset.slot = slot
-      number.className = 'server-menu-slot-number'
-      number.textContent = `#${slot + 1}`
-      label.textContent = item ? itemLabel(item) : 'Empty'
-      button.setAttribute('aria-label', `Slot ${slot + 1}: ${label.textContent}`)
-      button.append(number, label)
-      if (item && item.lore.length) {
-        const lore = document.createElement('small')
-        lore.textContent = item.lore[0]
-        button.title = [label.textContent, ...item.lore].join('\n')
-        button.setAttribute('aria-description', item.lore.join(' '))
-        button.append(lore)
+      button.setAttribute('aria-label', item ? `Slot ${slot + 1}: ${itemLabel(item)}` : `Slot ${slot + 1}: empty`)
+      if (item) {
+        if (item.id) {
+          const icon = document.createElement('img')
+          icon.className = 'mc-icon'
+          icon.src = `/item-icon/${item.id}.png`
+          icon.alt = ''
+          icon.draggable = false
+          icon.loading = 'lazy'
+          // A texture the baked art does not carry keeps the slot readable.
+          icon.addEventListener('error', () => {
+            const fallback = document.createElement('span')
+            fallback.className = 'mc-icon-fallback'
+            fallback.textContent = item.name.slice(0, 2)
+            icon.replaceWith(fallback)
+          })
+          button.append(icon)
+        } else {
+          const fallback = document.createElement('span')
+          fallback.className = 'mc-icon-fallback'
+          fallback.textContent = item.name.slice(0, 2)
+          button.append(fallback)
+        }
+        if (item.count > 1) {
+          const count = document.createElement('span')
+          count.className = 'mc-count'
+          count.textContent = String(item.count)
+          button.append(count)
+        }
+        if (item.lore?.length) button.setAttribute('aria-description', item.lore.join(' '))
+        button.addEventListener('pointerenter', (event) => { if (event.pointerType === 'mouse') showTooltip(item, button, { x: event.clientX, y: event.clientY }) })
+        button.addEventListener('pointermove', (event) => { if (event.pointerType === 'mouse') showTooltip(item, button, { x: event.clientX, y: event.clientY }) })
+        button.addEventListener('pointerleave', hideTooltip)
+        button.addEventListener('focus', () => showTooltip(item, button))
+        button.addEventListener('blur', hideTooltip)
       }
       return button
     }))
