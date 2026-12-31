@@ -168,7 +168,6 @@ async function runDiag(page) {
 
 async function main() {
   const browser = await chromium.launch({
-    channel: 'chromium',
     args: [
       '--no-sandbox',
       '--use-gl=angle',
