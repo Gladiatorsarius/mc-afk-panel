@@ -57,7 +57,13 @@ async function minecraftAssetsArt() {
 // the packaged textures: an atlas plus the model table the viewer bundles.
 async function bakedMinecraftAssetsArt() {
   const art = bakeArt(await minecraftAssetsArt())
-  return { atlas: art.image, models: art.models, converted: art.converted, skipped: art.skipped }
+  // The packaged tables can lag a release by a few blocks. A block with no model
+  // would leave a hole where it stands, so it borrows the placeholder cube.
+  const models = JSON.parse(art.models)
+  for (const { name } of require('minecraft-data')(VERSION).blocksArray) {
+    if (!models[name] && models.missing_texture) models[name] = models.missing_texture
+  }
+  return { atlas: art.image, models: JSON.stringify(models), converted: art.converted, skipped: art.skipped }
 }
 
 module.exports = { available, minecraftAssetsArt, bakedMinecraftAssetsArt, assetsDirectory }

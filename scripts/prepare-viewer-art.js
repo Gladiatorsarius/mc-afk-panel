@@ -132,12 +132,6 @@ function bakeArt({ states, models: sourceModels, textures: textureFiles }) {
     } catch { skipped.push(name) }
   }
   if (Object.keys(baked).length < 2) throw new Error('No compatible block models found')
-  // A block the art source has no model for still needs a model, or the viewer
-  // leaves a hole where it stands. The packaged tables can lag a release by a few
-  // blocks, so fall back to the visible placeholder cube for those names.
-  for (const { name } of require('minecraft-data')(VERSION).blocksArray) {
-    if (!baked[name] && baked.missing_texture) baked[name] = baked.missing_texture
-  }
   const modelJson = JSON.stringify(baked)
   if (Buffer.byteLength(modelJson) > 16 * 1024 * 1024 || atlas.image.length > 4 * 1024 * 1024) throw new Error('Prepared art exceeds the Live View size limit')
   return { image: atlas.image, models: modelJson, converted: Object.keys(baked).length - 1, skipped }
