@@ -8,7 +8,7 @@ const { test } = require('node:test')
 const { PNG } = require('pngjs')
 const { prepareArt } = require('../scripts/prepare-viewer-art')
 const { buildViewer } = require('../scripts/build-viewer')
-const { cubeFromTemplate } = require('../scripts/minecraft-assets-art')
+const { cubeFromTemplate, shapeTexture } = require('../scripts/minecraft-assets-art')
 
 const sides = ['up', 'down', 'north', 'south', 'west', 'east']
 
@@ -78,4 +78,18 @@ test('a block the packaged tables skip wears its own texture on the placeholder 
   assert.equal(faces.north.texture.u, 0.2)
   assert.equal(template.variants.normal.model.textures.all.u, 0)
   assert.equal(template.variants.normal.model.elements[0].faces.up.texture.u, 0)
+})
+
+test('a shape block borrows its family material, a block with nothing keeps the placeholder', () => {
+  const textures = { pale_oak_planks: {}, pale_oak_log: {}, pale_oak_log_top: {}, stone: {} }
+  assert.equal(shapeTexture('pale_oak_planks', textures), 'pale_oak_planks')
+  assert.equal(shapeTexture('pale_oak_stairs', textures), 'pale_oak_planks')
+  assert.equal(shapeTexture('pale_oak_slab', textures), 'pale_oak_planks')
+  assert.equal(shapeTexture('pale_oak_fence_gate', textures), 'pale_oak_planks')
+  assert.equal(shapeTexture('pale_oak_trapdoor', textures), 'pale_oak_planks')
+  assert.equal(shapeTexture('pale_oak_wall_sign', textures), 'pale_oak_planks')
+  assert.equal(shapeTexture('pale_oak_wood', textures), 'pale_oak_log')
+  assert.equal(shapeTexture('crimson_hyphae', { crimson_stem: {} }), null)
+  assert.equal(shapeTexture('white_bed', textures), null)
+  assert.equal(shapeTexture('stone', textures), 'stone')
 })

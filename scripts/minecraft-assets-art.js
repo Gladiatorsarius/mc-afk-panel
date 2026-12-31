@@ -82,6 +82,23 @@ function cubeFromTemplate(template, texture, textures) {
   return cube
 }
 
+// A shape block (stairs, slab, fence, door) is named after its family, not
+// after a texture, and a bark block ("wood", nether "hyphae") has no texture of
+// its own. Walk from the block's own name to a texture the atlas really holds:
+// the block itself, the family it belongs to, then the usual material of that
+// family. The cube is the plain shape; the texture is a real one.
+const SHAPE_SUFFIX = /_(?:stairs|slab|fence_gate|fence|wall|door|trapdoor|button|pressure_plate|wall_sign|sign|carpet)$/
+
+function shapeTexture(name, textures) {
+  const family = name.replace(SHAPE_SUFFIX, '')
+  const bark = name.replace(/_(?:wood|hyphae)$/, '_log')
+  for (const candidate of [name, family, `${family}_planks`, `${family}_log`, `${family}_block`, bark]) {
+    if (candidate !== name && candidate === family && family === name) continue
+    if (textures[candidate]) return candidate
+  }
+  return null
+}
+
 // Same shape the directory-based art preparation produces, baked straight from
 // the packaged textures: an atlas plus the model table the viewer bundles.
 async function bakedMinecraftAssetsArt() {
@@ -93,11 +110,7 @@ async function bakedMinecraftAssetsArt() {
   const textures = art.textures || {}
   for (const { name } of require('minecraft-data')(VERSION).blocksArray) {
     if (models[name] || !models.missing_texture) continue
-    // A bark block ("wood", nether "hyphae") has no texture of its own; its
-    // sides are the log texture.
-    const texture = textures[name] ? name
-      : textures[name.replace(/_(wood|hyphae)$/, '_log')] ? name.replace(/_(wood|hyphae)$/, '_log')
-        : null
+    const texture = shapeTexture(name, textures)
     models[name] = texture
       ? cubeFromTemplate(models.missing_texture, texture, textures)
       : models.missing_texture
@@ -105,4 +118,4 @@ async function bakedMinecraftAssetsArt() {
   return { atlas: art.image, models: JSON.stringify(models), converted: art.converted, skipped: art.skipped }
 }
 
-module.exports = { available, minecraftAssetsArt, bakedMinecraftAssetsArt, cubeFromTemplate, assetsDirectory }
+module.exports = { available, minecraftAssetsArt, bakedMinecraftAssetsArt, cubeFromTemplate, shapeTexture, assetsDirectory }
