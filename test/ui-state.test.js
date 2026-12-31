@@ -21,13 +21,14 @@ function main() {
   assert.equal(saveReplyMatches(save, 'bot-b', 4), false, 'a save reply crossed bots')
   assert.equal(saveReplyMatches(save, 'bot-a', 5), false, 'a late save reply cleared newer edits')
 
-  const server = { versionCheck: { acceptedVersions: ['1.20', '1.20.4'] } }
-  assert.deepEqual(versionChoices(server), ['1.20', '1.20.4'])
+  const supported = ['1.20', '1.20.4']
+  assert.deepEqual(versionChoices(supported), ['1.20', '1.20.4'])
   assert.deepEqual(versionChoices(null), [])
-  assert.equal(versionPinAvailable(null, server), true)
-  assert.equal(versionPinAvailable('1.20', server), true)
-  assert.equal(versionPinAvailable('1.20.1', server), false)
-  assert.equal(versionPinAvailable('1.20', { versionCheck: { acceptedVersions: ['1.20.4'] } }), false)
+  assert.deepEqual(versionChoices(['1.20', 7]), ['1.20'])
+  assert.equal(versionPinAvailable(null, supported), true)
+  assert.equal(versionPinAvailable('1.20', supported), true)
+  assert.equal(versionPinAvailable('1.20.1', supported), false)
+  assert.equal(versionPinAvailable('1.20', ['1.20.4']), false)
 
   console.log('ui state tests passed; attempts, expiry, save revisions and version choices are scoped')
 }

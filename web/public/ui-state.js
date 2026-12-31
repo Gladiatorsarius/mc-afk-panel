@@ -12,13 +12,12 @@ function saveReplyMatches(save, selectedBotId, editRevision) {
   return !!save && save.botId === selectedBotId && save.editRevision === editRevision
 }
 
-function versionChoices(server) {
-  const accepted = server && server.versionCheck && server.versionCheck.acceptedVersions
-  return Array.isArray(accepted) ? accepted.filter((version) => typeof version === 'string') : []
+function versionChoices(supported) {
+  return Array.isArray(supported) ? supported.filter((version) => typeof version === 'string') : []
 }
 
-function versionPinAvailable(pin, server) {
-  return pin == null || versionChoices(server).includes(pin)
+function versionPinAvailable(pin, supported) {
+  return pin == null || versionChoices(supported).includes(pin)
 }
 
 if (typeof module === 'object' && module.exports) {

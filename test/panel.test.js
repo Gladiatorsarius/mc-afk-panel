@@ -170,7 +170,7 @@ async function testNewerStateWritesBlocked() {
   const control = path.join(dataDir, 'control')
   fs.mkdirSync(control)
   const future = {
-    version: 4,
+    version: 5,
     settings: { staggerMs: 4321, futureGlobal: { keep: true } },
     accounts: [],
     servers: [{ id: 'future-server', host: '127.0.0.1', port: 25565, favoriteCommands: ['/future'] }],
@@ -365,7 +365,6 @@ async function testPanel() {
     const profile = accountState(await state(port, cookieA), 'account-profile')
     assert.equal(profile.label, 'Custom profile label', 'sign-in overwrote a custom label')
 
-    fs.writeFileSync(path.join(control, 'probe-hold'), '')
     const favoritePath = '/api/servers/server/favorite-commands'
     const changeFavorite = (command, favorite, options = {}) => request({
       port, path: favoritePath, method: 'PATCH', cookie: cookieA, body: { command, favorite }, ...options
@@ -408,30 +407,10 @@ async function testPanel() {
     assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')).servers[0].favoriteCommands, removedFavorite.data.favoriteCommands)
     assert.equal(botState(await state(port, cookieA)).joinCommand, '/join', 'favorites changed the on-join command')
 
-    let probe = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
-    assert.equal(probe.status, 202, probe.text)
-    await waitFor(async () => {
-      const data = await state(port, cookieA)
-      return data.servers[0].probeActive && data.servers[0].versionCheck.lastRun.status === 'running'
-    }, 'version probe did not start')
-    probe = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
-    assert.equal(probe.status, 409, probe.text)
-    const activeEdit = await request({ port, path: '/api/servers/server', method: 'PATCH', cookie: cookieA, body: { name: 'Must not apply' } })
-    assert.equal(activeEdit.status, 409, activeEdit.text)
-    fs.rmSync(path.join(control, 'probe-hold'))
-    await waitFor(async () => (await state(port, cookieA)).servers[0].versionCheck.lastRun.status === 'complete', 'version probe did not complete')
-    const probedState = await state(port, cookieA)
-    assert.ok(probedState.servers[0].versionCheck.acceptedVersions.includes('1.20'))
-    assert.ok(probedState.servers[0].versionCheck.checkedAt > 0)
+    const offered = (await state(port, cookieA)).versions
+    assert.ok(offered.includes('1.20') && offered.includes('26.1.2'), 'the supported version list is not offered')
     const invalidPin = await request({ port, path: '/api/bots/bot/settings', method: 'PUT', cookie: cookieA, body: settingsBody('/invalid-pin', { version: '1.19.4' }) })
     assert.equal(invalidPin.status, 400, invalidPin.text)
-    const rerun = await request({ port, path: '/api/servers/server/probe-versions', method: 'POST', cookie: cookieA, body: { accountId: 'account-profile' } })
-    assert.equal(rerun.status, 202, rerun.text)
-    await waitFor(async () => {
-      const data = await state(port, cookieA)
-      const run = data.servers[0].versionCheck.lastRun
-      return run.id !== probedState.servers[0].versionCheck.lastRun.id && run.status === 'complete'
-    }, 'version probe rerun did not complete')
 
     const beforeFailure = fs.readFileSync(stateFile, 'utf8')
     fs.writeFileSync(path.join(control, 'fail-write'), '')
@@ -557,9 +536,8 @@ async function testPanel() {
       const moved = await request({ port, path: '/api/servers/server', method: 'PATCH', cookie: cookieA, body: { port: movedServer.port } })
       assert.equal(moved.status, 200, moved.text)
       current = await state(port, cookieA)
-      assert.deepEqual(current.servers[0].versionCheck.acceptedVersions, [])
-      assert.equal(current.servers[0].versionCheck.checkedAt, null)
-      assert.equal(current.servers[0].versionCheck.lastRun, null)
+      assert.equal(current.servers[0].version, '1.20.4', 'the moved server was not re-resolved')
+      assert.equal(Object.hasOwn(current.servers[0], 'versionCheck'), false, 'no probe snapshot may be exposed')
     } finally {
       await movedServer.close()
     }
@@ -607,7 +585,7 @@ async function testPanel() {
     assert.equal(logEntries.filter((entry) => entry.event === 'login_locked').length, 1, 'lockout must be logged once')
     assert.equal(logEntries.some((entry) => entry.ip === '127.0.0.1'), true, 'logs must record the socket IP')
 
-    console.log('panel integration tests passed; sessions/probes/settings/schedules and server favorites are isolated and atomic, limiter resists header spoofing, security log is private')
+    console.log('panel integration tests passed; sessions/settings/schedules and server favorites are isolated and atomic, limiter resists header spoofing, security log is private')
   } catch (err) {
     err.message += `\nagent output:\n${agent.output()}\nweb output:\n${web.output()}`
     throw err

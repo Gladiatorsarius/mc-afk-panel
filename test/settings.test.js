@@ -49,11 +49,11 @@ function testMigration() {
       detailedLogs: true,
       staggerMs: 3456
     },
-    servers: [{ id: 'server', host: '127.0.0.1', port: 25565 }],
+    servers: [{ id: 'server', host: '127.0.0.1', port: 25565, versionCheck: { acceptedVersions: ['1.20'] } }],
     bots: [{ id: 'one' }, { id: 'two' }]
   }
   migrateBotSettings(state)
-  assert.equal(state.version, 3)
+  assert.equal(state.version, 4)
   assert.deepEqual(state.settings, { staggerMs: 3456 })
   for (const bot of state.bots) {
     assert.equal(bot.settings.joinDelayMs, 2500)
@@ -63,7 +63,7 @@ function testMigration() {
     assert.equal(Object.hasOwn(bot.settings, 'detailedLogs'), false)
     assert.equal(bot.settings.version, null)
   }
-  assert.deepEqual(state.servers[0].versionCheck, { acceptedVersions: [], checkedAt: null, candidates: [], lastRun: null })
+  assert.equal(Object.hasOwn(state.servers[0], 'versionCheck'), false, 'the probe snapshot must be dropped')
   assert.notStrictEqual(state.bots[0].settings.extraCommands, state.bots[1].settings.extraCommands)
   const migrated = JSON.stringify(state)
   migrateBotSettings(state)

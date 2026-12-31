@@ -215,8 +215,7 @@ async function main() {
     accounts: [{ id: 'account', label: 'Test Account', name: 'TestName', needsLogin: false, lastError: null, createdAt: now }],
     servers: [{
       id: 'server', name: 'Test Server', host: '127.0.0.1', port: 25565,
-      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now,
-      versionCheck: { acceptedVersions: ['1.20.4'], checkedAt: now, candidates: [], lastRun: null }
+      version: '1.20.4', protocol: 765, clamped: false, lastPing: now, lastError: null, createdAt: now
     }],
     bots: [{
       id: 'bot', name: 'ScriptBot', accountId: 'account', serverId: 'server', desiredState: 'stopped',
