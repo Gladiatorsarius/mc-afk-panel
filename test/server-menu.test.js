@@ -130,6 +130,7 @@ async function run() {
     await waitFor(() => fetch(`${origin}/api/session`).then((res) => res.ok, () => false), 'web started')
     assert.equal((await fetch(`${origin}${menuPath}`)).status, 401)
     assert.equal((await fetch(`${origin}${menuPath}/click`, { method: 'POST' })).status, 401)
+    assert.equal((await fetch(`${origin}${menuPath}/close`, { method: 'POST' })).status, 401)
     const login = await fetch(`${origin}/api/login`, {
       method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ password })
     })

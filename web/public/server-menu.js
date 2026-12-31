@@ -7,6 +7,7 @@ function createServerMenuPanel(api) {
   const container = byId('server-menu-slots')
   const inventory = byId('server-menu-player-slots')
   const cursor = byId('server-menu-cursor')
+  const closeButton = byId('server-menu-close')
   const feedback = byId('server-menu-feedback')
   const messages = {
     offline: 'This bot is offline. Start it to see its server menu.',
@@ -178,6 +179,38 @@ function createServerMenuPanel(api) {
     } catch (error) {
       if (view === state) feedback.textContent = error.name === 'TimeoutError'
         ? 'The click timed out. Check the menu before trying again.'
+        : error.message
+    } finally {
+      if (view === state) {
+        state.token = null
+        state.busy = false
+        controls.removeAttribute('aria-busy')
+        load(state)
+      }
+    }
+  })
+
+  // Some server menus (a shop, for example) have no slot that closes them. The
+  // button closes the open window from the bot's side, the same way Escape does
+  // in the game, so the bot is never stuck in a menu it cannot leave.
+  closeButton?.addEventListener('click', async () => {
+    const state = view
+    if (!state?.token || state.busy) return
+    clearTimeout(state.timer)
+    state.request.abort()
+    state.busy = true
+    controls.setAttribute('aria-busy', 'true')
+    feedback.textContent = 'Closing the menu…'
+    try {
+      await api(`${state.path}/close`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(8000),
+        body: '{}'
+      })
+      if (view === state) feedback.textContent = 'Menu closed.'
+    } catch (error) {
+      if (view === state) feedback.textContent = error.name === 'TimeoutError'
+        ? 'The close request timed out. Check the menu before trying again.'
         : error.message
     } finally {
       if (view === state) {

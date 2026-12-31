@@ -11,7 +11,7 @@ const { BotManager } = require('./bots')
 const { ScriptManager } = require('./scripts')
 const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
-const { readServerMenu, clickServerMenu } = require('./server-menu')
+const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -884,6 +884,12 @@ async function route(req, res) {
       // The body arrives asynchronously, during which this bot could be removed.
       if (!state.bots.includes(bot)) return sendJson(res, 404, { error: 'bot not found' })
       const { status, error } = await clickServerMenu(botManager.runtime(bot), body)
+      return sendJson(res, status, error ? { error } : { ok: true })
+    }
+
+    if (parts.length === 4 && parts[2] === 'menu' && parts[3] === 'close' && method === 'POST') {
+      if (!state.bots.includes(bot)) return sendJson(res, 404, { error: 'bot not found' })
+      const { status, error } = await closeServerMenu(botManager.runtime(bot))
       return sendJson(res, status, error ? { error } : { ok: true })
     }
 

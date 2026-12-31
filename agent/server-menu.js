@@ -179,4 +179,28 @@ async function clickServerMenu(runtime, body) {
   }
 }
 
-module.exports = { VERSION, watchServerMenu, readServerMenu, clickServerMenu }
+async function closeServerMenu(runtime) {
+  const client = runtime.status === 'online' ? runtime.bot : null
+  if (!client) return { status: 409, error: 'The bot is offline. There is no menu to close.' }
+  const menu = currentMenu(client)
+  if (!menu) return { status: 409, error: 'No server menu is open.' }
+  if (runtime.scriptRun || runtime.scriptReservation || (client && runtime.manualMenuClick === client)) {
+    return { status: 409, error: 'The bot is busy with a script or menu click. Try again after it finishes.' }
+  }
+  if (menu.busy) return { status: 409, error: 'The menu changed. Check the current slots and try again.' }
+  // Same guard as a click: one menu action at a time, and this view is used up.
+  runtime.manualMenuClick = client
+  menu.busy = true
+  menu.invalidate()
+  try {
+    client.closeWindow(menu.window)
+    return { status: 200 }
+  } catch {
+    return { status: 502, error: 'Could not close the menu. Check the panel and try again.' }
+  } finally {
+    if (runtime.manualMenuClick === client) runtime.manualMenuClick = null
+    menu.busy = false
+  }
+}
+
+module.exports = { VERSION, watchServerMenu, readServerMenu, clickServerMenu, closeServerMenu }
