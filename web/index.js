@@ -387,21 +387,6 @@ app.get(/^\/api\/(?:health|state)$/, (req, res, next) => {
   return requirePassiveSession(req, res, () => proxy(req, res, req.path.slice(4)))
 })
 
-// Real Minecraft item icons are baked into web/item-assets by `npm run
-// build:icons`. Only registry-shaped names are served; a missing icon is a 404 so
-// the panel falls back to the item's initials.
-const ITEM_ICONS = path.join(__dirname, 'item-assets')
-const ICON_ID = /^[a-z0-9_]{1,64}$/
-
-app.get('/item-icon/:name.png', requireSession, (req, res) => {
-  const { name } = req.params
-  if (!ICON_ID.test(name)) return res.sendStatus(404)
-  res.setHeader('Cache-Control', 'private, max-age=86400')
-  res.sendFile(path.join(ITEM_ICONS, `${name}.png`), { headers: { 'Content-Type': 'image/png' } }, error => {
-    if (error && !res.headersSent) res.sendStatus(404)
-  })
-})
-
 app.all('/api/*', requireSession, (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return requireJson(req, res, () => proxy(req, res, req.originalUrl.slice(4)))
