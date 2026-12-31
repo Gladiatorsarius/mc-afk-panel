@@ -665,6 +665,15 @@ class ScriptManager {
     try { this.triggers.receive(bot.id, generation, event) } catch { this.warnTriggerSettings() }
   }
 
+  // Mineflayer's 'chat' event carries the un-nested text, which a server that
+  // wraps its lines in extra components renders empty. Hand the rendered text
+  // of the line being emitted to the run that is waiting for chat.
+  noteChatLine(bot, generation, text) {
+    const run = this.rtFor(bot.id)?.scriptRun
+    if (!run || !run.session || run.generation !== generation) return
+    run.session.noteChatLine(text)
+  }
+
   tickTriggers() {
     if (!this.canAutoTrigger()) return
     try { this.triggers.tick() } catch { this.warnTriggerSettings() }
@@ -1087,6 +1096,7 @@ class ScriptSession {
     this.actionTail = Promise.resolve()
     this.actionCount = 0
     this.variableCallsLeft = MAX_VARIABLE_CALLS_PER_RUN
+    this.pendingChatText = null
     this.onChat = (username, message) => this.handleChat(username, message)
     this.onWindowOpen = () => this.handleWindow()
     client.on('chat', this.onChat)
@@ -1129,14 +1139,28 @@ class ScriptSession {
     })
   }
 
+  // Mineflayer emits 'message' and then, from the same packet, 'messagestr'
+  // and its parsed 'chat'. The rendered text therefore arrives just before
+  // the 'chat' event and belongs to it; drop it again if no chat follows.
+  noteChatLine(text) {
+    if (!text) return
+    this.pendingChatText = text
+    queueMicrotask(() => {
+      if (this.pendingChatText === text) this.pendingChatText = null
+    })
+  }
+
   handleChat(username, message) {
+    const rendered = this.pendingChatText
+    this.pendingChatText = null
+    const text = rendered || message
     for (const waiter of [...this.waiters]) {
       if (waiter.kind !== 'chat') continue
       this.waiters.delete(waiter)
       clearTimeout(waiter.timer)
       waiter.resolve({
         username: safeText(username, 64),
-        message: safeText(message, MAX_LOG_LINE),
+        message: safeText(text, MAX_LOG_LINE),
         at: Date.now()
       })
     }

@@ -65,6 +65,16 @@ async function main() {
     assert.deepEqual(sent, ['/start', '/extra', 'click:0'])
     client.emit('chat', 'Tester', 'ready')
     assert.equal((await wait).message, 'ready')
+
+    // A server that nests its line in extra components renders empty through
+    // Mineflayer's parsed chat text; the script gets what the Console shows.
+    const nested = call('waitForChat', { timeoutMs: 1000 })
+    const hugo = { toString: () => '[HugoSMP] Dein Kontostand: $61.526.358,70' }
+    client.emit('message', hugo, 'chat', '1a2b3c4d5e6f708192a3b4c5d6e7f809')
+    client.emit('chat', 'HugoSMP', '')
+    const hugoLine = await nested
+    assert.equal(hugoLine.message, '[HugoSMP] Dein Kontostand: $61.526.358,70')
+    assert.equal(hugoLine.username, 'HugoSMP')
     client.currentWindow = { id: 1, slots: Array(45).fill(null) }
     rt.windowBinding = { window: client.currentWindow, generation: 1, id: 1, token: 2 }
     first.release()

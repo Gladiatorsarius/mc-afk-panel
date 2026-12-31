@@ -342,9 +342,10 @@ async function main() {
       ['<Tester> packet prefix', undefined], ['<Tester> packet prefix', undefined], ['<Tester> ordinary prefix and restored suffix', 2]
     ], 'deep boxes lost before Prismarine rendering must stay separate without disabling complete normalized packets')
     assert.deepEqual(triggerEvents.map(([, , e]) => e), [
-      { type: 'global', sender: 'Tester', text: 'ordinary prefix and restored suffix' },
-      { type: 'global', sender: 'Tester', text: 'ordinary prefix and restored suffix' }
+      { type: 'chat', sender: 'Tester', text: '<Tester> ordinary prefix and restored suffix' },
+      { type: 'chat', sender: 'Tester', text: '<Tester> ordinary prefix and restored suffix' }
     ], 'complete public packets trigger individually even when Console stacks; incomplete packets do not')
+    sendPacket({ text: nbtString('ignored HUD') }, true)
     const whisperFormat = packetClient.registry.chatFormattingById[whisperKind]
     whisperFormat.parameters = ['content', 'sender']
     whisperFormat.formatString = '%2$s whispers to you: %1$s'
@@ -356,15 +357,21 @@ async function main() {
     packetClient.registry.chatFormattingById[sayKind] = { ...globalFormat, name: 'plugin:public_chat_lookalike' }
     sendPlayer({ text: nbtString('binding lookalike') }, sayKind)
     sendPacket({ text: nbtString('Tester whispers: formatted imitation') })
-    assert.equal(triggerEvents.length, 3)
-    assert.deepEqual(triggerEvents[2], [packetBot.id, packetManager.runtime(packetBot).connectionGeneration,
-      { type: 'whisper', sender: 'Tester', text: 'hello privately' }])
     sendPlayer({ text: nbtString('unknown public') }, globalKind, 'Tester', p2)
     sendPlayer({ text: nbtString('unknown private') }, whisperKind, 'Tester', p2)
-    assert.deepEqual(triggerEvents.slice(3).map(([, , event]) => event), [
-      { type: 'global', sender: null, text: 'unknown public' },
-      { type: 'whisper', sender: null, text: 'unknown private' }
-    ], 'unrostered packets may match only text; a formatted display name is not the roster identity')
+    assert.deepEqual(triggerEvents.map(([, , event]) => event), [
+      { type: 'chat', sender: 'Tester', text: '<Tester> ordinary prefix and restored suffix' },
+      { type: 'chat', sender: 'Tester', text: '<Tester> ordinary prefix and restored suffix' },
+      { type: 'chat', sender: 'Tester', text: 'NotTheRosterName whispers to you: hello privately' },
+      { type: 'chat', sender: 'Tester', text: 'You whisper to Target: not incoming' },
+      { type: 'chat', sender: 'Tester', text: '<Tester> binding lookalike' },
+      { type: 'chat', sender: null, text: 'Tester whispers: formatted imitation' },
+      { type: 'chat', sender: null, text: '<Tester> unknown public' },
+      { type: 'chat', sender: null, text: 'Tester whispers to you: unknown private' }
+    ], 'any complete chat message triggers, including whispers, plugin and system text; own echo and HUD do not')
+    assert.ok(triggerEvents.every(([id, generation]) => id === packetBot.id &&
+      generation === packetManager.runtime(packetBot).connectionGeneration))
+    assert.equal(triggerEvents.some(([, , event]) => event.text.includes('own echo')), false, 'bot own echo must not trigger')
     packetManager.setScripts(null)
     packetManager.stop(packetBot)
 

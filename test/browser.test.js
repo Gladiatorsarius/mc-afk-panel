@@ -300,7 +300,7 @@ async function main() {
     // Edit, save draft, publish revision 1, and run it.
     const firstSource = `const event = await bot.trigger()
 if (event) {
-  if (!Object.isFrozen(event) || event.text !== 'open the fixture shop') throw new Error('invalid automatic trigger context')
+  if (!Object.isFrozen(event) || event.text !== '<Tester> open the fixture shop') throw new Error('invalid automatic trigger context')
   log('automatic ' + event.type + ' run from ' + event.sender)
 } else {
   const old = await bot.getVar('balance')
@@ -337,14 +337,10 @@ if (event) {
       await dialog.getByRole('button', { name: 'Save trigger' }).click()
       await dialog.waitFor({ state: 'hidden' })
     }
-    await startRule('global')
-    await dialog.getByLabel('Text contains').fill('fixture shop')
+    await startRule('chat')
+    await dialog.getByLabel('Text', { exact: true }).fill('fixture shop')
     await saveRule()
-    await attachment.locator('[data-trigger-type=global]').waitFor()
-    await startRule('whisper')
-    await dialog.getByLabel('From player').fill('Tester')
-    await saveRule()
-    await attachment.locator('[data-trigger-type=whisper]').waitFor()
+    await attachment.locator('[data-trigger-type=chat]').waitFor()
     await startRule('time')
     await dialog.getByLabel('Repeat').selectOption('daily')
     await dialog.getByLabel('Date', { exact: true }).fill('2099-04-11')
@@ -357,26 +353,27 @@ if (event) {
     assert.equal((await socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-trigger-chat' })).status, 200)
     await waitFor(async () => (await consoleOutput.textContent()).includes('open the fixture shop x2'), 'classified repeat missing from Console')
     await botScripts()
-    await attachment.locator('[data-trigger-type=global]').getByText(/Last: Succeeded/).waitFor()
-    assert.equal(await attachment.locator('[data-trigger-type=whisper]').getByText(/Last:/).count(), 0)
+    await attachment.locator('[data-trigger-type=chat]').getByText(/Last: Succeeded/).waitFor()
     const triggered = (await socketRequest(socketPath, '/runs')).data.runs.filter((r) => r.scriptId === scriptId && r.id !== firstRun.id)
     assert.equal(triggered.length, 1, 'identical network messages stack visually and have no duplicate trigger run in cooldown')
     const triggerRun = (await socketRequest(socketPath, `/runs/${triggered[0].id}`)).data
-    assert.ok(JSON.stringify(triggerRun).includes('automatic global run from Tester'))
-    await attachment.getByRole('button', { name: 'Edit Whisper trigger' }).click()
+    assert.ok(JSON.stringify(triggerRun).includes('automatic chat run from Tester'))
+    await attachment.getByRole('button', { name: 'Edit Chat trigger' }).click()
     await dialog.getByLabel('Enabled').uncheck()
     await saveRule()
-    await attachment.locator('[data-trigger-type=whisper]').getByText(/Paused/).waitFor()
-    await attachment.getByRole('button', { name: 'Edit Whisper trigger' }).click()
+    await attachment.locator('[data-trigger-type=chat]').getByText(/Paused/).waitFor()
+    await attachment.getByRole('button', { name: 'Edit Chat trigger' }).click()
     await dialog.getByLabel('Enabled').check()
     await saveRule()
-    await waitFor(async () => (await attachment.locator('[data-trigger-type=whisper]').getByText(/Paused/).count()) === 0, 'rule did not resume')
-    await startRule('global')
-    await dialog.getByLabel('Text contains').fill('never match this fixture')
+    await waitFor(async () => (await attachment.locator('[data-trigger-type=chat]').getByText(/Paused/).count()) === 0, 'rule did not resume')
+    await startRule('chat')
+    assert.deepEqual(await dialog.getByLabel('Match', { exact: true }).locator('option').allTextContents(), ['Contains', 'Exact match', 'Starts with', 'Ends with'])
+    await dialog.getByLabel('Match', { exact: true }).selectOption('exact')
+    await dialog.getByLabel('Text', { exact: true }).fill('never match this fixture')
     await saveRule()
     await attachment.getByText(/never match this fixture/).waitFor()
-    const disposable = attachment.locator('[data-trigger-type=global]').filter({ hasText: 'never match this fixture' })
-    await disposable.getByRole('button', { name: 'Edit Global chat trigger' }).click()
+    const disposable = attachment.locator('[data-trigger-type=chat]').filter({ hasText: 'never match this fixture' })
+    await disposable.getByRole('button', { name: 'Edit Chat trigger' }).click()
     page.once('dialog', (confirmation) => confirmation.accept())
     await dialog.getByRole('button', { name: 'Delete' }).click()
     await disposable.waitFor({ state: 'detached' })
@@ -533,7 +530,7 @@ await new Promise(() => {})`
     await waitFor(async () => (await extraRow.locator('.script-rank').textContent()) === '#1', 'keyboard priority was not saved')
     const grabbedGrip = await grip.elementHandle()
     const beforeDragTrigger = (await socketRequest(socketPath, '/bots/bot/script-attachments')).data.attachments
-      .find((row) => row.scriptId === scriptId).rules.find((rule) => rule.type === 'global').last.at
+      .find((row) => row.scriptId === scriptId).rules.find((rule) => rule.type === 'chat').last.at
     await grip.evaluate((node) => node.scrollIntoView({ block: 'center' }))
     const start = await grip.boundingBox()
     assert.ok(start)
@@ -542,7 +539,7 @@ await new Promise(() => {})`
     const triggerRefresh = page.waitForResponse(async (response) => {
       if (!response.url().endsWith('/api/bots/bot/script-attachments') || response.request().method() !== 'GET' || response.status() !== 200) return false
       const { attachments } = await response.json()
-      return attachments.find((row) => row.scriptId === scriptId)?.rules.some((rule) => rule.type === 'global' && rule.last?.at > beforeDragTrigger)
+      return attachments.find((row) => row.scriptId === scriptId)?.rules.some((rule) => rule.type === 'chat' && rule.last?.at > beforeDragTrigger)
     })
     assert.equal((await socketRequest(socketPath, '/bots/command', 'POST', { botId: 'bot', command: '/emit-trigger-chat' })).status, 200)
     await triggerRefresh

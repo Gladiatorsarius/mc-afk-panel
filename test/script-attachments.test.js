@@ -186,7 +186,7 @@ async function priorityFlows() {
     manager.orderAttachments(bot.id, before, after)
     assert.throws(() => manager.orderAttachments(bot.id, before, before), { status: 409 })
     assert.deepEqual(manager.readAttachments().map((row) => row.scriptId), after)
-    manager.triggers.edit(bot.id, high, 'POST', null, { type: 'global', enabled: true, contains: 'ready' })
+    manager.triggers.edit(bot.id, high, 'POST', null, { type: 'chat', enabled: true, contains: 'ready' })
     manager.startRepeat(bot.id, low)
     const repeat = manager.repeats.get(manager.attachmentKey(bot.id, low))
     const tick = () => { repeat.nextAt = 0; manager.dispatchRepeats() }
@@ -198,7 +198,7 @@ async function priorityFlows() {
     client.clickWindow = () => new Promise((resolve) => { settleClick = resolve })
     const click = runs[0].call('clickSlot', { token: 123, windowId: 9, slot: 0, button: 0, mode: 0 })
     await until(() => settleClick)
-    manager.receiveTrigger(bot, 1, { type: 'global', sender: 'Test', text: 'ready' })
+    manager.receiveTrigger(bot, 1, { type: 'chat', sender: 'Test', text: 'ready' })
     assert.equal(manager.listAttachments(bot.id)[0].rules[0].last.status, 'queued')
     assert.equal(runs[0].killed, true)
     assert.equal(manager.repeats.get(manager.attachmentKey(bot.id, low)), repeat)
@@ -275,7 +275,7 @@ async function priorityFlows() {
 
     let mono = performance.now() + 60000
     manager.triggers.monotonic = () => mono
-    const original = { type: 'global', enabled: true, contains: 'ready' }
+    const original = { type: 'chat', enabled: true, contains: 'ready' }
     const edited = { ...original, contains: 'changed' }
     const ruleId = () => manager.listAttachments(bot.id)[0].rules[0].id
     for (const change of ['edit', 'pause and resume', 'delete']) {
@@ -283,7 +283,7 @@ async function priorityFlows() {
       const started = runs.length
       tick()
       assert.equal(runs.length, started + 1)
-      manager.receiveTrigger(bot, rt.connectionGeneration, { type: 'global', sender: 'Test', text: 'ready' })
+      manager.receiveTrigger(bot, rt.connectionGeneration, { type: 'chat', sender: 'Test', text: 'ready' })
       assert.equal(runs.at(-1).killed, true)
       assert.equal(manager.listAttachments(bot.id)[0].rules[0].last.status, 'queued')
       const rule = ruleId()
