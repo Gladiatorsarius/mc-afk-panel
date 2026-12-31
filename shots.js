@@ -28,7 +28,7 @@ async function login(page) {
     await page.click('#login-form button[type="submit"]')
     await page.waitForSelector('#login-view', { state: 'hidden', timeout: 30000 })
   }
-  await page.waitForSelector('#bots-list', { timeout: 30000 })
+  await page.waitForSelector('#bots-list', { state: 'attached', timeout: 30000 })
 }
 
 async function openBot(page) {
