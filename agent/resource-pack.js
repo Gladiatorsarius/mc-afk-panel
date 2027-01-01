@@ -209,12 +209,21 @@ async function writePack(dir, bytes, meta) {
   const staging = path.join(dir, `.${meta.hash}.${process.pid}.${Date.now()}.tmp`)
   await fsp.rm(staging, { recursive: true, force: true })
   try {
-    const textures = packTextures(bytes)
+    // The archive is kept even when it cannot be read, so a pack that defeats
+    // the extractor can be inspected instead of silently vanishing.
+    await fsp.mkdir(staging, { recursive: true, mode: 0o700 })
+    await fsp.writeFile(path.join(staging, 'pack.zip'), bytes, { mode: 0o600 })
+    let textures = new Map()
+    let error = null
+    try {
+      textures = packTextures(bytes)
+    } catch (failure) {
+      error = String(failure?.message || failure).slice(0, 200)
+    }
     const blocks = path.join(staging, 'textures', 'block')
     await fsp.mkdir(blocks, { recursive: true, mode: 0o700 })
     await Promise.all([...textures].map(([name, data]) => fsp.writeFile(path.join(blocks, `${name}.png`), data, { mode: 0o600 })))
-    await fsp.writeFile(path.join(staging, 'pack.zip'), bytes, { mode: 0o600 })
-    const manifest = { ...meta, size: bytes.length, textures: [...textures.keys()].sort() }
+    const manifest = { ...meta, size: bytes.length, textures: [...textures.keys()].sort(), ...(error ? { error } : {}) }
     await fsp.writeFile(path.join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 })
     await fsp.rm(target, { recursive: true, force: true })
     await fsp.rename(staging, target)
@@ -261,6 +270,8 @@ function createResourcePacks({ dir, log = () => {}, fetchImpl = fetch, now = Dat
   async function cached(hash) {
     try {
       const manifest = JSON.parse(await fsp.readFile(path.join(dir, hash, 'manifest.json'), 'utf8'))
+      // A pack that could not be read is kept for inspection, not reused.
+      if (manifest.error) return null
       return Array.isArray(manifest.textures) ? manifest.textures.length : 0
     } catch (error) {
       if (error.code === 'ENOENT') return null
@@ -274,6 +285,7 @@ function createResourcePacks({ dir, log = () => {}, fetchImpl = fetch, now = Dat
     if (expected && hash !== expected) throw new Error('Resource pack download does not match the server hash')
     const host = new URL(finalUrl).host
     const manifest = await writePack(dir, bytes, { hash, host, declared: expected || null, downloadedAt: new Date(now()).toISOString() })
+    if (manifest.error) throw new Error(manifest.error)
     log(`resource pack ${hash.slice(0, 12)} from ${host}: ${manifest.textures.length} block textures`)
     await prune(dir, hash, limit)
     return { hash, textures: manifest.textures.length }
