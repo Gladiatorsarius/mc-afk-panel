@@ -119,19 +119,20 @@ function variableKey(key) {
   return key
 }
 
+function variableJson(value) {
+  const json = JSON.stringify(value)
+  if (json === undefined || Buffer.byteLength(json) > MAX_VARIABLE_BYTES) {
+    throw new TypeError('variable values must be JSON of at most 4 KiB')
+  }
+  return json
+}
+
 const bot = {
   chat: (text) => rpc('chat', { text }),
   snapshot: () => rpc('snapshot', {}),
   closeWindow: (token) => rpc('closeWindow', { token }),
   getVar: async (key) => (await rpc('getVar', { key: variableKey(key) }))?.value,
-  setVar: async (key, value) => {
-    key = variableKey(key)
-    const json = JSON.stringify(value)
-    if (json === undefined || Buffer.byteLength(json) > MAX_VARIABLE_BYTES) {
-      throw new TypeError('variable values must be JSON of at most 4 KiB')
-    }
-    return rpc('setVar', { key, json })
-  },
+  setVar: async (key, value) => rpc('setVar', { key: variableKey(key), json: variableJson(value) }),
   deleteVar: async (key) => rpc('deleteVar', { key: variableKey(key) }),
   trigger: async () => {
     const data = await rpc('trigger', {})

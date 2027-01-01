@@ -824,6 +824,15 @@ async function route(req, res) {
     const bot = parts.length >= 2 ? state.bots.find((item) => item.id === parts[1]) : null
     if (!bot) return sendJson(res, 404, { error: 'bot not found' })
 
+    if (parts[2] === 'script-variables' && parts.length === 3 && method === 'GET') {
+      try {
+        return sendJson(res, 200, { scripts: await scripts.variablesForBot(bot.id) })
+      } catch (err) {
+        if (err.status) return sendJson(res, err.status, { error: err.message, ...(err.extra || {}) })
+        throw err
+      }
+    }
+
     if (parts[2] === 'script-attachments') {
       try {
         if (method === 'GET' && parts.length === 3) {

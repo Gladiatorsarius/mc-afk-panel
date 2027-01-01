@@ -310,6 +310,10 @@ a { color: var(--accent); }
 .script-run-form { display: flex; gap: 10px; align-items: center; margin: 0 0 10px; }
 .script-run-form select { flex: 1; min-width: 140px; }
 .script-run-history { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.script-variables { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 0; }
+.script-variables-script { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.script-variables-script summary { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
+.script-variables-json { min-height: 0; max-height: 320px; margin: 8px 0 0; }
 .script-run-item { padding: 8px 10px; }
 .script-run-open {
   flex: 1;

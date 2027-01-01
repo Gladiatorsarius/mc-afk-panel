@@ -470,6 +470,21 @@ class ScriptManager {
     return this.triggers.priority(botId, scriptId) ?? MAX_ATTACHMENTS_PER_BOT + 1
   }
 
+  // Read-only view for the panel: what each attached script has stored for this bot.
+  async variablesForBot(botId) {
+    const rows = []
+    for (const attachment of this.listAttachments(botId)) {
+      const row = { scriptId: attachment.scriptId, name: attachment.name }
+      try {
+        row.variables = await this.variables.read(this.dirFor(attachment.scriptId), botId)
+      } catch (err) {
+        row.error = cleanMessage(err && err.message ? err.message : 'could not read saved variables', 120)
+      }
+      rows.push(row)
+    }
+    return rows
+  }
+
   orderAttachments(botId, previous, order) {
     if (!Array.isArray(previous) || !Array.isArray(order)) throw httpError(400, 'Invalid script order.')
     const rows = this.readAttachments()
@@ -820,7 +835,7 @@ class ScriptManager {
 
   startRun(scriptId, botId, repeat = null, trigger = null, claim) {
     if (this.handoffs.get(botId) !== claim) throw conflictError('bot has higher priority work')
-    this.readMeta(scriptId)
+    const meta = this.readMeta(scriptId)
     const published = this.readPublishedRaw(scriptId)
     if (!published) throw conflictError('publish the script before running it')
     if (!this.botManager || !this.botManager.state) throw httpError(500, 'bot manager unavailable')
@@ -843,6 +858,7 @@ class ScriptManager {
     const run = {
       id: crypto.randomBytes(8).toString('hex'),
       scriptId,
+      scriptName: meta.name,
       revision: published.revision,
       botId,
       repeat,
@@ -1267,7 +1283,7 @@ class ScriptSession {
           throw codedError('CANCELLED', 'run is no longer active')
         }
         if (!this.validConnection()) throw codedError('DISCONNECTED', 'bot is not connected')
-      })
+      }, { bot: this.bot && this.bot.name, script: this.run.scriptName })
     }
 
     if (method === 'trigger') return this.run.trigger?.event ?? null

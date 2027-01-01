@@ -56,7 +56,7 @@ Scripts can close an open server inventory with `const window = (await bot.snaps
 
 ### Saved script variables
 
-Use `await bot.getVar(key)`, `await bot.setVar(key, value)` and `await bot.deleteVar(key)` inside a script:
+A script keeps values for later runs in its own JSON store. Read and write them with `await bot.getVar(key)`, `await bot.setVar(key, value)` and `await bot.deleteVar(key)`:
 
 ```js
 const runs = (await bot.getVar('runs')) ?? 0
@@ -66,6 +66,28 @@ await bot.setVar('runs', runs + 1)
 A missing key returns `undefined`; a stored `null` returns `null`. `deleteVar` returns whether it removed a value. Keys are 1-64 ASCII letters, digits, `_`, `.` or `-`. Values are stored as JSON (up to 4 KiB each and 16 KiB total per pair). Use ordinary JSON values, not functions or other JavaScript-only types. A script can make at most 256 variable calls per run. Await changes before ending the script. A committed write stays saved if the script later fails or is stopped; cancellation before the atomic commit leaves the old value in place.
 
 Variables live in the panel data directory and survive new runs, published revisions, reconnects and agent restarts. The namespace belongs to a single script ID and bot ID, not the bot name, trigger or script revision. A different bot or script starts with its own empty namespace. Detaching a script does not erase its state. Values are not included in run history; they are local data, not a secrets vault.
+
+Each store is a plain, readable JSON file: `scripts/<script id>/vars-<bot id hash>.json` under the panel data directory, mode 0600, rewritten as a whole on every change. The header names the bot and the script, so the file can be read and edited by hand, and the variables sit under `variables`:
+
+```json
+{
+  "store": "mc-panel script variables",
+  "version": 2,
+  "bot": "Bot 1",
+  "botId": "b7c1f0a2d3e4",
+  "script": "Sell macro",
+  "variables": {
+    "runs": 42,
+    "sales": [
+      { "at": 1767231600000, "amount": 12 }
+    ]
+  }
+}
+```
+
+A hand edit is read on the next run; a file that no longer parses fails the variable call with `STORAGE_ERROR` instead of being overwritten, and a value over the limits fails with `STORAGE_LIMIT`. Files written before this format existed, a flat map of variables, are still read and are rewritten in the readable form on the next change. The bot name in the header is the current name and follows a rename; the namespace and the file name stay bound to the bot ID.
+
+Open the bot's **Scripts** tab and press **Show variables** to see what each attached script has saved for that bot. The view is read-only: one collapsible entry per attached script with its keys pretty-printed, and a store that no longer parses is shown as unreadable rather than hidden. It reads the files on the agent, so it works whether or not the bot is online.
 
 ## Scripts runner prerequisites
 
