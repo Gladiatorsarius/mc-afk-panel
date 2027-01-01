@@ -8,6 +8,10 @@ function defaultBotSettings() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+    earningsEnabled: false,
+    earningsCommand: '',
+    earningsPattern: '',
+    earningsIntervalSeconds: 300,
     version: null
   }
 }
@@ -31,6 +35,10 @@ function migrateBotSettings(state) {
       antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
+      earningsEnabled: current.earningsEnabled === true,
+      earningsCommand: typeof current.earningsCommand === 'string' ? current.earningsCommand : '',
+      earningsPattern: typeof current.earningsPattern === 'string' ? current.earningsPattern : '',
+      earningsIntervalSeconds: Number.isInteger(current.earningsIntervalSeconds) ? current.earningsIntervalSeconds : 300,
       version: current.version !== undefined ? current.version : defaults.version
     }
     delete bot.settings.detailedLogs

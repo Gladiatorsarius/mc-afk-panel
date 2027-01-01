@@ -686,6 +686,8 @@ function toggleSettingFields() {
   $('webhook-field').hidden = !$('webhook-enabled').checked
   $('webhook-url').disabled = !$('webhook-enabled').checked
   $('test-webhook').disabled = !$('webhook-enabled').checked
+  $('earnings-field').hidden = !$('earnings-enabled').checked
+  for (const id of ['earnings-command', 'earnings-pattern', 'earnings-interval']) $(id).disabled = !$('earnings-enabled').checked
 }
 
 function renderSettings(bot) {
@@ -708,10 +710,14 @@ function renderSettings(bot) {
   $('anti-idle').checked = settings.antiIdle
   $('webhook-enabled').checked = !!settings.webhookUrl
   $('webhook-url').value = settings.webhookUrl
+  $('earnings-enabled').checked = !!settings.earningsEnabled
+  $('earnings-command').value = settings.earningsCommand || ''
+  $('earnings-pattern').value = settings.earningsPattern || ''
+  $('earnings-interval').value = settings.earningsIntervalSeconds || 300
   toggleSettingFields()
 }
 
-for (const id of ['join-delay-enabled', 'extra-commands-enabled', 'webhook-enabled']) {
+for (const id of ['join-delay-enabled', 'extra-commands-enabled', 'webhook-enabled', 'earnings-enabled']) {
   $(id).addEventListener('change', toggleSettingFields)
 }
 $('settings-form').addEventListener('input', () => {
@@ -736,7 +742,11 @@ $('settings-form').addEventListener('submit', async (event) => {
         joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
         extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
         antiIdle: $('anti-idle').checked,
-        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
+        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : '',
+        earningsEnabled: $('earnings-enabled').checked,
+        earningsCommand: $('earnings-command').value.trim(),
+        earningsPattern: $('earnings-pattern').value.trim(),
+        earningsIntervalSeconds: Number($('earnings-interval').value) || 300
       })
     })
     if (!saveReplyMatches(save, selectedBotId, settingsEditRevision)) return
@@ -1086,11 +1096,69 @@ function renderBots(list) {
   }
 }
 
+// ---- earnings --------------------------------------------------------------
+
+// A small line of the balance over the samples the agent keeps, plus the rate
+// it works out over the last hour. Nothing here interprets the amount itself.
+function drawEarningsChart(samples) {
+  const chart = $('earnings-chart')
+  if (!Array.isArray(samples) || samples.length < 2) {
+    chart.hidden = true
+    chart.replaceChildren()
+    return
+  }
+  const amounts = samples.map((sample) => sample.amount)
+  const times = samples.map((sample) => sample.at)
+  const minAmount = Math.min(...amounts)
+  const maxAmount = Math.max(...amounts)
+  const minTime = times[0]
+  const maxTime = times[times.length - 1]
+  const spanY = maxAmount - minAmount || 1
+  const spanX = maxTime - minTime || 1
+  const points = samples.map((sample) => {
+    const x = ((sample.at - minTime) / spanX) * 300
+    const y = 58 - ((sample.amount - minAmount) / spanY) * 56
+    return `${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+  chart.replaceChildren(el('polyline', { points }))
+  chart.hidden = false
+}
+
+function formatMoney(value) {
+  if (value === null || value === undefined) return '—'
+  const rounded = Math.round(value * 100) / 100
+  return rounded.toLocaleString(undefined, { maximumFractionDigits: 2 })
+}
+
+async function refreshEarnings() {
+  const card = $('earnings-card')
+  const bot = selectedBot()
+  if (!card) return
+  if (!botDetailOpen || !bot) { card.hidden = true; return }
+  let snapshot
+  try {
+    snapshot = await api('/api/bots/' + encodeURIComponent(bot.id) + '/earnings')
+  } catch {
+    card.hidden = true
+    return
+  }
+  if (!snapshot.configured) { card.hidden = true; return }
+  card.hidden = false
+  const last = snapshot.lastAmount === null ? 'no reading yet' : `last reading ${formatMoney(snapshot.lastAmount)}`
+  const rate = snapshot.ratePerHour === null ? 'per hour: needs two readings' : `per hour: ${formatMoney(snapshot.ratePerHour)}`
+  $('earnings-summary').textContent = `${last} · ${rate} · every ${snapshot.config.intervalSeconds}s`
+  $('earnings-error').textContent = snapshot.lastError || ''
+  drawEarningsChart(snapshot.samples)
+}
+
+setInterval(() => { if (botDetailOpen && !document.hidden) refreshEarnings() }, 15000)
+
 function renderBotDetail() {
   $('bots-fleet-view').hidden = botDetailOpen
   $('bot-detail-view').hidden = !botDetailOpen
   syncConsole()
   syncInventoryView()
+  refreshEarnings()
   const bot = selectedBot()
   if (!botDetailOpen || !bot) {
     if (!bot) commandView = null
