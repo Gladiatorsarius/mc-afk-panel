@@ -220,6 +220,14 @@
               </div>
               <div class="card">
                 <div class="section-heading">
+                  <div><h3>Saved variables</h3><p class="muted small">Read-only. What each attached script has stored for this bot, as it sits in the JSON file on disk.</p></div>
+                  <button type="button" id="bot-variables-show" class="ghost">Show variables</button>
+                </div>
+                <p class="error" id="bot-variables-error" role="alert"></p>
+                <div id="bot-variables-list" class="script-variables" hidden></div>
+              </div>
+              <div class="card">
+                <div class="section-heading">
                   <div><h3>Run history</h3><p class="muted small">Recent runs and logs for this bot.</p></div>
                 </div>
                 <button type="button" id="script-cancel" class="danger" disabled hidden>Cancel selected run</button>

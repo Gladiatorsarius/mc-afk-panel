@@ -45,6 +45,7 @@ let selectedRunLogs = []
 let scriptRunLoadRevision = 0
 let botAttachments = []
 let attachmentBotId = null
+let variablesBotId = null
 let attachmentLoadRevision = 0
 let botScriptCatalogRevision = 0
 const attachmentDrafts = new Map()
@@ -170,6 +171,7 @@ function selectBotTab(name) {
   syncConsole()
   if (name === 'scripts' && selectedBotId) {
     showError($('bot-scripts-error'), '')
+    resetBotVariables()
     renderAttachments()
     loadBotScripts()
   }
@@ -194,6 +196,7 @@ function selectBot(id) {
     selectedRunLogs = []
     scriptRunLoadRevision += 1
     $('bot-scripts-status').textContent = ''
+    resetBotVariables()
     consoleView = 'chat'
     showError($('settings-error'), '')
     $('settings-saved').textContent = ''
@@ -1794,6 +1797,68 @@ async function loadBotScripts({ attachmentsOnly = false } = {}) {
   })
   await Promise.all([loadAttachments, loadCatalog])
 }
+
+function resetBotVariables() {
+  variablesBotId = null
+  const list = $('bot-variables-list')
+  list.textContent = ''
+  list.hidden = true
+  showError($('bot-variables-error'), '')
+  $('bot-variables-show').textContent = 'Show variables'
+}
+
+function renderBotVariables(rows) {
+  const list = $('bot-variables-list')
+  list.textContent = ''
+  if (!rows.length) {
+    list.append(el('p', { class: 'muted small', text: 'No scripts are attached to this bot yet.' }))
+    return
+  }
+  for (const row of rows) {
+    const detail = el('details', { class: 'script-variables-script' })
+    const stored = row.variables && typeof row.variables === 'object' ? row.variables : {}
+    const count = Object.keys(stored).length
+    detail.append(el('summary', {}, [
+      el('strong', { text: row.name }),
+      el('span', { class: 'muted small', text: row.error ? 'unreadable' : count === 1 ? '1 variable' : `${count} variables` })
+    ]))
+    if (row.error) detail.append(el('p', { class: 'error small', text: row.error }))
+    else if (!count) detail.append(el('p', { class: 'muted small', text: 'Nothing saved yet. A run that calls bot.setVar fills this in.' }))
+    else detail.append(el('pre', { class: 'console-output script-variables-json', text: JSON.stringify(stored, null, 2) }))
+    list.append(detail)
+  }
+}
+
+async function loadBotVariables() {
+  if (!botScriptsVisible()) return
+  const botId = selectedBotId
+  const current = () => botScriptsVisible() && selectedBotId === botId
+  const list = $('bot-variables-list')
+  showError($('bot-variables-error'), '')
+  list.hidden = false
+  list.textContent = 'Loading…'
+  try {
+    const data = await api(`/api/bots/${encodeURIComponent(botId)}/script-variables`)
+    if (!current()) return
+    variablesBotId = botId
+    renderBotVariables(data.scripts || [])
+  } catch (err) {
+    if (!current()) return
+    list.textContent = ''
+    list.hidden = true
+    variablesBotId = null
+    showError($('bot-variables-error'), err.message)
+  }
+}
+
+$('bot-variables-show').addEventListener('click', () => {
+  if (variablesBotId === selectedBotId && !$('bot-variables-list').hidden) {
+    resetBotVariables()
+    return
+  }
+  $('bot-variables-show').textContent = 'Hide variables'
+  loadBotVariables()
+})
 
 $('bot-script-attach').addEventListener('submit', async (event) => {
   event.preventDefault()
