@@ -11,6 +11,7 @@ const versions = require('./versions')
 const webhooks = require('./webhooks')
 const { watchPlayerInventory } = require('./inventory')
 const { blockCountsNear } = require('./world-blocks')
+const { collectItems } = require('./item-detail')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -173,6 +174,14 @@ class BotManager {
     const rt = this.runtime(bot)
     if (!rt.bot || rt.status !== 'online') return null
     return blockCountsNear(rt.bot, radius)
+  }
+
+  // Every field a carried item has, as Mineflayer received it, for working out
+  // where a custom item's tooltip text and art come from.
+  items(bot) {
+    const rt = this.runtime(bot)
+    if (!rt.bot || rt.status !== 'online') return null
+    return collectItems(rt.bot)
   }
 
   addLog(bot, type, text, source = null) {

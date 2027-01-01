@@ -998,6 +998,12 @@ async function route(req, res) {
       return sendJson(res, 200, counts)
     }
 
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/items`) {
+      const items = botManager.items(bot)
+      if (!items) return sendJson(res, 409, { error: 'the bot is not in a world yet' })
+      return sendJson(res, 200, items)
+    }
+
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {
       const view = url.searchParams.get('view') || 'debug'
       if (view !== 'chat' && view !== 'debug') return sendJson(res, 400, { error: 'invalid console view' })
