@@ -10,6 +10,7 @@ const { watchServerMenu } = require('./server-menu')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
 const { watchPlayerInventory } = require('./inventory')
+const { blockCountsNear } = require('./world-blocks')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -164,6 +165,14 @@ class BotManager {
     const rt = this.runtime(bot)
     if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status }
     return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status }
+  }
+
+  // Names of the blocks around the bot, for diagnosing a Live View that shows a
+  // placeholder where a block should be.
+  blocks(bot, radius) {
+    const rt = this.runtime(bot)
+    if (!rt.bot || rt.status !== 'online') return null
+    return blockCountsNear(rt.bot, radius)
   }
 
   addLog(bot, type, text, source = null) {
