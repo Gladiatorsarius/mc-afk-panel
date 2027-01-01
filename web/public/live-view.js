@@ -80,7 +80,7 @@ function createLiveViewUi({ onUnauthorized }) {
         if (active !== run || run.request !== request || !ready || placeholder.hidden) return
         surface.hidden = false
         placeholder.hidden = true
-      }, request.signal)
+      }, request.signal, { botId: run.id })
       if (active !== run) { world.close(); return }
       run.world = world
     } catch (error) {

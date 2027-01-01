@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises')
 const path = require('node:path')
 const { VERSION } = require('../agent/live-view')
-const { bakeArt, writeArt } = require('./prepare-viewer-art')
+const { bakeArt, writeArt, TILE } = require('./prepare-viewer-art')
 
 const MAX_FILE = 4 * 1024 * 1024
 const MAX_TOTAL = 128 * 1024 * 1024
@@ -121,7 +121,13 @@ async function bakedMinecraftAssetsArt() {
       ? cubeFromTemplate(models.missing_texture, texture, textures)
       : models.missing_texture
   }
-  return { atlas: art.image, models: JSON.stringify(models), converted: art.converted, skipped: art.skipped }
+  return {
+    atlas: art.image,
+    models: JSON.stringify(models),
+    textures: art.textures && art.side ? JSON.stringify({ side: art.side, tile: TILE, textures: art.textures }) : null,
+    converted: art.converted,
+    skipped: art.skipped
+  }
 }
 
 module.exports = { available, minecraftAssetsArt, bakedMinecraftAssetsArt, cubeFromTemplate, shapeTexture, assetsDirectory }

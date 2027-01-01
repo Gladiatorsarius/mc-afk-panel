@@ -10,6 +10,8 @@ const { watchServerMenu } = require('./server-menu')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
 const { watchPlayerInventory } = require('./inventory')
+const { blockCountsNear } = require('./world-blocks')
+const { collectItems } = require('./item-detail')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -97,7 +99,7 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, inventoryReset = () => {}, redact = String, beforeConnect }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, inventoryReset = () => {}, redact = String, beforeConnect, resourcePacks = null }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
@@ -107,6 +109,7 @@ class BotManager {
     this.inventoryReset = inventoryReset
     this.redact = redact
     this.beforeConnect = beforeConnect
+    this.resourcePacks = resourcePacks
     this.runtimes = new Map()
     this.shuttingDown = false
     this.scripts = null
@@ -163,6 +166,22 @@ class BotManager {
     const rt = this.runtime(bot)
     if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status }
     return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status }
+  }
+
+  // Names of the blocks around the bot, for diagnosing a Live View that shows a
+  // placeholder where a block should be.
+  blocks(bot, radius) {
+    const rt = this.runtime(bot)
+    if (!rt.bot || rt.status !== 'online') return null
+    return blockCountsNear(rt.bot, radius)
+  }
+
+  // Every field a carried item has, as Mineflayer received it, for working out
+  // where a custom item's tooltip text and art come from.
+  items(bot) {
+    const rt = this.runtime(bot)
+    if (!rt.bot || rt.status !== 'online') return null
+    return collectItems(rt.bot)
   }
 
   addLog(bot, type, text, source = null) {
@@ -459,6 +478,9 @@ class BotManager {
         if (rt.bot === client) this.inventoryReset({ botId: bot.id })
       }))
       watchServerMenu(client, version)
+      // The server pushes its resource pack to the joining client; keep its
+      // block textures for the Live View. Never applied to the game.
+      if (this.resourcePacks) this.resourcePacks.watch(client, bot.id)
 
       // Every bot gets an error handler: one shared event loop means an
       // unhandled 'error' event would take every bot down.

@@ -3,19 +3,71 @@
 const THREE = require('three')
 
 // This file only paints the scene. It has no conversion logic or bot controls.
-window.createPanelWorld = async function createPanelWorld(container, onError, onGeometry, signal) {
+const PACK_TEXTURE_LIMIT = 2048
+const PACK_FETCHES = 6
+
+async function packJson(url, signal) {
+  const response = await fetch(url, { signal, cache: 'no-store' })
+  if (!response.ok) return null
+  return response.json()
+}
+
+// Paint the block textures the game server's resource pack replaces over the
+// baked atlas. The build records where every texture sits, so a repaint only
+// needs the pack's own PNG for that name; everything else keeps the baked art.
+async function repaintFromPack(paint, botId, signal) {
+  if (!botId) return false
+  const pack = await packJson(`/api/bots/${encodeURIComponent(botId)}/resource-pack`, signal)
+  if (!pack || pack.status !== 'ready' || typeof pack.hash !== 'string') return false
+  const layout = await packJson('/viewer-assets/textures.json', signal)
+  if (!layout || !layout.textures) return false
+  const manifest = await packJson(`/packs/${pack.hash}/manifest.json`, signal)
+  if (!manifest || !Array.isArray(manifest.textures)) return false
+  const available = new Set(manifest.textures)
+  const tile = Number.isInteger(layout.tile) ? layout.tile : 16
+  const queue = Object.entries(layout.textures)
+    .filter(([name, entry]) => available.has(name) && entry && Number.isInteger(entry.x) && Number.isInteger(entry.y))
+    .slice(0, PACK_TEXTURE_LIMIT)
+  let repainted = 0
+  async function worker() {
+    while (queue.length) {
+      if (signal.aborted) return
+      const [name, entry] = queue.shift()
+      try {
+        const response = await fetch(`/packs/${pack.hash}/textures/block/${encodeURIComponent(name)}.png`, { signal })
+        if (!response.ok) continue
+        const image = await createImageBitmap(await response.blob())
+        // An animated texture is a vertical strip: paint its first frame.
+        const size = Math.min(image.width, image.height)
+        paint.drawImage(image, 0, 0, size, size, entry.x, entry.y, tile, tile)
+        image.close()
+        repainted++
+      } catch {
+        return
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: PACK_FETCHES }, () => worker()))
+  return repainted > 0
+}
+
+window.createPanelWorld = async function createPanelWorld(container, onError, onGeometry, signal, options = {}) {
   const atlas = await fetch('/viewer-assets/atlas.png', { signal })
   if (!atlas.ok) throw Object.assign(new Error('Missing texture atlas'), { status: atlas.status })
   const bitmap = await createImageBitmap(await atlas.blob())
-  let renderer
-  try {
-    signal.throwIfAborted()
-    renderer = new THREE.WebGLRenderer({ antialias: false })
-  } catch (error) {
-    bitmap.close()
-    throw error
-  }
+  // The atlas lives in a canvas, not the decoded image, so the server's own
+  // resource pack can repaint tiles in place once the pack is known.
+  const canvas = document.createElement('canvas')
+  canvas.width = bitmap.width
+  canvas.height = bitmap.height
+  const paint = canvas.getContext('2d')
+  paint.imageSmoothingEnabled = false
+  paint.drawImage(bitmap, 0, 0)
+  bitmap.close()
+  signal.throwIfAborted()
+  const renderer = new THREE.WebGLRenderer({ antialias: false })
   let worker
+  let texture
   const scene = new THREE.Scene()
   scene.background = new THREE.Color(0xa7cded)
   scene.add(new THREE.AmbientLight(0xcccccc))
@@ -80,7 +132,6 @@ window.createPanelWorld = async function createPanelWorld(container, onError, on
     if (raf !== null) cancelAnimationFrame(raf)
     for (const key of meshes.keys()) remove(key)
     material.map?.dispose()
-    bitmap.close()
     material.dispose()
     renderer.dispose()
     renderer.forceContextLoss()
@@ -91,7 +142,7 @@ window.createPanelWorld = async function createPanelWorld(container, onError, on
     signal.throwIfAborted()
     signal.addEventListener('abort', close, { once: true })
     worker = new Worker('/viewer-assets/worker.js')
-    const texture = new THREE.Texture(bitmap)
+    texture = new THREE.Texture(canvas)
     texture.needsUpdate = true
     texture.magFilter = THREE.NearestFilter
     texture.minFilter = THREE.NearestFilter
@@ -139,6 +190,12 @@ window.createPanelWorld = async function createPanelWorld(container, onError, on
   container.replaceChildren(renderer.domElement)
   observer.observe(container)
   resize()
+
+  // Once the bot's server pack is known, repaint the atlas tiles it replaces.
+  // Geometry and UVs never change; only the painted pixels do.
+  repaintFromPack(paint, options.botId, signal).then((repainted) => {
+    if (repainted && !disposed) texture.needsUpdate = true
+  }).catch(() => {})
 
   function push(frame) {
     if (frame.type === 'camera') {

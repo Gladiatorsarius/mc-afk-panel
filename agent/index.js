@@ -13,6 +13,7 @@ const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
 const { createLiveView } = require('./live-view')
+const { createResourcePacks } = require('./resource-pack')
 const liveView = createLiveView()
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
@@ -270,6 +271,8 @@ function stateChanged() {
 
 const beforeConnect = qaAccountGuard(process.env.PANEL_QA_PRODUCTION_SOCKET)
 
+const resourcePacks = createResourcePacks({ dir: path.join(DATA_DIR, 'packs'), log })
+
 const botManager = new BotManager({
   state,
   saveNow,
@@ -279,7 +282,8 @@ const botManager = new BotManager({
   logChanged: botLogsChanged,
   inventoryReset: (data) => sseBroadcast('inventory-reset', data),
   redact,
-  beforeConnect
+  beforeConnect,
+  resourcePacks
 })
 
 const scripts = new ScriptManager({
@@ -982,6 +986,22 @@ async function route(req, res) {
 
     if (method === 'GET' && url.pathname === `/bots/${bot.id}/inventory`) {
       return sendJson(res, 200, botManager.inventory(bot))
+    }
+
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/resource-pack`) {
+      return sendJson(res, 200, resourcePacks.stateFor(bot.id))
+    }
+
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/blocks`) {
+      const counts = botManager.blocks(bot, Number(url.searchParams.get('radius') || 8))
+      if (!counts) return sendJson(res, 409, { error: 'the bot is not in a world yet' })
+      return sendJson(res, 200, counts)
+    }
+
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/items`) {
+      const items = botManager.items(bot)
+      if (!items) return sendJson(res, 409, { error: 'the bot is not in a world yet' })
+      return sendJson(res, 200, items)
     }
 
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {

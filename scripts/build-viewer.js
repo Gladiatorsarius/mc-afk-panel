@@ -79,11 +79,18 @@ async function writeNotices(metafile, outdir) {
 async function localArt(directory) {
   const atlas = await fs.readFile(path.join(directory, 'atlas.png'))
   const models = await fs.readFile(path.join(directory, 'models.json'))
+  // Optional: where each texture sits in the atlas, so the Live View can
+  // repaint tiles with a server pack's own art.
+  const textures = await fs.readFile(path.join(directory, 'textures.json')).catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  })
   const png = Buffer.from('89504e470d0a1a0a', 'hex')
   if (atlas.length < 24 || atlas.length > 4 * 1024 * 1024 || !atlas.subarray(0, 8).equals(png) ||
       ![atlas.readUInt32BE(16), atlas.readUInt32BE(20)].every(size => size > 0 && size <= 4096)) throw new Error('Expected a PNG atlas up to 4096x4096 and 4 MiB')
   if (models.length > 16 * 1024 * 1024 || !JSON.parse(models).missing_texture) throw new Error('Expected a model table with a missing_texture entry (up to 16 MiB)')
-  return { atlas, models }
+  if (textures && !JSON.parse(textures).textures) throw new Error('Expected a texture table next to the atlas')
+  return { atlas, models, textures }
 }
 
 async function buildViewer({ output = target, artDirectory } = {}) {
@@ -112,10 +119,12 @@ async function buildViewer({ output = target, artDirectory } = {}) {
     // minecraft-assets tables at build time and stay out of Git, the same way a
     // user-supplied pack does. Without that package the build falls back to the
     // flat placeholder palette.
-    const { atlas, models } = artDirectory ? await localArt(artDirectory)
+    const { atlas, models, textures } = artDirectory ? await localArt(artDirectory)
       : hasMinecraftAssets() ? await bakedMinecraftAssetsArt() : originalArt()
-    await Promise.all([fs.writeFile(path.join(outdir, 'atlas.png'), atlas), fs.writeFile(path.join(outdir, 'models.json'), models)])
-    const files = ['renderer.js', 'worker.js', 'models.json']
+    const written = [['atlas.png', atlas], ['models.json', models]]
+    if (textures) written.push(['textures.json', textures])
+    await Promise.all(written.map(([name, content]) => fs.writeFile(path.join(outdir, name), content)))
+    const files = ['renderer.js', 'worker.js', 'models.json', ...(textures ? ['textures.json'] : [])]
     await Promise.all(files.map(name => {
       const file = path.join(outdir, name)
       return pipeline(createReadStream(file), createGzip(), createWriteStream(`${file}.gz`))

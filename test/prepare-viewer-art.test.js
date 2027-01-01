@@ -6,7 +6,7 @@ const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
 const { PNG } = require('pngjs')
-const { prepareArt } = require('../scripts/prepare-viewer-art')
+const { prepareArt, emptyModel } = require('../scripts/prepare-viewer-art')
 const { buildViewer } = require('../scripts/build-viewer')
 const { cubeFromTemplate, shapeTexture } = require('../scripts/minecraft-assets-art')
 
@@ -50,9 +50,32 @@ test('local Java block art converts to the supported baked pair without a vanill
   assert.deepEqual(color(models.blue_wool.multipart[0].apply.model.textures.particle), [71, 98, 201, 255])
   assert.ok(models.missing_texture)
   assert.equal(models.stone, undefined)
+  // Air, light, barrier and friends are drawn as nothing. Baking them as a cube
+  // is what painted magenta over a decorated server's spawn.
+  for (const name of ['air', 'cave_air', 'void_air', 'light', 'barrier', 'structure_void']) {
+    assert.ok(models[name], `${name} should still have a model`)
+    for (const variant of Object.values(models[name].variants)) {
+      for (const part of Array.isArray(variant) ? variant : [variant]) assert.deepEqual(part.model.elements, [])
+    }
+  }
   await buildViewer({ output: path.join(root, 'viewer-assets'), artDirectory: output })
   assert.deepEqual(await readFile(path.join(root, 'viewer-assets', 'atlas.png')), await readFile(path.join(output, 'atlas.png')))
   await assert.rejects(prepareArt(assets, output), { code: 'EEXIST' })
+})
+
+test('stripping a model keeps the variant keys its block states ask for', () => {
+  const model = {
+    variants: {
+      'level=15,waterlogged=false': { model: { elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces: {} }] } },
+      'level=0,waterlogged=false': [{ model: { elements: [{ from: [0, 0, 0], to: [16, 16, 16], faces: {} }] } }]
+    }
+  }
+  const empty = emptyModel(model)
+  assert.deepEqual(Object.keys(empty.variants), Object.keys(model.variants))
+  assert.deepEqual(empty.variants['level=15,waterlogged=false'].model.elements, [])
+  assert.deepEqual(empty.variants['level=0,waterlogged=false'][0].model.elements, [])
+  // The source model is left alone for the caller that keeps using it.
+  assert.equal(model.variants['level=15,waterlogged=false'].model.elements.length, 1)
 })
 
 test('a block the packaged tables skip wears its own texture on the placeholder cube', () => {
