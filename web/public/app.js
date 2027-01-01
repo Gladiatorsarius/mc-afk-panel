@@ -1058,6 +1058,8 @@ function renderBots(list) {
     container.append(el('p', { class: 'muted', text: 'No bots yet.' }))
     return
   }
+  for (const id of [...selectedBots]) if (!list.some((bot) => bot.id === id)) selectedBots.delete(id)
+  renderSelection(list)
   for (const bot of list) {
     const account = accounts.find((item) => item.id === bot.accountId)
     const server = servers.find((item) => item.id === bot.serverId)
@@ -1067,12 +1069,19 @@ function renderBots(list) {
       (server ? server.name + ' (' + server.host + ':' + server.port + ')' : 'missing server')
     if (bot.status === 'online') detail += ' · online ' + formatDuration(bot.onlineSeconds || 0)
     if (bot.retryAt) detail += ' · retry in ' + Math.max(0, Math.ceil((bot.retryAt - Date.now()) / 1000)) + 's'
+    const pick = el('input', { type: 'checkbox', class: 'bot-select', 'data-bot-id': bot.id, 'aria-label': 'Select ' + bot.name })
+    pick.checked = selectedBots.has(bot.id)
+    pick.addEventListener('change', () => {
+      if (pick.checked) selectedBots.add(bot.id)
+      else selectedBots.delete(bot.id)
+      renderSelection(list)
+    })
     const info = el('button', { type: 'button', class: 'bot-open', 'aria-label': 'Open ' + bot.name }, [
       el('strong', { text: bot.name }),
       el('div', { class: 'muted small', text: detail })
     ])
     info.addEventListener('click', () => selectBot(bot.id))
-    const row = el('div', { class: 'row item' }, [info, status])
+    const row = el('div', { class: 'row item' }, [pick, info, status])
     if (bot.lastError) info.append(el('div', { class: 'error small', text: bot.lastError }))
     if (bot.status === 'needsLogin' && account) {
       const signIn = el('button', { type: 'button', class: 'ghost', text: 'Sign in' })
@@ -1229,10 +1238,37 @@ for (const button of document.querySelectorAll('[data-console-view]')) {
 
 document.addEventListener('visibilitychange', syncConsole)
 
-async function bulkAction(action) {
+const selectedBots = new Set()
+
+// The command target list is rebuilt on every refresh, so the "Selected bots"
+// entry is added here rather than in renderBots.
+function renderSelection(list) {
+  const count = selectedBots.size
+  $('selection-summary').textContent = count === 1 ? '1 bot selected' : count + ' bots selected'
+  for (const id of ['selection-summary', 'start-selected', 'stop-selected', 'clear-selection']) $(id).hidden = count === 0
+  const target = $('command-target')
+  let option = target.querySelector('option[value="__selected"]')
+  if (count) {
+    if (!option) {
+      option = el('option', { value: '__selected', text: '' })
+      target.prepend(option)
+    }
+    option.textContent = 'Selected bots (' + count + ')'
+    target.value = '__selected'
+  } else if (option) {
+    if (target.value === '__selected') target.value = ''
+    option.remove()
+  }
+  for (const pick of document.querySelectorAll('#bots-list .bot-select')) {
+    pick.checked = selectedBots.has(pick.dataset.botId)
+  }
+}
+
+async function bulkAction(action, ids) {
   showError($('bot-error'), '')
   try {
-    await api('/api/bots/' + action, { method: 'POST', body: '{}' })
+    const body = ids && ids.length ? { botIds: ids } : {}
+    await api('/api/bots/' + action, { method: 'POST', body: JSON.stringify(body) })
     await refresh()
   } catch (err) {
     showError($('bot-error'), err.message)
@@ -1241,15 +1277,22 @@ async function bulkAction(action) {
 
 $('start-all').addEventListener('click', () => bulkAction('start'))
 $('stop-all').addEventListener('click', () => bulkAction('stop'))
+$('start-selected').addEventListener('click', () => bulkAction('start', [...selectedBots]))
+$('stop-selected').addEventListener('click', () => bulkAction('stop', [...selectedBots]))
+$('clear-selection').addEventListener('click', () => {
+  selectedBots.clear()
+  renderSelection(bots)
+})
 
 $('command-form').addEventListener('submit', async (event) => {
   event.preventDefault()
   showError($('bot-error'), '')
+  const target = $('command-target').value
+  const body = target === '__selected'
+    ? { botIds: [...selectedBots], command: $('command-text').value }
+    : { botId: target || undefined, command: $('command-text').value }
   try {
-    await api('/api/bots/command', {
-      method: 'POST',
-      body: JSON.stringify({ botId: $('command-target').value || undefined, command: $('command-text').value })
-    })
+    await api('/api/bots/command', { method: 'POST', body: JSON.stringify(body) })
     $('command-text').value = ''
   } catch (err) {
     showError($('bot-error'), err.message)

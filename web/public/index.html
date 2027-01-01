@@ -117,7 +117,12 @@
               <div class="row bulk-actions">
                 <button id="start-all" type="button">Start all</button>
                 <button id="stop-all" type="button" class="danger">Stop all</button>
+                <button id="start-selected" type="button" hidden>Start selected</button>
+                <button id="stop-selected" type="button" class="danger" hidden>Stop selected</button>
+                <button id="clear-selection" type="button" class="ghost" hidden>Clear selection</button>
+                <span id="selection-summary" class="muted small" hidden></span>
               </div>
+              <p class="muted small">Tick bots in the list below to send a command or start and stop several at once.</p>
               <form id="command-form" class="row">
                 <select id="command-target" aria-label="Command target">
                   <option value="">All online bots</option>

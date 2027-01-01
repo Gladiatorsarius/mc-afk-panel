@@ -811,13 +811,22 @@ async function route(req, res) {
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
+      if (body.botIds !== undefined) {
+        if (!Array.isArray(body.botIds) || body.botIds.some((id) => typeof id !== 'string')) {
+          return sendJson(res, 400, { error: 'invalid botIds' })
+        }
+        const known = state.bots.filter((bot) => body.botIds.includes(bot.id))
+        if (known.length !== new Set(body.botIds).size) return sendJson(res, 404, { error: 'bot not found' })
+        if (body.console === true) return sendJson(res, 400, { error: 'Console commands must target one bot.' })
+      }
       if (body.botId && !state.bots.some((bot) => bot.id === body.botId)) {
         return sendJson(res, 404, { error: 'bot not found' })
       }
       if (body.console === true && !body.botId) return sendJson(res, 400, { error: 'Console commands must target one bot.' })
+      const targets = body.botIds !== undefined ? body.botIds : body.botId ? [body.botId] : null
       const sent = body.console === true
         ? await botManager.consoleCommand(state.bots.find((bot) => bot.id === body.botId), command)
-        : botManager.command(body.botId ? [body.botId] : null, command)
+        : botManager.command(targets, command)
       return sendJson(res, 200, { ok: true, sent })
     }
 
