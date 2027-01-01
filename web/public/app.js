@@ -291,6 +291,22 @@ function inventorySlot(index, item, options = {}) {
   return slot
 }
 
+// Inventory alerts come from the agent's own evaluation, so the panel shows
+// the same condition that was sent to the webhook.
+function showInventoryAlerts(state) {
+  const line = $('inventory-alerts')
+  const parts = []
+  if (state?.inventoryFull) parts.push('Inventory full: no free slot left for drops.')
+  if (Array.isArray(state?.lowDurability)) {
+    for (const entry of state.lowDurability.slice(0, 4)) {
+      parts.push(`${entry.name || 'Item'} at ${entry.percent}% durability`)
+    }
+  }
+  const text = parts.join(' · ')
+  line.hidden = !text
+  if (line.textContent !== text) line.textContent = text
+}
+
 function showInventory(snapshot) {
   const { status, slots, selectedHotbar } = snapshot
   const ready = status === 'ready' && Array.isArray(slots) && slots.length === 46
@@ -304,6 +320,7 @@ function showInventory(snapshot) {
   })[status] || 'Inventory is unavailable.'
   const note = $('inventory-status')
   if (note.textContent !== (ready ? '' : message)) note.textContent = ready ? '' : message
+  showInventoryAlerts(ready ? snapshot.alerts : null)
   if (!ready) hideItemTooltip()
   $('inventory-slots').replaceChildren(...(ready ? inventoryGroups.map(([title, indexes, labels]) => {
     const entries = indexes.map((index, i) => inventorySlot(index, slots[index], {

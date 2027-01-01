@@ -23,6 +23,11 @@ function itemSummary(item) {
     : []
   if (enchants.length) summary.enchants = enchants
   if (typeof item.customName === 'string' && item.customName) summary.customName = item.customName.slice(0, 100)
+  // Damage taken and the maximum let the panel warn before a tool breaks.
+  if (Number.isSafeInteger(item.maxDurability) && item.maxDurability > 0) {
+    const used = Number.isSafeInteger(item.durabilityUsed) ? item.durabilityUsed : 0
+    summary.durability = { used: Math.max(0, Math.min(item.maxDurability, used)), max: item.maxDurability }
+  }
   return summary
 }
 
@@ -104,4 +109,4 @@ function watchPlayerInventory(bot, onReset = () => {}) {
   }
 }
 
-module.exports = { VERSION, watchPlayerInventory }
+module.exports = { VERSION, PLAYER_SLOTS, MAIN_FIRST, MAIN_END, watchPlayerInventory }

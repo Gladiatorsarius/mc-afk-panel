@@ -31,6 +31,9 @@ async function createFixture() {
 
 async function main() {
   const { bot, client, outgoing, viewerResets, snapshot, full, set } = await createFixture()
+  // Items with a maximum durability carry the damage taken so the panel can
+  // warn before a tool breaks.
+  const dur = (name) => ({ used: 0, max: bot.registry.itemsByName[name].maxDurability })
   assert.deepEqual(snapshot(), { status: 'loading' })
   full(0, 46, { 0: ['oak_planks', 4], 1: ['oak_log'], 5: ['iron_helmet'], 8: ['iron_boots'], 9: ['cobblestone', 64], 36: ['iron_pickaxe'], 45: ['shield'] })
   client.emit('held_item_slot', { slot: 2 })
@@ -41,11 +44,11 @@ async function main() {
   assert.equal(data.selectedHotbar, 2)
   assert.deepEqual(data.slots[0], { name: 'Oak Planks', count: 4, id: 'oak_planks' })
   assert.deepEqual(data.slots[1], { name: 'Oak Log', count: 1, id: 'oak_log' })
-  assert.deepEqual(data.slots[5], { name: 'Iron Helmet', count: 1, id: 'iron_helmet' })
-  assert.deepEqual(data.slots[8], { name: 'Iron Boots', count: 1, id: 'iron_boots' })
+  assert.deepEqual(data.slots[5], { name: 'Iron Helmet', count: 1, id: 'iron_helmet', durability: dur('iron_helmet') })
+  assert.deepEqual(data.slots[8], { name: 'Iron Boots', count: 1, id: 'iron_boots', durability: dur('iron_boots') })
   assert.deepEqual(data.slots[9], { name: 'Cobblestone', count: 64, id: 'cobblestone' })
-  assert.deepEqual(data.slots[36], { name: 'Iron Pickaxe', count: 1, id: 'iron_pickaxe' })
-  assert.deepEqual(data.slots[45], { name: 'Shield', count: 1, id: 'shield' })
+  assert.deepEqual(data.slots[36], { name: 'Iron Pickaxe', count: 1, id: 'iron_pickaxe', durability: dur('iron_pickaxe') })
+  assert.deepEqual(data.slots[45], { name: 'Shield', count: 1, id: 'shield', durability: dur('shield') })
 
   // Generic 9x3 chest. Slots 0-26 are chest slots and must never leak into the
   // projection. Until the full menu sync, its preallocated empty slots are stale.
@@ -56,8 +59,8 @@ async function main() {
   full(4, 63, { 0: ['diamond', 64], 26: ['gold_ingot', 27], 27: ['bread', 3], 54: ['iron_pickaxe'] })
   assert.equal(window.listenerCount('updateSlot'), baseline + 1)
   assert.deepEqual(snapshot().slots[9], { name: 'Bread', count: 3, id: 'bread' })
-  assert.deepEqual(snapshot().slots[36], { name: 'Iron Pickaxe', count: 1, id: 'iron_pickaxe' })
-  assert.deepEqual(snapshot().slots[45], { name: 'Shield', count: 1, id: 'shield' })
+  assert.deepEqual(snapshot().slots[36], { name: 'Iron Pickaxe', count: 1, id: 'iron_pickaxe', durability: dur('iron_pickaxe') })
+  assert.deepEqual(snapshot().slots[45], { name: 'Shield', count: 1, id: 'shield', durability: dur('shield') })
   assert.ok(!snapshot().slots.some((stack) => ['Diamond', 'Gold Ingot'].includes(stack?.name)))
   set(4, 1, 'gold_ingot', 2)
   set(4, 27, 'bread', 5)

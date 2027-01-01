@@ -10,6 +10,7 @@ const { watchServerMenu } = require('./server-menu')
 const versions = require('./versions')
 const webhooks = require('./webhooks')
 const { watchPlayerInventory } = require('./inventory')
+const alerts = require('./alerts')
 
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
@@ -18,6 +19,9 @@ const CONNECT_TIMEOUT_MS = 75000
 const ONLINE_RESET_MS = 120000
 const DEFAULT_JOIN_DELAY_MS = 1500
 const ANTI_IDLE_LOOK_MS = 30000
+// Inventory conditions are re-checked on a timer so a full inventory or a
+// nearly broken tool reaches the webhook even with the panel closed.
+const ALERT_INTERVAL_MS = 5000
 const LOG_ENTRY_LIMIT = 100
 const LOG_TEXT_LIMIT = 4096
 const CONSOLE_CLOSE_SETTLE_MS = 2000
@@ -55,6 +59,8 @@ function chatKind(position, sender, component) {
 
 // Latest inventory snapshot per live client, filled by watchPlayerInventory.
 const inventorySnapshots = new WeakMap()
+// Latest inventory alert state per bot id, served to the panel.
+const alertStates = new Map()
 
 class NeedsLoginError extends Error {
   constructor() {
@@ -161,8 +167,9 @@ class BotManager {
 
   inventory(bot) {
     const rt = this.runtime(bot)
-    if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status }
-    return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status }
+    const alertsState = alertStates.get(bot.id) || null
+    if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status, alerts: alertsState }
+    return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status, alerts: alertsState }
   }
 
   addLog(bot, type, text, source = null) {
@@ -458,6 +465,16 @@ class BotManager {
       inventorySnapshots.set(client, watchPlayerInventory(client, () => {
         if (rt.bot === client) this.inventoryReset({ botId: bot.id })
       }))
+      if (rt.alertTimer) clearInterval(rt.alertTimer)
+      rt.alertTimer = setInterval(() => {
+        if (rt.bot !== client || rt.status !== 'online') return
+        const snapshot = inventorySnapshots.get(client)?.()
+        const next = alerts.evaluate(snapshot)
+        const previous = alertStates.get(bot.id) || null
+        alertStates.set(bot.id, next)
+        for (const change of alerts.transitions(previous, next)) this.notify(bot, change.event, change.detail)
+      }, ALERT_INTERVAL_MS)
+      rt.alertTimer.unref?.()
       watchServerMenu(client, version)
 
       // Every bot gets an error handler: one shared event loop means an
@@ -551,6 +568,11 @@ class BotManager {
         if (rt.connectionGeneration !== generation) return
         if (rt.bot === client) {
           rt.bot = null
+          if (rt.alertTimer) {
+            clearInterval(rt.alertTimer)
+            rt.alertTimer = null
+          }
+          alertStates.delete(bot.id)
           connectionEnded()
           this.inventoryReset({ botId: bot.id })
         }

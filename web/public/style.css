@@ -548,3 +548,13 @@ a { color: var(--accent); }
   .server-menu-slot.mc-slot { width: auto; aspect-ratio: 1; height: auto; }
   .mc-icon { width: 78%; height: 78%; }
 }
+
+.inventory-alerts {
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: 6px;
+  background: rgba(224, 178, 77, 0.12);
+  color: var(--warn);
+  font-size: 0.9rem;
+}
