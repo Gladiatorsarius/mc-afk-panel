@@ -23,8 +23,11 @@ const PORT = Number(process.env.PANEL_PORT || 3005)
 const SECURE = process.env.PANEL_SECURE === '1'
 const COOKIE = 'panel_session'
 const VIEWER_ASSETS = path.join(__dirname, 'viewer-assets')
+const PACKS_DIR = path.join(DATA_DIR, 'packs')
+const PACK_HASH = /^[0-9a-f]{40}$/
+const PACK_TEXTURE = /^[a-z0-9_.-]{1,120}\.png$/
 const VIEWER_TYPES = new Map([['renderer.js', 'application/javascript'], ['worker.js', 'application/javascript'],
-  ['models.json', 'application/json'], ['atlas.png', 'image/png'], ['third-party-notices.txt', 'text/plain']])
+  ['models.json', 'application/json'], ['textures.json', 'application/json'], ['atlas.png', 'image/png'], ['third-party-notices.txt', 'text/plain']])
 const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`, 'localhost', '127.0.0.1', '[::1]'])
 const ALLOWED_ORIGINS = new Set([`http://localhost:${PORT}`, `http://127.0.0.1:${PORT}`, `http://[::1]:${PORT}`])
 const PUBLIC_ORIGIN = process.env.PANEL_PUBLIC_ORIGIN || ''
@@ -421,6 +424,30 @@ app.get('/viewer-assets/:name', requireSession, requirePanelFetch, (req, res, ne
       res.status(404).json({ error: 'Live View assets not installed' })
     } else next(error)
   })
+})
+
+// The block textures of the resource pack the game server pushes to its own
+// clients. Content-addressed, behind the panel session, and never listed.
+app.get('/packs/:hash/manifest.json', requireSession, requirePanelFetch, (req, res) => {
+  if (!PACK_HASH.test(req.params.hash)) return res.sendStatus(404)
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+  res.sendFile(path.join(PACKS_DIR, req.params.hash, 'manifest.json'), error => {
+    if (!error) return
+    if (res.headersSent) res.destroy()
+    else res.status(404).json({ error: 'No such resource pack' })
+  })
+})
+
+app.get('/packs/:hash/textures/block/:name', requireSession, requirePanelFetch, (req, res) => {
+  if (!PACK_HASH.test(req.params.hash) || !PACK_TEXTURE.test(req.params.name)) return res.sendStatus(404)
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.sendFile(path.join(PACKS_DIR, req.params.hash, 'textures', 'block', req.params.name),
+    { headers: { 'Content-Type': 'image/png' } }, error => {
+      if (!error) return
+      if (res.headersSent) res.destroy()
+      else res.status(404).json({ error: 'No such pack texture' })
+    })
 })
 
 app.get(/^\/api\/events$/, requirePassiveSession, (req, res) => proxy(req, res, '/events'))

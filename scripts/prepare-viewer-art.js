@@ -66,9 +66,11 @@ function atlasFor(files) {
       }
     }
     // Sample at pixel centers so a face edge does not read from the next tile.
-    textures[name] = { u: (x + .5) / side, v: (y + .5) / side, su: (TILE - 1) / side, sv: (TILE - 1) / side }
+    // x/y are the tile's top-left pixel: the Live View uses them to repaint a
+    // tile with the game server's own texture for that name.
+    textures[name] = { u: (x + .5) / side, v: (y + .5) / side, su: (TILE - 1) / side, sv: (TILE - 1) / side, x, y }
   }
-  return { image: PNG.sync.write(png), json: { textures } }
+  return { image: PNG.sync.write(png), json: { side, tile: TILE, textures } }
 }
 
 // Flatten parents and check indirections before handing models to the pinned
@@ -134,13 +136,15 @@ function bakeArt({ states, models: sourceModels, textures: textureFiles }) {
   if (Object.keys(baked).length < 2) throw new Error('No compatible block models found')
   const modelJson = JSON.stringify(baked)
   if (Buffer.byteLength(modelJson) > 16 * 1024 * 1024 || atlas.image.length > 4 * 1024 * 1024) throw new Error('Prepared art exceeds the Live View size limit')
-  return { image: atlas.image, models: modelJson, converted: Object.keys(baked).length - 1, skipped, textures: atlas.json.textures }
+  return { image: atlas.image, models: modelJson, converted: Object.keys(baked).length - 1, skipped, textures: atlas.json.textures, side: atlas.json.side }
 }
 
 async function writeArt(art, output) {
   await fs.mkdir(output)
+  const files = [['atlas.png', art.image], ['models.json', art.models]]
+  if (art.textures && art.side) files.push(['textures.json', JSON.stringify({ side: art.side, tile: TILE, textures: art.textures })])
   try {
-    await Promise.all([fs.writeFile(path.join(output, 'atlas.png'), art.image), fs.writeFile(path.join(output, 'models.json'), art.models)])
+    await Promise.all(files.map(([name, content]) => fs.writeFile(path.join(output, name), content)))
   } catch (error) {
     await fs.rm(output, { recursive: true, force: true })
     throw error
@@ -170,4 +174,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { prepareArt, bakeArt, writeArt }
+module.exports = { prepareArt, bakeArt, writeArt, TILE }
