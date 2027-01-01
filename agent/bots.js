@@ -39,6 +39,13 @@ function chatSender(sender) {
   return /^[0-9a-f]{32}$/.test(uuid) && !/^0+$/.test(uuid) ? uuid : null
 }
 
+// The bot's own chat arrives on the same event; saved history is incoming only.
+function isOwnChat(client, sender) {
+  const ownId = client.player?.uuid || client._client?.uuid
+  if (typeof sender !== 'string' || typeof ownId !== 'string') return false
+  return sender.replaceAll('-', '').toLowerCase() === ownId.replaceAll('-', '').toLowerCase()
+}
+
 function triggerChat(client, sender, identity, text) {
   if (identity && identity === (chatSender(client.player?.uuid) ?? chatSender(client._client?.uuid))) return null
   const roster = client.uuidToUsername
@@ -97,7 +104,7 @@ function sameAddress(a, b) {
 }
 
 class BotManager {
-  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, inventoryReset = () => {}, redact = String, beforeConnect }) {
+  constructor({ state, saveNow, save, changed, log, logChanged = () => {}, inventoryReset = () => {}, redact = String, beforeConnect, archiveChat }) {
     this.state = state
     this.saveNow = saveNow
     this.save = save
@@ -107,6 +114,7 @@ class BotManager {
     this.inventoryReset = inventoryReset
     this.redact = redact
     this.beforeConnect = beforeConnect
+    this.archiveChat = archiveChat
     this.runtimes = new Map()
     this.shuttingDown = false
     this.scripts = null
@@ -508,6 +516,12 @@ class BotManager {
           if (event) this.scripts.receiveTrigger(bot, generation, event)
         }
         if (text) this.scripts?.noteChatLine?.(bot, generation, text)
+        // Archive the same rendered line the console shows, from this handler: it is the one
+        // that normalises and joins the packet, so a second listener would store fragments.
+        if (text && this.archiveChat && bot.settings.saveChatHistory === true &&
+            (position === 'chat' || position === 'system') && !isOwnChat(client, sender)) {
+          this.archiveChat(bot.id, text)
+        }
         this.addLog(bot, chatKind(position, identity, displayed), text, source)
       })
 
