@@ -53,7 +53,7 @@ function testMigration() {
     bots: [{ id: 'one' }, { id: 'two' }]
   }
   migrateBotSettings(state)
-  assert.equal(state.version, 4)
+  assert.equal(state.version, STATE_VERSION)
   assert.deepEqual(state.settings, { staggerMs: 3456 })
   for (const bot of state.bots) {
     assert.equal(bot.settings.joinDelayMs, 2500)
@@ -73,6 +73,8 @@ function testMigration() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+    alertFreeSlots: 1,
+    alertDurabilityPercent: 15,
     version: null
   })
 

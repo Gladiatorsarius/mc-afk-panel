@@ -1,6 +1,6 @@
 'use strict'
 
-const STATE_VERSION = 4
+const STATE_VERSION = 5
 
 function defaultBotSettings() {
   return {
@@ -8,6 +8,8 @@ function defaultBotSettings() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+    alertFreeSlots: 1,
+    alertDurabilityPercent: 15,
     version: null
   }
 }
@@ -31,6 +33,10 @@ function migrateBotSettings(state) {
       antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
+      alertFreeSlots: Number.isInteger(current.alertFreeSlots) ? current.alertFreeSlots :
+        (Number.isInteger(legacy.alertFreeSlots) ? legacy.alertFreeSlots : defaults.alertFreeSlots),
+      alertDurabilityPercent: Number.isInteger(current.alertDurabilityPercent) ? current.alertDurabilityPercent :
+        (Number.isInteger(legacy.alertDurabilityPercent) ? legacy.alertDurabilityPercent : defaults.alertDurabilityPercent),
       version: current.version !== undefined ? current.version : defaults.version
     }
     delete bot.settings.detailedLogs

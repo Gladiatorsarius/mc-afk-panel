@@ -896,7 +896,7 @@ async function route(req, res) {
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
-      let joinCommand, joinDelayMs, extraCommands, webhookUrl, version
+      let joinCommand, joinDelayMs, extraCommands, webhookUrl, version, alertFreeSlots, alertDurabilityPercent
       try {
         joinCommand = cleanCommand(body.joinCommand)
         joinDelayMs = body.joinDelayMs
@@ -917,6 +917,14 @@ async function route(req, res) {
         webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
         if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
         if (webhookUrl) webhooks.validateUrl(webhookUrl)
+        alertFreeSlots = body.alertFreeSlots === undefined ? 1 : body.alertFreeSlots
+        if (!Number.isInteger(alertFreeSlots) || alertFreeSlots < 0 || alertFreeSlots > 36) {
+          throw new Error('alertFreeSlots must be an integer from 0 to 36')
+        }
+        alertDurabilityPercent = body.alertDurabilityPercent === undefined ? 15 : body.alertDurabilityPercent
+        if (!Number.isInteger(alertDurabilityPercent) || alertDurabilityPercent < 1 || alertDurabilityPercent > 100) {
+          throw new Error('alertDurabilityPercent must be an integer from 1 to 100')
+        }
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
@@ -928,6 +936,8 @@ async function route(req, res) {
         extraCommands,
         antiIdle: body.antiIdle,
         webhookUrl,
+        alertFreeSlots,
+        alertDurabilityPercent,
         version
       }
       const saved = saveNow()

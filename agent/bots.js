@@ -469,7 +469,10 @@ class BotManager {
       rt.alertTimer = setInterval(() => {
         if (rt.bot !== client || rt.status !== 'online') return
         const snapshot = inventorySnapshots.get(client)?.()
-        const next = alerts.evaluate(snapshot)
+        const next = alerts.evaluate(snapshot, {
+          minFreeSlots: bot.settings.alertFreeSlots,
+          lowDurabilityRatio: bot.settings.alertDurabilityPercent / 100
+        })
         const previous = alertStates.get(bot.id) || null
         alertStates.set(bot.id, next)
         for (const change of alerts.transitions(previous, next)) this.notify(bot, change.event, change.detail)

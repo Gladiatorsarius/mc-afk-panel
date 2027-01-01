@@ -170,7 +170,8 @@ async function testNewerStateWritesBlocked() {
   const control = path.join(dataDir, 'control')
   fs.mkdirSync(control)
   const future = {
-    version: 5,
+    // One past whatever this agent writes, so the read-only guard is exercised.
+    version: require('../agent/bot-settings').STATE_VERSION + 1,
     settings: { staggerMs: 4321, futureGlobal: { keep: true } },
     accounts: [],
     servers: [{ id: 'future-server', host: '127.0.0.1', port: 25565, favoriteCommands: ['/future'] }],
@@ -305,7 +306,7 @@ async function testPanel() {
     const offlineInventory = await request({ port, path: inventoryPath, cookie: cookieA })
     assert.equal(offlineInventory.status, 200)
     assert.equal(offlineInventory.headers['cache-control'], 'no-store')
-    assert.deepEqual(offlineInventory.data, { status: 'offline', botStatus: 'offline' })
+    assert.deepEqual(offlineInventory.data, { status: 'offline', botStatus: 'offline', alerts: null })
     assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, headers: { origin: 'https://cross-origin.invalid' } })).status, 403)
     assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, headers: { host: 'not-local.invalid' } })).status, 403)
     assert.equal((await request({ port, path: '/api/bots/no-such-bot/inventory', cookie: cookieA })).status, 404)
@@ -480,11 +481,11 @@ async function testPanel() {
     assert.doesNotMatch(JSON.stringify(eventsA.events), /FAKE_COMMAND_LOG_CONTENT/)
     assert.doesNotMatch(agent.output(), /FAKE_COMMAND_LOG_CONTENT/)
     assert.doesNotMatch(fs.readFileSync(stateFile, 'utf8'), /FAKE_COMMAND_LOG_CONTENT/)
-    assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'unsupported', botStatus: 'online' })
+    assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'unsupported', botStatus: 'online', alerts: null })
     const stop = await request({ port, path: '/api/bots/bot/stop', method: 'POST', cookie: cookieA, body: {} })
     assert.equal(stop.status, 200, stop.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
-    assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'offline', botStatus: 'offline' })
+    assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'offline', botStatus: 'offline', alerts: null })
     await waitFor(() => eventsA.events.some((event) => event.type === 'inventory-reset' && event.data.botId === 'bot'), 'inventory clear event missing')
 
     // Drive the real agent scheduler through the authenticated web proxy with a test-only clock and fake bot.

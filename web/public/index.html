@@ -283,6 +283,12 @@
                     <button id="test-webhook" type="button" class="ghost">Send test</button>
                   </div>
                 </div>
+                <div class="setting-field">
+                  <label for="alert-free-slots">Inventory alert: warn when fewer than this many slots are free</label>
+                  <input id="alert-free-slots" type="number" min="0" max="36" step="1" value="1">
+                  <label for="alert-durability">Durability alert: warn when a tool has less than this much durability left (%)</label>
+                  <input id="alert-durability" type="number" min="1" max="100" step="1" value="15">
+                </div>
                 <div class="settings-footer">
                   <p class="muted">Anti-idle applies immediately. A different Minecraft version reconnects this bot with it. Other join settings apply on the next join or reconnect.</p>
                   <button type="submit">Save bot settings</button>

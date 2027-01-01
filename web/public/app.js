@@ -725,6 +725,8 @@ function renderSettings(bot) {
   $('anti-idle').checked = settings.antiIdle
   $('webhook-enabled').checked = !!settings.webhookUrl
   $('webhook-url').value = settings.webhookUrl
+  $('alert-free-slots').value = Number.isInteger(settings.alertFreeSlots) ? settings.alertFreeSlots : 1
+  $('alert-durability').value = Number.isInteger(settings.alertDurabilityPercent) ? settings.alertDurabilityPercent : 15
   toggleSettingFields()
 }
 
@@ -753,7 +755,9 @@ $('settings-form').addEventListener('submit', async (event) => {
         joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
         extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
         antiIdle: $('anti-idle').checked,
-        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
+        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : '',
+        alertFreeSlots: Number($('alert-free-slots').value),
+        alertDurabilityPercent: Number($('alert-durability').value)
       })
     })
     if (!saveReplyMatches(save, selectedBotId, settingsEditRevision)) return
