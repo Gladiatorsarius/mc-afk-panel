@@ -6,3 +6,5 @@ data/
 
 /.panel-qa.json
 web/item-assets/
+web/viewer-assets/
+web/.viewer-assets-*/

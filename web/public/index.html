@@ -157,6 +157,7 @@
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
               <button id="inventory-tab" type="button" class="tab" data-bot-tab="inventory" role="tab" aria-selected="false" aria-controls="bot-tab-inventory">Inventory</button>
               <button type="button" class="tab" data-bot-tab="menu" role="tab" aria-selected="false" aria-controls="bot-tab-menu">Server menu</button>
+              <button type="button" class="tab" id="live-view-tab" data-bot-tab="live-view" role="tab" aria-selected="false" aria-controls="bot-tab-live-view">Live View</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
 
@@ -251,6 +252,22 @@
                 </details>
               </div>
               <p id="server-menu-feedback" class="muted small" role="status"></p>
+            </section>
+
+            <section id="bot-tab-live-view" class="card tab-panel" role="tabpanel" aria-labelledby="live-view-tab" hidden>
+              <div class="live-view-header">
+                <div><h3>Live View</h3><p class="muted small">First-person · Read-only</p></div>
+                <button id="live-view-toggle" type="button">Start viewing</button>
+              </div>
+              <div class="live-view-stage">
+                <div id="live-view-canvas" hidden></div>
+                <div id="live-view-placeholder" class="live-view-placeholder">
+                  <svg viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m28 5 20 11v24L28 51 8 40V16Zm0 22L8 16m20 11 20-11M28 27v24M18 10.5l20 11v12m-30-5.5 20 11 20-11"/></svg>
+                  <strong id="live-view-status" role="status">Live View is off</strong>
+                  <span id="live-view-detail">Start viewing to see the area around this bot.</span>
+                </div>
+              </div>
+              <p class="live-view-footer"><span>Pauses when you leave this tab.</span><span>First target: Minecraft Java 1.21.8</span></p>
             </section>
 
             <section id="bot-tab-settings" class="tab-panel" role="tabpanel" hidden>
@@ -409,6 +426,7 @@
   <script src="/schedules.js"></script>
   <script src="/script-triggers.js"></script>
   <script src="/server-menu.js"></script>
+  <script src="/live-view.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

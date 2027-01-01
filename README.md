@@ -1,6 +1,6 @@
 # mc-panel
 
-Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No database, Docker, Bedrock, live view, map, or per-bot workers. Only the optional Scripts runner needs a native guard build.
+Self-hosted Minecraft Java AFK bot panel: a small web UI, one Node agent process for all bots, and two systemd user services. No database, Docker, Bedrock, map, or per-bot workers. The optional Live View is rendered in your browser. Only the optional Scripts runner needs a native guard build.
 
 See [PLAN.md](PLAN.md) for the locked architecture and phase plan, and `reports/` for verification evidence and unverified items.
 
@@ -91,6 +91,34 @@ The full Scripts test starts an isolated copy of the checked-in panel unit with 
    from the `minecraft-assets` development dependency into the generated `web/item-assets/` directory, which
    stays out of Git; without it the slots show the item's initials). Then open a bot's **Server menu** tab to see
    the menu that its server has already opened. On Java 1.21.8, chest-style windows (including lobby selectors), 3×3 dispensers, hoppers, and shulker boxes let you tap a slot to send a normal left-click. Slots are drawn like a Minecraft chest with the real item icons, and hovering or tapping one shows its name, count and enchantments. The panel shows the carried stack and keeps player slots in a separate section. The tab does not open menus or run scripts, and "Click sent" is not an acceptance message from the Minecraft server. Use it only on servers that permit bots.
+
+### Optional browser Live View
+
+Select a bot, open **Live View**, then choose **Start viewing**. The preview targets Minecraft Java **1.21.8** using Prismarine Viewer's block mesher. It shows nearby loaded blocks from the bot's point of view, not the actual game screen, entities, or custom resource packs. Newer blocks missing from the chosen art use a placeholder cube: when the packaged tables have no model for a block but the atlas carries a texture for it, that texture is drawn on the cube, so pale oak and other recent families look like themselves instead of the magenta missing-texture tile. A shape block takes the material of the family it belongs to (pale oak stairs use the pale oak planks texture), and a block with no texture at all keeps the placeholder. The authenticated stream contains the whole nearby block snapshot needed to reconstruct the scene, including blocks outside the camera's view; it omits block entities and light arrays. Other versions, including 26.1.2, are not enabled.
+
+The optional build uses the real Minecraft block textures and block shapes: it bakes them from the
+`minecraft-assets` development dependency at build time, so the art lands in the generated
+`web/viewer-assets/` directory and never in Git. Build it with Node 22 before starting or restarting the
+web service:
+
+```sh
+npm ci
+npm run build:viewer
+npm prune --omit=dev
+```
+
+Normal panel use can still install with `npm ci --omit=dev`. To use your own permitted art, run `npm run build:viewer -- /path/to/local-viewer-art` before pruning. That directory must contain an already baked Prismarine Viewer `models.json` and matching `atlas.png`; a normal Java resource-pack ZIP is not accepted. Keep these files outside Git. A default rebuild replaces any old custom pack with the packaged textures. On a storage-limited VPS, build in a separate checkout or machine and copy only the generated `web/viewer-assets/` directory. See the [browser dependency notices](web/viewer/THIRD-PARTY-NOTICES.txt). The tab uses the existing authenticated SSH-forwarded panel, has no game controls, and does not open another port. One viewer can stream at a time across the panel, within one chunk of the bot on each horizontal axis. Leaving the panel tab, hiding the browser tab, or signing out stops the stream; select **Start viewing** again when you return. If the bot reconnects or changes dimensions with the viewer open, the scene loads a fresh snapshot.
+
+#### Prepare a local textured view
+
+If you already have an unpacked Minecraft Java **1.21.8** `assets/minecraft` directory that you have permission to use, convert its block art locally and build with the output:
+
+```sh
+npm run prepare:viewer-art -- /path/to/unpacked/assets/minecraft /path/to/new-local-viewer-art
+npm run build:viewer -- /path/to/new-local-viewer-art
+```
+
+Use a new output directory outside Git. The preparation step does not download or extract game files, install ZIPs, or upload anything. It reads the normal `blockstates`, `models/block`, and `textures/block` directories, bakes the static block models and textures, and uses the first frame of vertical texture strips. Unsupported blocks such as custom namespaced models may use a placeholder. It does not add animated textures, shaders, entity art, or controls. Use ordinary original colors if you do not have compatible art you can use.
 
 Every bot has its own optional settings: 1.5 s join delay, no extra commands, physics off, and no webhooks by default. Changing settings does not require a web restart; anti-idle applies immediately, a different Minecraft version reconnects that bot at once, and the other join settings apply on the next join or reconnect.
 
