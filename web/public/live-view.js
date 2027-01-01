@@ -8,6 +8,8 @@ function createLiveViewUi({ onUnauthorized }) {
   const placeholder = document.getElementById('live-view-placeholder')
   const status = document.getElementById('live-view-status')
   const detail = document.getElementById('live-view-detail')
+  const controls = document.getElementById('live-view-controls')
+  const controlStatus = document.getElementById('live-view-control-status')
   let botId = null
   let active = null
   let bundle = null
@@ -34,6 +36,8 @@ function createLiveViewUi({ onUnauthorized }) {
       release(run)
     }
     toggle.textContent = 'Start viewing'
+    controls.hidden = true
+    controlStatus.textContent = ''
     announce(title, text)
   }
 
@@ -116,6 +120,7 @@ function createLiveViewUi({ onUnauthorized }) {
           if (end > 1024 * 1024) throw new Error('World frame exceeds limit')
           const frame = JSON.parse(buffer.slice(0, end))
           buffer = buffer.slice(end + 1)
+          if (frame.type === 'camera') run.camera = { yaw: frame.yaw, pitch: frame.pitch }
           if (frame.type === 'reset') {
             ready = frame.status === 'ready'
             if (frame.status === 'unsupported') return stop('This Minecraft version is not supported', `This preview targets 1.21.8. The bot is using ${frame.version}.`)
@@ -134,12 +139,42 @@ function createLiveViewUi({ onUnauthorized }) {
     if (!request.signal.aborted) retry(run)
   }
 
+  async function sendControl(action, extra = {}) {
+    if (!botId) return
+    controlStatus.textContent = 'Sending…'
+    const labels = { walk: 'Stepped forward.', jump: 'Jumped.', look: 'Turned.', stop: 'Stopped.' }
+    try {
+      const response = await fetch(`/api/bots/${encodeURIComponent(botId)}/control`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(Object.assign({ action }, extra))
+      })
+      const data = await response.json().catch(() => ({}))
+      controlStatus.textContent = data.error || labels[action] || 'Done.'
+    } catch {
+      controlStatus.textContent = 'Could not reach the bot.'
+    }
+  }
+
+  for (const button of document.querySelectorAll('[data-view-move]')) {
+    button.addEventListener('click', () => {
+      const move = button.dataset.viewMove
+      if (move === 'forward') return sendControl('walk')
+      if (move === 'jump' || move === 'stop') return sendControl(move)
+      const camera = active?.camera
+      const yaw = (camera ? camera.yaw : 0) + (move === 'left' ? Math.PI / 4 : -Math.PI / 4)
+      sendControl('look', { yaw, pitch: camera ? camera.pitch : 0 })
+    })
+  }
+
   toggle.addEventListener('click', () => {
     if (active) return stop()
     if (!botId || document.hidden) return
     const run = { id: botId, retries: 0 }
     active = run
     toggle.textContent = 'Stop viewing'
+    controls.hidden = false
+    controlStatus.textContent = ''
     announce('Starting Live View…')
     connect(run)
   })

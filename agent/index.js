@@ -13,7 +13,9 @@ const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
 const { createLiveView } = require('./live-view')
+const { createControls } = require('./live-view-control')
 const liveView = createLiveView()
+const liveControls = createControls()
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -905,6 +907,15 @@ async function route(req, res) {
         return runtime.status === 'online' ? runtime.bot : null
       })) return sendJson(res, 409, { error: 'Another tab is using Live View' })
       return
+    }
+
+    if (parts.length === 3 && parts[2] === 'control' && method === 'POST') {
+      const body = await readJson(req)
+      if (!state.bots.includes(bot)) return sendJson(res, 404, { error: 'bot not found' })
+      const runtime = botManager.runtime(bot)
+      if (runtime.status !== 'online' || !runtime.bot) return sendJson(res, 409, { error: 'The bot is offline.' })
+      const result = liveControls.apply(bot.id, runtime.bot, body?.action, body || {})
+      return sendJson(res, result.error ? 400 : 200, result)
     }
 
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {

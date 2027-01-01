@@ -267,6 +267,14 @@
                   <span id="live-view-detail">Start viewing to see the area around this bot.</span>
                 </div>
               </div>
+              <div id="live-view-controls" class="live-view-controls" hidden>
+                <button type="button" data-view-move="forward">Step forward</button>
+                <button type="button" data-view-move="jump">Jump</button>
+                <button type="button" data-view-move="left">Turn left</button>
+                <button type="button" data-view-move="right">Turn right</button>
+                <button type="button" data-view-move="stop" class="ghost">Stop</button>
+                <p id="live-view-control-status" class="muted small" role="status"></p>
+              </div>
               <p class="live-view-footer"><span>Pauses when you leave this tab.</span><span>First target: Minecraft Java 1.21.8</span></p>
             </section>
 

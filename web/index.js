@@ -402,6 +402,10 @@ app.get('/api/bots/:id/live-view', requireSession, requirePanelFetch, (req, res)
   proxy(req, res, `/bots/${req.params.id}/live-view`, true)
 })
 
+app.post('/api/bots/:id/control', requireJson, requireSession, requirePanelFetch, (req, res) => {
+  proxy(req, res, `/bots/${req.params.id}/control`)
+})
+
 app.get('/viewer-assets/:name', requireSession, requirePanelFetch, (req, res, next) => {
   const type = VIEWER_TYPES.get(req.params.name)
   if (!type) return res.sendStatus(404)
