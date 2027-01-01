@@ -519,7 +519,7 @@ class BotManager {
         if (typeof sender === 'string' && typeof ownId === 'string' &&
             sender.replaceAll('-', '').toLowerCase() === ownId.replaceAll('-', '').toLowerCase()) return
         let text
-        try { text = (message.unsigned || message).toString() } catch { return }
+        try { text = renderChatText(message?.unsigned ?? message, client.registry?.language).text } catch { return }
         this.archiveChat(bot.id, text)
       })
 
