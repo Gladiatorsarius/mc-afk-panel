@@ -172,7 +172,7 @@ function delay(ms) {
 // must be bound to the inventory state the panel was looking at.
 function admit(client, runtime, token) {
   const view = client ? views.get(client) : null
-  if (!view) return { error: 'Inventory controls are available on Java 1.21.8.' }
+  if (!view || client.version !== VERSION) return { error: 'Inventory controls are available on Java 1.21.8.' }
   if (client.currentWindow) return { error: 'A server menu is open. Move items in the Server menu tab instead.' }
   if (runtime.scriptRun || runtime.scriptReservation || runtime.manualMenuClick === client || runtime.manualInventoryClick === client) {
     return { error: 'The bot is busy with a script or another click. Try again when it finishes.' }
