@@ -10,6 +10,10 @@ function createLiveViewUi({ onUnauthorized }) {
   const detail = document.getElementById('live-view-detail')
   const controls = document.getElementById('live-view-controls')
   const controlStatus = document.getElementById('live-view-control-status')
+  const inventoryButton = document.getElementById('live-view-inventory')
+  const inventoryDrawer = document.getElementById('live-view-inventory-drawer')
+  const inventoryClose = document.getElementById('live-view-inventory-close')
+  const inventoryRefresh = document.getElementById('live-view-inventory-refresh')
   let botId = null
   let active = null
   let bundle = null
@@ -37,6 +41,7 @@ function createLiveViewUi({ onUnauthorized }) {
     }
     toggle.textContent = 'Start viewing'
     controls.hidden = true
+    setInventory(false)
     controlStatus.textContent = ''
     announce(title, text)
   }
@@ -138,6 +143,18 @@ function createLiveViewUi({ onUnauthorized }) {
     }
     if (!request.signal.aborted) retry(run)
   }
+
+  // The drawer itself is rendered by the panel script, which owns the inventory
+  // renderer; the live view only opens and closes it.
+  function setInventory(open) {
+    if (!inventoryDrawer) return
+    inventoryDrawer.hidden = !open
+    if (open) document.dispatchEvent(new CustomEvent('panel:live-view-inventory', { detail: { open: true } }))
+  }
+
+  inventoryButton?.addEventListener('click', () => setInventory(inventoryDrawer.hidden))
+  inventoryClose?.addEventListener('click', () => setInventory(false))
+  inventoryRefresh?.addEventListener('click', () => setInventory(true))
 
   async function sendControl(action, extra = {}) {
     if (!botId) return

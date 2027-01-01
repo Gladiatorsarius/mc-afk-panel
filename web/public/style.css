@@ -573,3 +573,16 @@ a { color: var(--accent); }
   margin-top: .75rem;
 }
 .live-view-controls p { margin: 0 0 0 .25rem; }
+
+.live-view-inventory {
+  margin-top: .75rem;
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+}
+.live-view-inventory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}

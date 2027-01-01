@@ -273,7 +273,19 @@
                 <button type="button" data-view-move="left">Turn left</button>
                 <button type="button" data-view-move="right">Turn right</button>
                 <button type="button" data-view-move="stop" class="ghost">Stop</button>
+                <button type="button" id="live-view-inventory" class="ghost">Inventory</button>
                 <p id="live-view-control-status" class="muted small" role="status"></p>
+              </div>
+              <div id="live-view-inventory-drawer" class="live-view-inventory" hidden>
+                <div class="live-view-inventory-head">
+                  <strong>Inventory</strong>
+                  <span class="row">
+                    <button type="button" id="live-view-inventory-refresh" class="ghost">Refresh</button>
+                    <button type="button" id="live-view-inventory-close" class="ghost">Close</button>
+                  </span>
+                </div>
+                <p id="live-view-inventory-status" class="muted small" role="status"></p>
+                <div id="live-view-inventory-slots"></div>
               </div>
               <p class="live-view-footer"><span>Pauses when you leave this tab.</span><span>First target: Minecraft Java 1.21.8</span></p>
             </section>
