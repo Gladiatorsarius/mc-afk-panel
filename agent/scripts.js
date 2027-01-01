@@ -610,7 +610,7 @@ class ScriptManager {
           this.stopRepeat(botId, scriptId)
           continue
         }
-        if (!indexed || rt.startupGeneration !== rt.connectionGeneration || rt.manualMenuClick === rt.bot) continue
+        if (!indexed || rt.startupGeneration !== rt.connectionGeneration || rt.manualMenuClick === rt.bot || rt.manualInventoryClick === rt.bot) continue
         const failed = (err) => {
           if (err.status === 409 || err.status === 429) return // Skip busy ticks; never catch up.
           this.stopRepeat(botId, scriptId)
@@ -837,6 +837,7 @@ class ScriptManager {
     }
     if (rt.status !== 'online' || !rt.bot) throw conflictError('bot is not online')
     if (rt.manualMenuClick === rt.bot) throw conflictError('this bot is waiting for a manual menu click to finish')
+    if (rt.manualInventoryClick === rt.bot) throw conflictError('this bot is waiting for a manual inventory click to finish')
     if (rt.startupGeneration !== rt.connectionGeneration) throw conflictError('bot is still running startup commands')
     if (this.runnerSlotsTaken(claim) >= this.maxConcurrent) throw httpError(429, 'too many script runs are active')
 

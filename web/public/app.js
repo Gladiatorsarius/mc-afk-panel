@@ -214,13 +214,18 @@ $('back-to-bots').addEventListener('click', () => {
 
 // ---- inventory -------------------------------------------------------------
 
-// Minecraft 1.21.8 window 0 indices. Keep slot order even when a slot is empty.
-const inventoryGroups = [
-  ['Equipment', [5, 6, 7, 8, 45], ['Head', 'Chest', 'Legs', 'Feet', 'Offhand']],
-  ['Hotbar', Array.from({ length: 9 }, (_, i) => i + 36)],
-  ['Backpack', Array.from({ length: 27 }, (_, i) => i + 9)],
-  ['Crafting', [1, 2, 3, 4, 0], ['1', '2', '3', '4', 'Output']]
-]
+// Minecraft 1.21.8 window 0 indices, arranged the way the vanilla player
+// inventory screen arranges them: armor column and the player, the offhand
+// slot, the 2x2 crafting grid with its result, then the main grid and hotbar.
+const inventoryLayout = {
+  armor: [5, 6, 7, 8],
+  armorLabels: ['Helmet', 'Chestplate', 'Leggings', 'Boots'],
+  crafting: [1, 2, 3, 4],
+  result: 0,
+  offhand: 45,
+  main: Array.from({ length: 27 }, (_, i) => i + 9),
+  hotbar: Array.from({ length: 9 }, (_, i) => i + 36)
+}
 
 // Enchantment ids are sent by the agent; the readable name is what Minecraft
 // shows in a tooltip.
@@ -260,13 +265,19 @@ function showItemTooltip(item, anchor, pointer) {
   tooltip.style.top = `${Math.max(6, Math.min(y, window.innerHeight - height - 6))}px`
 }
 
+function itemName(item) {
+  return item.customName || item.name
+}
+
+// One slot of the vanilla inventory. Every slot is a button: a click picks a
+// stack up onto the cursor, the next click places, swaps or merges it.
 function inventorySlot(index, item, options = {}) {
-  const selected = options.selected
-  const label = options.label || String((index % 9) + 1)
-  const slot = el('li', {
-    class: 'mc-slot' + (selected ? ' selected' : ''),
-    tabindex: item ? '0' : '-1',
-    'aria-label': item ? `${item.name}${item.count > 1 ? ` x${item.count}` : ''}` : 'Empty slot'
+  const label = options.label || `Slot ${index + 1}`
+  const slot = el('button', {
+    type: 'button',
+    class: 'mc-slot' + (options.selected ? ' selected' : '') + (item ? '' : ' empty'),
+    'data-slot': String(index),
+    'aria-label': item ? `${label}: ${itemName(item)}${item.count > 1 ? ` ×${item.count}` : ''}` : `${label}: empty`
   })
   if (item) {
     if (item.id) {
@@ -284,14 +295,104 @@ function inventorySlot(index, item, options = {}) {
     slot.addEventListener('pointerleave', hideItemTooltip)
     slot.addEventListener('focus', () => showItemTooltip(item, slot))
     slot.addEventListener('blur', hideItemTooltip)
-    slot.addEventListener('click', (event) => {
-      showItemTooltip(item, slot, event.pointerType === 'mouse' ? { x: event.clientX, y: event.clientY } : null)
-    })
   }
   return slot
 }
 
-function showInventory(snapshot) {
+function inventoryGrid(indexes, options = {}) {
+  return el('div', { class: 'mc-inv-grid' + (options.class ? ` ${options.class}` : ''), role: 'group', 'aria-label': options.ariaLabel || 'Inventory slots' },
+    indexes.map((index, position) => inventorySlot(index, options.slots?.[index], {
+      selected: options.selectedHotbar != null && index >= 36 && index <= 44 && index - 36 === options.selectedHotbar,
+      label: options.labels ? options.labels[position] : undefined
+    })))
+}
+
+function drawInventoryPanel(snapshot, view) {
+  const { slots, selectedHotbar } = snapshot
+  const grid = (indexes, options = {}) => inventoryGrid(indexes, { ...options, slots, selectedHotbar })
+  const model = el('div', { class: 'mc-inv-model' }, [
+    el('span', { class: 'mc-inv-model-name', text: (selectedBot()?.name || 'Player').slice(0, 24) })
+  ])
+  return el('div', { class: 'mc-inv', role: 'group', 'aria-label': 'Player inventory' }, [
+    el('div', { class: 'mc-inv-top' }, [
+      grid(inventoryLayout.armor, { class: 'mc-inv-armor', ariaLabel: 'Armor slots', labels: inventoryLayout.armorLabels }),
+      el('div', { class: 'mc-inv-player' }, [
+        model,
+        inventorySlot(inventoryLayout.offhand, slots[inventoryLayout.offhand], { label: 'Offhand' })
+      ]),
+      el('div', { class: 'mc-inv-crafting' }, [
+        grid(inventoryLayout.crafting, { class: 'mc-inv-craft', ariaLabel: 'Crafting grid', labels: ['Crafting slot 1', 'Crafting slot 2', 'Crafting slot 3', 'Crafting slot 4'] }),
+        inventorySlot(inventoryLayout.result, slots[inventoryLayout.result], { label: 'Crafting result' })
+      ])
+    ]),
+    grid(inventoryLayout.main, { class: 'mc-inv-main', ariaLabel: 'Inventory' }),
+    grid(inventoryLayout.hotbar, { class: 'mc-inv-hotbar', ariaLabel: 'Hotbar' })
+  ])
+}
+
+// The held stack follows the pointer the way the vanilla screen shows the item
+// on the cursor; the text line below the panel carries it on a touch screen.
+let inventoryPointer = null
+let inventoryHeldItem = null
+
+function placeInventoryCursor() {
+  const ghost = $('inventory-cursor')
+  if (!ghost || !inventoryHeldItem || !inventoryPointer) return
+  ghost.hidden = false
+  ghost.style.left = `${Math.max(4, Math.min(inventoryPointer.x - 22, window.innerWidth - 46))}px`
+  ghost.style.top = `${Math.max(4, Math.min(inventoryPointer.y - 22, window.innerHeight - 46))}px`
+}
+
+function positionInventoryCursor(event) {
+  inventoryPointer = { x: event.clientX, y: event.clientY }
+  placeInventoryCursor()
+}
+
+function drawInventoryCursor(item) {
+  const ghost = $('inventory-cursor')
+  if (!ghost) return
+  inventoryHeldItem = item || null
+  if (!item) {
+    ghost.hidden = true
+    ghost.replaceChildren()
+    return
+  }
+  const children = []
+  if (item.id) {
+    const icon = el('img', { class: 'mc-icon', src: `/item-icon/${item.id}.png`, alt: '', draggable: 'false' })
+    icon.addEventListener('error', () => icon.replaceWith(el('span', { class: 'mc-icon-fallback', text: item.name.slice(0, 2) })))
+    children.push(icon)
+  } else {
+    children.push(el('span', { class: 'mc-icon-fallback', text: item.name.slice(0, 2) }))
+  }
+  if (item.count > 1) children.push(el('span', { class: 'mc-count', text: String(item.count) }))
+  ghost.replaceChildren(...children)
+  placeInventoryCursor()
+}
+
+function setInventoryFeedback(message) {
+  const node = $('inventory-feedback')
+  if (node && node.textContent !== message) node.textContent = message
+}
+
+function showInventoryHeld(item) {
+  const node = $('inventory-held')
+  const putBack = $('inventory-return')
+  if (node) {
+    node.hidden = !item
+    if (item) node.textContent = `In hand: ${itemName(item)}${item.count > 1 ? ` ×${item.count}` : ''}`
+  }
+  if (putBack) putBack.hidden = !item
+}
+
+function setInventoryBusy(busy) {
+  const panel = $('inventory-slots')
+  if (!panel) return
+  if (busy) panel.setAttribute('aria-busy', 'true')
+  else panel.removeAttribute('aria-busy')
+}
+
+function showInventory(snapshot, view) {
   const { status, slots, selectedHotbar } = snapshot
   const ready = status === 'ready' && Array.isArray(slots) && slots.length === 46
   const message = ({
@@ -304,17 +405,14 @@ function showInventory(snapshot) {
   })[status] || 'Inventory is unavailable.'
   const note = $('inventory-status')
   if (note.textContent !== (ready ? '' : message)) note.textContent = ready ? '' : message
-  if (!ready) hideItemTooltip()
-  $('inventory-slots').replaceChildren(...(ready ? inventoryGroups.map(([title, indexes, labels]) => {
-    const entries = indexes.map((index, i) => inventorySlot(index, slots[index], {
-      label: labels ? labels[i] : String(i + 1),
-      selected: index >= 36 && index <= 44 && index - 36 === selectedHotbar
-    }))
-    return el('section', { class: 'mc-section' }, [
-      el('h4', { text: title }),
-      el('ol', { class: 'mc-grid' + (labels ? ' compact' : '') }, entries)
-    ])
-  }) : []))
+  const cursor = ready ? snapshot.cursor || null : null
+  showInventoryHeld(cursor)
+  drawInventoryCursor(cursor)
+  if (!ready) {
+    hideItemTooltip()
+    setInventoryBusy(false)
+  }
+  $('inventory-slots').replaceChildren(...(ready ? [drawInventoryPanel(snapshot, view)] : []))
 }
 
 function stopInventoryView() {
@@ -343,6 +441,91 @@ function showInventorySourceStatus(snapshot) {
   }
 }
 
+// One click in the bot's player inventory. The token pins the request to the
+// slot contents the panel was showing, so a click that raced a change is
+// refused by the agent instead of moving the wrong item.
+async function sendInventoryClick(view, slot, button) {
+  if (!view || view.busy || !view.token || !view.botId) return
+  view.busy = true
+  setInventoryBusy(true)
+  hideItemTooltip()
+  setInventoryFeedback(button === 1 ? 'Sending right click…' : 'Sending click…')
+  try {
+    await api(`/api/bots/${encodeURIComponent(view.botId)}/inventory/click`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({ token: view.token, slot, button })
+    })
+    if (inventoryView === view) setInventoryFeedback(button === 1 ? 'Right click sent.' : 'Click sent.')
+  } catch (err) {
+    if (inventoryView === view) {
+      setInventoryFeedback(err.name === 'TimeoutError'
+        ? 'The click timed out. Check the inventory before trying again.'
+        : err.message)
+    }
+  } finally {
+    if (inventoryView === view) {
+      view.token = null
+      view.busy = false
+      setInventoryBusy(false)
+      clearTimeout(view.timer)
+      view.poll()
+    }
+  }
+}
+
+async function sendInventoryReturn(view) {
+  if (!view || view.busy || !view.token || !view.botId) return
+  view.busy = true
+  setInventoryBusy(true)
+  hideItemTooltip()
+  setInventoryFeedback('Putting the held item back…')
+  try {
+    await api(`/api/bots/${encodeURIComponent(view.botId)}/inventory/return`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(8000),
+      body: JSON.stringify({ token: view.token })
+    })
+    if (inventoryView === view) setInventoryFeedback('Held item put back.')
+  } catch (err) {
+    if (inventoryView === view) {
+      setInventoryFeedback(err.name === 'TimeoutError'
+        ? 'The request timed out. Check the inventory before trying again.'
+        : err.message)
+    }
+  } finally {
+    if (inventoryView === view) {
+      view.token = null
+      view.busy = false
+      setInventoryBusy(false)
+      clearTimeout(view.timer)
+      view.poll()
+    }
+  }
+}
+
+$('inventory-slots').addEventListener('click', (event) => {
+  const slot = event.target.closest('button[data-slot]')
+  if (!slot) return
+  sendInventoryClick(inventoryView, Number(slot.dataset.slot), 0)
+})
+
+// Vanilla's right click takes half a stack, places one item or splits a stack.
+$('inventory-slots').addEventListener('contextmenu', (event) => {
+  const slot = event.target.closest('button[data-slot]')
+  if (!slot) return
+  event.preventDefault()
+  sendInventoryClick(inventoryView, Number(slot.dataset.slot), 1)
+})
+
+$('inventory-slots').addEventListener('pointermove', positionInventoryCursor)
+$('inventory-slots').addEventListener('pointerleave', () => {
+  const ghost = $('inventory-cursor')
+  if (ghost) ghost.hidden = true
+})
+
+$('inventory-return').addEventListener('click', () => sendInventoryReturn(inventoryView))
+
 function syncInventoryView() {
   const open = inventoryWorkspaceActive()
   const left = wasInInventory && !open
@@ -354,7 +537,9 @@ function syncInventoryView() {
   stopInventoryView()
   if (!id) return
   showInventory({ status: 'loading' })
-  const view = { id, controller: new AbortController(), timer: null, last: null }
+  setInventoryFeedback('')
+  showInventoryHeld(null)
+  const view = { id, botId: id, controller: new AbortController(), timer: null, last: null, token: null, busy: false, poll: null }
   inventoryView = view
 
   async function poll() {
@@ -371,9 +556,12 @@ function syncInventoryView() {
       snapshot = { status: ({ 403: 'unavailable', 404: 'missing', 503: 'agent-unavailable' })[err.status] || 'unavailable' }
     }
     if (inventoryView !== view) return
+    // The token moves with every inventory change, so it is refreshed even when
+    // the painted slots look the same.
+    view.token = view.busy ? null : snapshot.token || null
     const key = JSON.stringify(snapshot)
     if (key !== view.last) {
-      showInventory(snapshot)
+      showInventory(snapshot, view)
       showInventorySourceStatus(snapshot)
       view.last = key
     }
@@ -381,6 +569,7 @@ function syncInventoryView() {
     view.timer = setTimeout(poll, active ? 1000 : 5000)
   }
 
+  view.poll = poll
   poll()
 }
 
