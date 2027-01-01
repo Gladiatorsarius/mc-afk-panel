@@ -296,7 +296,16 @@ function inventorySlot(index, item, options = {}) {
 function showInventoryAlerts(state) {
   const line = $('inventory-alerts')
   const parts = []
-  if (state?.inventoryFull) parts.push('Inventory full: no free slot left for drops.')
+  if (state?.inventoryFull) {
+    const free = Number.isInteger(state.freeSlots) ? state.freeSlots : null
+    parts.push(free === 0
+      ? 'Inventory full: no free slot left for drops.'
+      : free === 1
+        ? 'Inventory low: 1 free slot left for drops.'
+        : free === null
+          ? 'Inventory low: few free slots left for drops.'
+          : `Inventory low: ${free} free slots left for drops.`)
+  }
   if (Array.isArray(state?.lowDurability)) {
     for (const entry of state.lowDurability.slice(0, 4)) {
       parts.push(`${entry.name || 'Item'} at ${entry.percent}% durability`)
