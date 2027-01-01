@@ -278,5 +278,6 @@ module.exports = {
   packTextures,
   publicUrl,
   privateAddress,
+  centralDirectory,
   MAX_PACK_BYTES
 }
