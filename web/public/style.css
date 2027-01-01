@@ -548,3 +548,6 @@ a { color: var(--accent); }
   .server-menu-slot.mc-slot { width: auto; aspect-ratio: 1; height: auto; }
   .mc-icon { width: 78%; height: 78%; }
 }
+
+.bot-select { margin-right: 2px; }
+#selection-summary { align-self: center; }
