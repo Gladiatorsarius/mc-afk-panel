@@ -175,6 +175,7 @@ function selectBotTab(name) {
     loadBotScripts()
   }
   syncInventoryView()
+  syncPlayersView()
 }
 
 for (const button of document.querySelectorAll('[data-bot-tab]')) {
@@ -406,18 +407,25 @@ function playersWorkspaceActive() {
   return activePanel === 'bots' && botDetailOpen && activeBotTab === 'players' && !!selectedBotId
 }
 
+const PLAYERS_LIST_LIMIT = 50
+
 function showPlayers(snapshot) {
   const status = snapshot?.status
   const ready = status === 'ready'
   const note = ({
     offline: 'Bot is not connected.',
-    loading: 'Loading players…',
+    loading: 'Loading players\u2026',
     missing: 'This bot is no longer available.',
     'agent-unavailable': 'Cannot reach the agent. Players are unavailable.',
     unavailable: 'Could not read the player list.'
   })[status] || (ready ? '' : 'Players are unavailable.')
+  const online = ready ? snapshot.online || [] : []
+  const rows = [...online]
+    .sort((a, b) => (a.distance === null) - (b.distance === null) || (a.distance ?? 0) - (b.distance ?? 0) || a.name.localeCompare(b.name))
+    .slice(0, PLAYERS_LIST_LIMIT)
+  const plural = online.length === 1 ? 'player' : 'players'
   $('players-status').textContent = ready
-    ? `${snapshot.online.length} ${snapshot.online.length === 1 ? 'player' : 'players'} online · proximity radius ${snapshot.radius} blocks`
+    ? `${online.length} ${plural} online \u00b7 proximity radius ${snapshot.radius} blocks` + (online.length > rows.length ? ` \u00b7 showing the ${rows.length} nearest` : '')
     : note
   const nearby = ready ? snapshot.nearby || [] : []
   const line = $('players-nearby')
@@ -426,13 +434,13 @@ function showPlayers(snapshot) {
     ? `Player nearby: ${nearby.map((entry) => `${entry.name} (${entry.distance} blocks)`).join(', ')}`
     : ''
   const watched = new Set((snapshot?.watched || []).filter((entry) => entry.online).map((entry) => entry.name))
-  $('players-list').replaceChildren(...(ready ? snapshot.online.map((entry) => el('div', { class: 'row item' }, [
+  $('players-list').replaceChildren(...(ready ? rows.map((entry) => el('div', { class: 'row item' }, [
     el('strong', { class: 'grow', text: entry.name }),
     el('span', { class: 'muted small', text: [
       entry.distance === null ? 'out of range' : `${entry.distance} blocks`,
       entry.ping === null ? null : `${entry.ping} ms`,
       watched.has(entry.name) ? 'watched' : null
-    ].filter(Boolean).join(' · ') })
+    ].filter(Boolean).join(' \u00b7 ') })
   ])) : []))
 }
 
