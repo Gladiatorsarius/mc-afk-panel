@@ -107,6 +107,17 @@ test('a ZIP64 pack directory is read like any other', () => {
   assert.ok(textures.get('stone').equals(PNG))
 })
 
+// A real server pack ended with bytes that look like an empty end record after
+// the true one; the directory must still be read.
+test('a trailing decoy end record does not hide the real directory', () => {
+  const plain = zip([['assets/minecraft/textures/block/stone.png', PNG, true]])
+  const decoy = Buffer.alloc(22)
+  decoy.writeUInt32LE(0x06054b50, 0)
+  decoy.writeUInt16LE(0xffff, 4)
+  const textures = packTextures(Buffer.concat([plain, decoy]))
+  assert.deepEqual([...textures.keys()], ['stone'])
+})
+
 test('a pack that is not a ZIP is refused', () => {
   assert.throws(() => packTextures(Buffer.from('not a zip at all')), /ZIP/)
 })

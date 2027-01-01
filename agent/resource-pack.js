@@ -80,29 +80,31 @@ async function downloadPack(raw, fetchImpl = fetch) {
 }
 
 function endOfCentralDirectory(buf) {
+  const candidates = []
   const floor = Math.max(0, buf.length - 65557)
   for (let at = buf.length - 22; at >= floor; at--) {
-    if (buf.readUInt32LE(at) === 0x06054b50) return at
+    if (buf.readUInt32LE(at) === 0x06054b50) candidates.push(at)
   }
-  return -1
+  return candidates
 }
 
 // Archives a modern packer writes use ZIP64 even below 4 GiB: the classic
-// record then carries 0xffff placeholders and the real numbers live in the
-// ZIP64 end record the locator points at.
+// record then carries placeholders and the real numbers live in the ZIP64 end
+// record the locator points at. A pack can also end with data that merely
+// looks like an end record, so every candidate is validated by the caller.
 function directoryBounds(buf, end) {
-  let count = buf.readUInt16LE(end + 10)
-  let offset = buf.readUInt32LE(end + 16)
-  const wide = buf.readUInt16LE(end + 4) === 0xffff || buf.readUInt16LE(end + 6) === 0xffff || count === 0xffff || offset === 0xffffffff
-  if (!wide) return { count, offset }
+  const count = buf.readUInt16LE(end + 10)
+  const offset = buf.readUInt32LE(end + 16)
+  const placeholder = count === 0xffff || offset === 0xffffffff || buf.readUInt16LE(end + 4) === 0xffff
+  if (!placeholder) return { count, offset }
   const locator = end - 20
-  if (locator < 0 || buf.readUInt32LE(locator) !== 0x07064b50) throw new Error('Resource pack ZIP directory is corrupt')
+  if (locator < 0 || buf.readUInt32LE(locator) !== 0x07064b50) return { count, offset }
   const record = Number(buf.readBigUInt64LE(locator + 8))
   if (record + 56 > buf.length || buf.readUInt32LE(record) !== 0x06064b50) throw new Error('Resource pack ZIP directory is corrupt')
-  count = Number(buf.readBigUInt64LE(record + 32))
-  offset = Number(buf.readBigUInt64LE(record + 48))
-  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(offset)) throw new Error('Resource pack ZIP directory is corrupt')
-  return { count, offset }
+  const wideCount = Number(buf.readBigUInt64LE(record + 32))
+  const wideOffset = Number(buf.readBigUInt64LE(record + 48))
+  if (!Number.isSafeInteger(wideCount) || !Number.isSafeInteger(wideOffset)) throw new Error('Resource pack ZIP directory is corrupt')
+  return { count: wideCount, offset: wideOffset }
 }
 
 // ZIP64 sizes sit in the entry's extra field, in this order, for each field
@@ -125,10 +127,7 @@ function zip64Extra(buf, at, length, entry) {
   }
 }
 
-function centralDirectory(buf) {
-  const end = endOfCentralDirectory(buf)
-  if (end < 0) throw new Error('Resource pack is not a ZIP archive')
-  const { count, offset } = directoryBounds(buf, end)
+function readEntries(buf, offset, count) {
   if (count > 200000) throw new Error('Resource pack has too many entries')
   const entries = []
   let at = offset
@@ -153,6 +152,23 @@ function centralDirectory(buf) {
     at += 46 + nameLength + extraLength + commentLength
   }
   return entries
+}
+
+function centralDirectory(buf) {
+  const candidates = endOfCentralDirectory(buf)
+  if (!candidates.length) throw new Error('Resource pack is not a ZIP archive')
+  for (const end of candidates) {
+    let bounds
+    try { bounds = directoryBounds(buf, end) } catch { continue }
+    const { count, offset } = bounds
+    if (!Number.isSafeInteger(count) || count < 1 || count > 200000) continue
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset + 4 > buf.length) continue
+    // Only a candidate whose central directory really starts with a directory
+    // entry describes this archive.
+    if (buf.readUInt32LE(offset) !== 0x02014b50) continue
+    try { return readEntries(buf, offset, count) } catch { continue }
+  }
+  throw new Error('Resource pack ZIP directory is corrupt')
 }
 
 function extractEntry(buf, entry) {
