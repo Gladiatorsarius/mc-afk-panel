@@ -160,12 +160,22 @@ function centralDirectory(buf) {
   for (const end of candidates) {
     let bounds
     try { bounds = directoryBounds(buf, end) } catch { continue }
-    const { count, offset } = bounds
-    if (!Number.isSafeInteger(count) || count < 1 || count > 200000) continue
+    let { count, offset } = bounds
+    if (!Number.isSafeInteger(count) || count < 0 || count > 200000) continue
     if (!Number.isSafeInteger(offset) || offset < 0 || offset + 4 > buf.length) continue
     // Only a candidate whose central directory really starts with a directory
     // entry describes this archive.
     if (buf.readUInt32LE(offset) !== 0x02014b50) continue
+    // Some packers leave the entry count empty while writing a real directory;
+    // walk it instead of trusting the field.
+    if (count === 0) {
+      let at = offset
+      while (at + 46 <= buf.length && buf.readUInt32LE(at) === 0x02014b50 && count <= 200000) {
+        at += 46 + buf.readUInt16LE(at + 28) + buf.readUInt16LE(at + 30) + buf.readUInt16LE(at + 32)
+        count++
+      }
+    }
+    if (count === 0) continue
     try { return readEntries(buf, offset, count) } catch { continue }
   }
   throw new Error('Resource pack ZIP directory is corrupt')
