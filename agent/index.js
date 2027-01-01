@@ -896,7 +896,9 @@ async function route(req, res) {
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
+
       let joinCommand, joinDelayMs, extraCommands, webhookUrl, version
+      let watchPlayers, watchRadius
       try {
         joinCommand = cleanCommand(body.joinCommand)
         joinDelayMs = body.joinDelayMs
@@ -917,6 +919,12 @@ async function route(req, res) {
         webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
         if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
         if (webhookUrl) webhooks.validateUrl(webhookUrl)
+        watchPlayers = String(body.watchPlayers == null ? '' : body.watchPlayers).trim()
+        if (watchPlayers.length > 256) throw new Error('watchPlayers is too long')
+        watchRadius = body.watchRadius === undefined ? 16 : body.watchRadius
+        if (!Number.isInteger(watchRadius) || watchRadius < 1 || watchRadius > 128) {
+          throw new Error('watchRadius must be an integer from 1 to 128')
+        }
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
@@ -928,6 +936,8 @@ async function route(req, res) {
         extraCommands,
         antiIdle: body.antiIdle,
         webhookUrl,
+        watchPlayers,
+        watchRadius,
         version
       }
       const saved = saveNow()
@@ -968,6 +978,10 @@ async function route(req, res) {
 
     if (method === 'GET' && url.pathname === `/bots/${bot.id}/inventory`) {
       return sendJson(res, 200, botManager.inventory(bot))
+    }
+
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/players`) {
+      return sendJson(res, 200, botManager.players(bot))
     }
 
     if (parts.length === 3 && parts[2] === 'logs' && method === 'GET') {

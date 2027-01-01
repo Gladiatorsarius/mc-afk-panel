@@ -1,6 +1,7 @@
 'use strict'
 
-const STATE_VERSION = 4
+
+const STATE_VERSION = 5
 
 function defaultBotSettings() {
   return {
@@ -8,6 +9,9 @@ function defaultBotSettings() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+
+    watchPlayers: '',
+    watchRadius: 16,
     version: null
   }
 }
@@ -31,6 +35,11 @@ function migrateBotSettings(state) {
       antiIdle: current.antiIdle !== undefined ? current.antiIdle : legacy.antiIdle === true,
       webhookUrl: current.webhookUrl !== undefined ? current.webhookUrl :
         (typeof legacy.webhookUrl === 'string' ? legacy.webhookUrl : ''),
+
+      watchPlayers: typeof current.watchPlayers === 'string' ? current.watchPlayers :
+        (typeof legacy.watchPlayers === 'string' ? legacy.watchPlayers : defaults.watchPlayers),
+      watchRadius: Number.isInteger(current.watchRadius) ? current.watchRadius :
+        (Number.isInteger(legacy.watchRadius) ? legacy.watchRadius : defaults.watchRadius),
       version: current.version !== undefined ? current.version : defaults.version
     }
     delete bot.settings.detailedLogs
@@ -39,7 +48,7 @@ function migrateBotSettings(state) {
   // version now, so nothing about a server's history decides what they may use.
   for (const server of state.servers || []) delete server.versionCheck
   const settings = { ...legacy }
-  for (const key of ['joinDelayMs', 'extraCommands', 'antiIdle', 'webhookUrl', 'detailedLogs']) delete settings[key]
+  for (const key of ['joinDelayMs', 'extraCommands', 'antiIdle', 'webhookUrl', 'watchPlayers', 'watchRadius', 'detailedLogs']) delete settings[key]
   settings.staggerMs = legacy.staggerMs === undefined ? 2000 : legacy.staggerMs
   state.settings = settings
   state.version = STATE_VERSION

@@ -141,6 +141,7 @@ function showPanel(name) {
   if (name === 'scripts') loadScriptsPanel()
   if (botScriptsVisible()) { renderAttachments(); loadBotScripts() }
   syncInventoryView()
+  syncPlayersView()
 }
 
 for (const button of document.querySelectorAll('[data-panel]')) {
@@ -160,7 +161,7 @@ function renderBotTabs() {
     button.classList.toggle('active', active)
     button.setAttribute('aria-selected', String(active))
   }
-  for (const name of ['overview', 'scripts', 'console', 'inventory', 'menu', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
+  for (const name of ['overview', 'scripts', 'console', 'inventory', 'players', 'menu', 'settings']) $('bot-tab-' + name).hidden = activeBotTab !== name
   syncServerMenu()
 }
 
@@ -387,6 +388,86 @@ function syncInventoryView() {
 document.addEventListener('visibilitychange', syncInventoryView)
 window.addEventListener('pagehide', stopInventoryView)
 window.addEventListener('pageshow', syncInventoryView)
+
+// ---- player watch ----------------------------------------------------------
+
+let playersView = null
+
+function stopPlayersView() {
+  if (!playersView) return
+  const view = playersView
+  playersView = null
+  clearTimeout(view.timer)
+  view.controller.abort()
+  showPlayers({ status: 'loading' })
+}
+
+function playersWorkspaceActive() {
+  return activePanel === 'bots' && botDetailOpen && activeBotTab === 'players' && !!selectedBotId
+}
+
+function showPlayers(snapshot) {
+  const status = snapshot?.status
+  const ready = status === 'ready'
+  const note = ({
+    offline: 'Bot is not connected.',
+    loading: 'Loading players…',
+    missing: 'This bot is no longer available.',
+    'agent-unavailable': 'Cannot reach the agent. Players are unavailable.',
+    unavailable: 'Could not read the player list.'
+  })[status] || (ready ? '' : 'Players are unavailable.')
+  $('players-status').textContent = ready
+    ? `${snapshot.online.length} ${snapshot.online.length === 1 ? 'player' : 'players'} online · proximity radius ${snapshot.radius} blocks`
+    : note
+  const nearby = ready ? snapshot.nearby || [] : []
+  const line = $('players-nearby')
+  line.hidden = nearby.length === 0
+  line.textContent = nearby.length
+    ? `Player nearby: ${nearby.map((entry) => `${entry.name} (${entry.distance} blocks)`).join(', ')}`
+    : ''
+  const watched = new Set((snapshot?.watched || []).filter((entry) => entry.online).map((entry) => entry.name))
+  $('players-list').replaceChildren(...(ready ? snapshot.online.map((entry) => el('div', { class: 'row item' }, [
+    el('strong', { class: 'grow', text: entry.name }),
+    el('span', { class: 'muted small', text: [
+      entry.distance === null ? 'out of range' : `${entry.distance} blocks`,
+      entry.ping === null ? null : `${entry.ping} ms`,
+      watched.has(entry.name) ? 'watched' : null
+    ].filter(Boolean).join(' · ') })
+  ])) : []))
+}
+
+function syncPlayersView() {
+  const open = playersWorkspaceActive()
+  const signedIn = !$('app-view').hidden
+  const id = !document.hidden && signedIn && open ? selectedBotId : null
+  if (id === (playersView?.id ?? null)) return
+  stopPlayersView()
+  if (!id) return
+  showPlayers({ status: 'loading' })
+  const view = { id, controller: new AbortController(), timer: null }
+  playersView = view
+  async function poll() {
+    if (playersView !== view) return
+    let snapshot
+    try {
+      snapshot = await api('/api/bots/' + encodeURIComponent(id) + '/players', {
+        signal: AbortSignal.any([view.controller.signal, AbortSignal.timeout(3000)])
+      })
+    } catch (err) {
+      if (playersView !== view) return
+      if (err.status === 401) return showLogin()
+      snapshot = { status: ({ 403: 'unavailable', 404: 'missing', 503: 'agent-unavailable' })[err.status] || 'unavailable' }
+    }
+    if (playersView !== view) return
+    showPlayers(snapshot)
+    view.timer = setTimeout(poll, snapshot.status === 'ready' ? 2000 : 5000)
+  }
+  poll()
+}
+
+document.addEventListener('visibilitychange', syncPlayersView)
+window.addEventListener('pagehide', stopPlayersView)
+window.addEventListener('pageshow', syncPlayersView)
 
 // ---- login -----------------------------------------------------------------
 
@@ -708,6 +789,9 @@ function renderSettings(bot) {
   $('anti-idle').checked = settings.antiIdle
   $('webhook-enabled').checked = !!settings.webhookUrl
   $('webhook-url').value = settings.webhookUrl
+
+  $('watch-players').value = typeof settings.watchPlayers === 'string' ? settings.watchPlayers : ''
+  $('watch-radius').value = Number.isInteger(settings.watchRadius) ? settings.watchRadius : 16
   toggleSettingFields()
 }
 
@@ -736,7 +820,10 @@ $('settings-form').addEventListener('submit', async (event) => {
         joinDelayMs: $('join-delay-enabled').checked ? Number($('join-delay-ms').value) : null,
         extraCommands: $('extra-commands-enabled').checked ? $('extra-commands').value.split(/\r?\n/) : [],
         antiIdle: $('anti-idle').checked,
-        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : ''
+
+        webhookUrl: $('webhook-enabled').checked ? $('webhook-url').value.trim() : '',
+        watchPlayers: $('watch-players').value.trim(),
+        watchRadius: Number($('watch-radius').value)
       })
     })
     if (!saveReplyMatches(save, selectedBotId, settingsEditRevision)) return

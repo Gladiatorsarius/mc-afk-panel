@@ -156,6 +156,7 @@
               <button type="button" class="tab" data-bot-tab="scripts" role="tab" aria-selected="false" aria-controls="bot-tab-scripts">Scripts</button>
               <button type="button" class="tab" data-bot-tab="console" role="tab" aria-selected="false" aria-controls="bot-tab-console">Console</button>
               <button id="inventory-tab" type="button" class="tab" data-bot-tab="inventory" role="tab" aria-selected="false" aria-controls="bot-tab-inventory">Inventory</button>
+              <button id="players-tab" type="button" class="tab" data-bot-tab="players" role="tab" aria-selected="false" aria-controls="bot-tab-players">Players</button>
               <button type="button" class="tab" data-bot-tab="menu" role="tab" aria-selected="false" aria-controls="bot-tab-menu">Server menu</button>
               <button type="button" class="tab" data-bot-tab="settings" role="tab" aria-selected="false" aria-controls="bot-tab-settings">Bot settings</button>
             </div>
@@ -237,6 +238,14 @@
               <div id="item-tooltip" role="tooltip" hidden></div>
             </section>
 
+            <section id="bot-tab-players" class="card tab-panel players" role="tabpanel" aria-labelledby="players-tab" hidden>
+              <h3>Players</h3>
+              <p class="muted small">Who the server has online right now, and anyone who comes near the bot.</p>
+              <p id="players-status" class="muted" role="status"></p>
+              <p id="players-nearby" class="inventory-alerts" role="status" hidden></p>
+              <div id="players-list" class="list"></div>
+            </section>
+
             <section id="bot-tab-menu" class="card tab-panel" role="tabpanel" aria-label="Server menu" hidden>
               <h3>Server menu</h3>
               <p id="server-menu-status" class="server-menu-title" role="status"></p>
@@ -281,6 +290,13 @@
                     <input id="webhook-url" type="url" maxlength="2048" placeholder="http://127.0.0.1:9000/hook">
                     <button id="test-webhook" type="button" class="ghost">Send test</button>
                   </div>
+                </div>
+
+                <div class="setting-field">
+                  <label for="watch-players">Watch players (comma separated; notify when they join or leave)</label>
+                  <input id="watch-players" type="text" maxlength="256" placeholder="Gladiatorsarius, SuppeKreuz">
+                  <label for="watch-radius">Proximity alert radius (blocks)</label>
+                  <input id="watch-radius" type="number" min="1" max="128" step="1" value="16">
                 </div>
                 <div class="settings-footer">
                   <p class="muted">Anti-idle applies immediately. A different Minecraft version reconnects this bot with it. Other join settings apply on the next join or reconnect.</p>

@@ -62,6 +62,8 @@ function testMigration() {
     assert.equal(bot.settings.webhookUrl, 'http://example.invalid/legacy')
     assert.equal(Object.hasOwn(bot.settings, 'detailedLogs'), false)
     assert.equal(bot.settings.version, null)
+    assert.equal(bot.settings.watchPlayers, '')
+    assert.equal(bot.settings.watchRadius, 16)
   }
   assert.equal(Object.hasOwn(state.servers[0], 'versionCheck'), false, 'the probe snapshot must be dropped')
   assert.notStrictEqual(state.bots[0].settings.extraCommands, state.bots[1].settings.extraCommands)
@@ -73,6 +75,9 @@ function testMigration() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+
+    watchPlayers: '',
+    watchRadius: 16,
     version: null
   })
 

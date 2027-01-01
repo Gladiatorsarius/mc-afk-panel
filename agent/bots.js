@@ -11,6 +11,8 @@ const versions = require('./versions')
 const webhooks = require('./webhooks')
 const { watchPlayerInventory } = require('./inventory')
 
+const players = require('./players')
+
 const TRANSIENT_DELAYS = [30, 60, 120, 300]
 const JOIN_DELAYS = [60, 120, 300]
 const JITTER = 0.2
@@ -55,6 +57,34 @@ function chatKind(position, sender, component) {
 
 // Latest inventory snapshot per live client, filled by watchPlayerInventory.
 const inventorySnapshots = new WeakMap()
+
+// Player watch: latest evaluation per bot, refreshed on a timer so a player
+// coming near or a watched player joining reaches the webhook with the panel
+// closed, and so the panel reads one consistent snapshot.
+const playerStates = new Map()
+const PLAYER_INTERVAL_MS = 5000
+
+function playerSnapshot(client) {
+  const entity = client?.entity
+  const position = entity && entity.position ? entity.position : null
+  const self = position && [position.x, position.y, position.z].every((value) => Number.isFinite(value))
+    ? { x: position.x, y: position.y, z: position.z }
+    : null
+  const list = []
+  for (const [key, player] of Object.entries(client?.players || {})) {
+    if (!player) continue
+    const name = typeof player.username === 'string' && player.username ? player.username : key
+    const at = player.entity && player.entity.position ? player.entity.position : null
+    list.push({
+      name,
+      ping: player.ping,
+      x: at ? at.x : undefined,
+      y: at ? at.y : undefined,
+      z: at ? at.z : undefined
+    })
+  }
+  return { status: entity ? 'ready' : 'loading', selfName: client?.username || null, self, players: list }
+}
 
 class NeedsLoginError extends Error {
   constructor() {
@@ -163,6 +193,25 @@ class BotManager {
     const rt = this.runtime(bot)
     if (rt.bot && rt.status === 'online') return { ...inventorySnapshots.get(rt.bot)(), botStatus: rt.status }
     return { status: rt.status === 'connecting' ? 'loading' : 'offline', botStatus: rt.status }
+  }
+
+  players(bot) {
+    const rt = this.runtime(bot)
+    const radius = Number.isFinite(bot.settings.watchRadius) ? bot.settings.watchRadius : players.DEFAULTS.radius
+    const watch = players.normalizeWatch(bot.settings.watchPlayers)
+    if (rt.status === 'online' && rt.bot) {
+      const state = playerStates.get(bot.id) || players.evaluate(playerSnapshot(rt.bot), { radius, watch })
+      return { ...state, botStatus: rt.status }
+    }
+    return {
+      status: rt.status === 'connecting' ? 'loading' : 'offline',
+      radius,
+      online: [],
+      nearby: [],
+      nearest: null,
+      watched: watch.map((name) => ({ name, online: false, distance: null })),
+      botStatus: rt.status
+    }
   }
 
   addLog(bot, type, text, source = null) {
@@ -387,6 +436,11 @@ class BotManager {
         if (!client) return
         if (rt.windowBinding && rt.windowBinding.generation === generation) rt.windowBinding = null
         if (rt.connectionGeneration === generation && this.scripts) this.scripts.onConnectionEnd(bot, rt, generation)
+        if (rt.playerTimer) {
+          clearInterval(rt.playerTimer)
+          rt.playerTimer = null
+        }
+        playerStates.delete(bot.id)
       }
 
       const finish = (err) => {
@@ -458,6 +512,19 @@ class BotManager {
       inventorySnapshots.set(client, watchPlayerInventory(client, () => {
         if (rt.bot === client) this.inventoryReset({ botId: bot.id })
       }))
+
+      if (rt.playerTimer) clearInterval(rt.playerTimer)
+      rt.playerTimer = setInterval(() => {
+        if (rt.bot !== client || rt.status !== 'online') return
+        const next = players.evaluate(playerSnapshot(client), {
+          radius: bot.settings.watchRadius,
+          watch: bot.settings.watchPlayers
+        })
+        const previous = playerStates.get(bot.id) || null
+        playerStates.set(bot.id, next)
+        for (const change of players.transitions(previous, next)) this.notify(bot, change.event, change.detail)
+      }, PLAYER_INTERVAL_MS)
+      rt.playerTimer.unref?.()
       watchServerMenu(client, version)
 
       // Every bot gets an error handler: one shared event loop means an
