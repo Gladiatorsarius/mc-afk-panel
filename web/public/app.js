@@ -332,16 +332,26 @@ function drawInventoryPanel(snapshot, view) {
 
 // The held stack follows the pointer the way the vanilla screen shows the item
 // on the cursor; the text line below the panel carries it on a touch screen.
-function positionInventoryCursor(event) {
+let inventoryPointer = null
+let inventoryHeldItem = null
+
+function placeInventoryCursor() {
   const ghost = $('inventory-cursor')
-  if (!ghost || ghost.hidden) return
-  ghost.style.left = `${Math.max(4, Math.min(event.clientX - 22, window.innerWidth - 46))}px`
-  ghost.style.top = `${Math.max(4, Math.min(event.clientY - 22, window.innerHeight - 46))}px`
+  if (!ghost || !inventoryHeldItem || !inventoryPointer) return
+  ghost.hidden = false
+  ghost.style.left = `${Math.max(4, Math.min(inventoryPointer.x - 22, window.innerWidth - 46))}px`
+  ghost.style.top = `${Math.max(4, Math.min(inventoryPointer.y - 22, window.innerHeight - 46))}px`
+}
+
+function positionInventoryCursor(event) {
+  inventoryPointer = { x: event.clientX, y: event.clientY }
+  placeInventoryCursor()
 }
 
 function drawInventoryCursor(item) {
   const ghost = $('inventory-cursor')
   if (!ghost) return
+  inventoryHeldItem = item || null
   if (!item) {
     ghost.hidden = true
     ghost.replaceChildren()
@@ -357,6 +367,7 @@ function drawInventoryCursor(item) {
   }
   if (item.count > 1) children.push(el('span', { class: 'mc-count', text: String(item.count) }))
   ghost.replaceChildren(...children)
+  placeInventoryCursor()
 }
 
 function setInventoryFeedback(message) {
