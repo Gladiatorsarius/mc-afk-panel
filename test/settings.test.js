@@ -73,6 +73,10 @@ function testMigration() {
     extraCommands: [],
     antiIdle: false,
     webhookUrl: '',
+    earningsEnabled: false,
+    earningsCommand: '',
+    earningsPattern: '',
+    earningsIntervalSeconds: 300,
     version: null
   })
 

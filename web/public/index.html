@@ -170,6 +170,12 @@
                 <dt>On join</dt><dd id="detail-join">—</dd>
               </dl>
               <p class="error" id="detail-last-error"></p>
+              <section class="earnings" id="earnings-card" hidden>
+                <h4>Earnings</h4>
+                <p id="earnings-summary" class="muted"></p>
+                <svg id="earnings-chart" class="earnings-chart" viewBox="0 0 300 60" preserveAspectRatio="none" role="img" aria-label="Balance over time" hidden></svg>
+                <p id="earnings-error" class="error" role="alert"></p>
+              </section>
               <div class="row detail-actions">
                 <button id="detail-sign-in" type="button" class="ghost" hidden>Sign in</button>
                 <button id="detail-toggle" type="button">Start bot</button>
@@ -281,6 +287,15 @@
                     <input id="webhook-url" type="url" maxlength="2048" placeholder="http://127.0.0.1:9000/hook">
                     <button id="test-webhook" type="button" class="ghost">Send test</button>
                   </div>
+                </div>
+                <div class="check"><input id="earnings-enabled" type="checkbox"><label for="earnings-enabled">Track earnings (run a balance command on a timer)</label></div>
+                <div id="earnings-field" class="setting-field" hidden>
+                  <label for="earnings-command">Command to send (starts with /)</label>
+                  <input id="earnings-command" maxlength="200" placeholder="/balance">
+                  <label for="earnings-pattern">Pattern with one capture group around the amount</label>
+                  <input id="earnings-pattern" maxlength="200" placeholder="balance:? ([\d.,]+)">
+                  <label for="earnings-interval">Seconds between readings (30 to 3600)</label>
+                  <input id="earnings-interval" type="number" min="30" max="3600" step="1" value="300">
                 </div>
                 <div class="settings-footer">
                   <p class="muted">Anti-idle applies immediately. A different Minecraft version reconnects this bot with it. Other join settings apply on the next join or reconnect.</p>

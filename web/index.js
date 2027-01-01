@@ -379,6 +379,9 @@ app.get(/^\/api\/events$/, requirePassiveSession, (req, res) => proxy(req, res, 
 app.get(/^\/api\/bots\/[A-Za-z0-9_-]{1,64}\/inventory$/, requirePassiveSession, (req, res) => {
   proxy(req, res, req.originalUrl.slice(4))
 })
+app.get(/^\/api\/bots\/[A-Za-z0-9_-]{1,64}\/earnings$/, requirePassiveSession, (req, res) => {
+  proxy(req, res, req.originalUrl.slice(4))
+})
 app.get(/^\/api\/bots\/[A-Za-z0-9_-]{1,64}\/logs$/, requirePassiveSession, (req, res) => {
   proxy(req, res, req.originalUrl.slice(4))
 })

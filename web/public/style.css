@@ -548,3 +548,14 @@ a { color: var(--accent); }
   .server-menu-slot.mc-slot { width: auto; aspect-ratio: 1; height: auto; }
   .mc-icon { width: 78%; height: 78%; }
 }
+
+.earnings { margin: .75rem 0; }
+.earnings-chart {
+  width: 100%;
+  height: 60px;
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: .35rem;
+  background: #0d0f14;
+}
+.earnings-chart polyline { fill: none; stroke: #4da3ff; stroke-width: 2; vector-effect: non-scaling-stroke; }

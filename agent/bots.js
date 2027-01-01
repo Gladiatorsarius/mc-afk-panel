@@ -508,6 +508,7 @@ class BotManager {
           if (event) this.scripts.receiveTrigger(bot, generation, event)
         }
         if (text) this.scripts?.noteChatLine?.(bot, generation, text)
+        if (text) this.earnings?.observe(bot.id, text)
         this.addLog(bot, chatKind(position, identity, displayed), text, source)
       })
 
@@ -534,6 +535,7 @@ class BotManager {
           if (rt.bot === client && rt.status === 'online') rt.attempt = 0
         }, ONLINE_RESET_MS)
         client.physicsEnabled = !!bot.settings.antiIdle
+        this.syncEarnings(bot, client)
         this.logBot(bot, `spawned as ${client.username || account.label}`)
         this.notify(bot, 'online', client.username || account.label)
         this.changed()
@@ -715,9 +717,36 @@ class BotManager {
     return pinned === null ? (server && server.version ? server.version : null) : versions.joinVersionFor(pinned)
   }
 
+  // Starts, restarts or stops the earnings tracker to match the saved settings.
+  // A bot that is not online yet simply gets no tracker until it spawns.
+  syncEarnings(bot, client = null) {
+    if (!this.earnings) return
+    const settings = bot.settings || {}
+    const rt = this.runtime(bot)
+    const live = client || (rt.status === 'online' ? rt.bot : null)
+    if (!settings.earningsEnabled || !live) {
+      this.earnings.stop(bot.id)
+      return
+    }
+    try {
+      this.earnings.start(bot.id, {
+        command: settings.earningsCommand,
+        intervalSeconds: settings.earningsIntervalSeconds,
+        pattern: settings.earningsPattern
+      }, (command) => {
+        if (rt.bot !== live || rt.status !== 'online') return false
+        try { live.chat(command); return true } catch { return false }
+      })
+    } catch (error) {
+      this.earnings.stop(bot.id)
+      this.logBot(bot, `earnings tracker not started: ${error.message}`)
+    }
+  }
+
   applySettings(bot, previous = null) {
     const rt = this.runtime(bot)
     if (rt.status === 'online' && rt.bot) rt.bot.physicsEnabled = !!bot.settings.antiIdle
+    this.syncEarnings(bot)
     const before = previous && previous.version !== undefined ? previous.version : null
     const after = bot.settings.version == null ? null : bot.settings.version
     if (previous && before !== after && bot.desiredState === 'running') {

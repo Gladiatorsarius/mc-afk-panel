@@ -13,6 +13,8 @@ const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
 const webhooks = require('./webhooks')
+const earnings = require('./earnings')
+const { createEarningsTracker } = earnings
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
 const ROOT = path.join(__dirname, '..')
@@ -268,6 +270,8 @@ function stateChanged() {
 
 const beforeConnect = qaAccountGuard(process.env.PANEL_QA_PRODUCTION_SOCKET)
 
+const earningsTracker = createEarningsTracker()
+
 const botManager = new BotManager({
   state,
   saveNow,
@@ -279,6 +283,7 @@ const botManager = new BotManager({
   redact,
   beforeConnect
 })
+botManager.earnings = earningsTracker
 
 const scripts = new ScriptManager({
   dir: path.join(DATA_DIR, 'scripts'),
@@ -897,6 +902,7 @@ async function route(req, res) {
       const body = await readJson(req)
       if (isNewerState(state)) return sendJson(res, 409, { error: 'state uses a newer settings format; writes are disabled' })
       let joinCommand, joinDelayMs, extraCommands, webhookUrl, version
+      let earningsEnabled, earningsCommand, earningsPattern, earningsIntervalSeconds
       try {
         joinCommand = cleanCommand(body.joinCommand)
         joinDelayMs = body.joinDelayMs
@@ -917,6 +923,23 @@ async function route(req, res) {
         webhookUrl = String(body.webhookUrl == null ? '' : body.webhookUrl).trim()
         if (webhookUrl.length > 2048) throw new Error('webhook URL is too long')
         if (webhookUrl) webhooks.validateUrl(webhookUrl)
+        earningsEnabled = body.earningsEnabled === true
+        earningsCommand = String(body.earningsCommand == null ? '' : body.earningsCommand).trim()
+        earningsPattern = String(body.earningsPattern == null ? '' : body.earningsPattern).trim()
+        earningsIntervalSeconds = body.earningsIntervalSeconds
+        if (earningsIntervalSeconds === undefined || earningsIntervalSeconds === null) earningsIntervalSeconds = 300
+        // An enabled tracker has to be valid, because it will run unattended.
+        // A disabled one only has to be storable, so half-typed settings save.
+        if (earningsEnabled) {
+          const validated = earnings.validateConfig({ command: earningsCommand, intervalSeconds: earningsIntervalSeconds, pattern: earningsPattern })
+          earningsCommand = validated.command
+        } else {
+          if (earningsCommand.length > 200) throw new Error('earnings command is too long')
+          if (earningsPattern.length > 200) throw new Error('earnings pattern is too long')
+          if (!Number.isInteger(earningsIntervalSeconds) || earningsIntervalSeconds < earnings.MIN_INTERVAL || earningsIntervalSeconds > earnings.MAX_INTERVAL) {
+            throw new Error(`earningsIntervalSeconds must be an integer from ${earnings.MIN_INTERVAL} to ${earnings.MAX_INTERVAL}`)
+          }
+        }
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }
@@ -928,6 +951,10 @@ async function route(req, res) {
         extraCommands,
         antiIdle: body.antiIdle,
         webhookUrl,
+        earningsEnabled,
+        earningsCommand,
+        earningsPattern,
+        earningsIntervalSeconds,
         version
       }
       const saved = saveNow()
@@ -964,6 +991,10 @@ async function route(req, res) {
       log(`bot ${bot.id} removed`)
       stateChanged()
       return sendJson(res, 200, { ok: true })
+    }
+
+    if (method === 'GET' && url.pathname === `/bots/${bot.id}/earnings`) {
+      return sendJson(res, 200, earningsTracker.snapshot(bot.id))
     }
 
     if (method === 'GET' && url.pathname === `/bots/${bot.id}/inventory`) {
