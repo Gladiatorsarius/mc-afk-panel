@@ -54,6 +54,35 @@ function zip(entries) {
   return Buffer.concat([...locals, central, end])
 }
 
+// The same entries behind a ZIP64 end record: the classic record carries
+// placeholders, as archives written by modern packers do.
+function zip64(entries) {
+  const plain = zip(entries)
+  const end = plain.length - 22
+  const central = plain.subarray(end, end + 22)
+  const size = central.readUInt32LE(12)
+  const offset = central.readUInt32LE(16)
+  const record = Buffer.alloc(56)
+  record.writeUInt32LE(0x06064b50, 0)
+  record.writeBigUInt64LE(44n, 4)
+  record.writeUInt16LE(45, 12)
+  record.writeUInt16LE(45, 14)
+  record.writeBigUInt64LE(BigInt(entries.length), 24)
+  record.writeBigUInt64LE(BigInt(entries.length), 32)
+  record.writeBigUInt64LE(BigInt(size), 40)
+  record.writeBigUInt64LE(BigInt(offset), 48)
+  const locator = Buffer.alloc(20)
+  locator.writeUInt32LE(0x07064b50, 0)
+  locator.writeBigUInt64LE(BigInt(plain.length - 22), 8)
+  locator.writeUInt32LE(1, 16)
+  const classic = Buffer.from(central)
+  classic.writeUInt16LE(0xffff, 4)
+  classic.writeUInt16LE(0xffff, 6)
+  classic.writeUInt16LE(0, 8)
+  classic.writeUInt16LE(0, 10)
+  return Buffer.concat([plain.subarray(0, end), record, locator, classic])
+}
+
 const PACK = zip([
   ['pack.mcmeta', Buffer.from('{"pack":{"pack_format":46}}')],
   ['assets/minecraft/textures/block/stone.png', PNG, false],
@@ -67,6 +96,15 @@ test('a pack yields only its block textures', () => {
   const textures = packTextures(PACK)
   assert.deepEqual([...textures.keys()].sort(), ['custom_brick', 'stone'])
   assert.ok(textures.get('custom_brick').equals(PNG))
+})
+
+test('a ZIP64 pack directory is read like any other', () => {
+  const textures = packTextures(zip64([
+    ['assets/minecraft/textures/block/stone.png', PNG, true],
+    ['pack.mcmeta', Buffer.from('{}')]
+  ]))
+  assert.deepEqual([...textures.keys()], ['stone'])
+  assert.ok(textures.get('stone').equals(PNG))
 })
 
 test('a pack that is not a ZIP is refused', () => {

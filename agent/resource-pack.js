@@ -79,31 +79,77 @@ async function downloadPack(raw, fetchImpl = fetch) {
   throw new Error('Resource pack download redirected too many times')
 }
 
-function centralDirectory(buf) {
+function endOfCentralDirectory(buf) {
   const floor = Math.max(0, buf.length - 65557)
-  let end = -1
   for (let at = buf.length - 22; at >= floor; at--) {
-    if (buf.readUInt32LE(at) === 0x06054b50) { end = at; break }
+    if (buf.readUInt32LE(at) === 0x06054b50) return at
   }
+  return -1
+}
+
+// Archives a modern packer writes use ZIP64 even below 4 GiB: the classic
+// record then carries 0xffff placeholders and the real numbers live in the
+// ZIP64 end record the locator points at.
+function directoryBounds(buf, end) {
+  let count = buf.readUInt16LE(end + 10)
+  let offset = buf.readUInt32LE(end + 16)
+  const wide = buf.readUInt16LE(end + 4) === 0xffff || buf.readUInt16LE(end + 6) === 0xffff || count === 0xffff || offset === 0xffffffff
+  if (!wide) return { count, offset }
+  const locator = end - 20
+  if (locator < 0 || buf.readUInt32LE(locator) !== 0x07064b50) throw new Error('Resource pack ZIP directory is corrupt')
+  const record = Number(buf.readBigUInt64LE(locator + 8))
+  if (record + 56 > buf.length || buf.readUInt32LE(record) !== 0x06064b50) throw new Error('Resource pack ZIP directory is corrupt')
+  count = Number(buf.readBigUInt64LE(record + 32))
+  offset = Number(buf.readBigUInt64LE(record + 48))
+  if (!Number.isSafeInteger(count) || !Number.isSafeInteger(offset)) throw new Error('Resource pack ZIP directory is corrupt')
+  return { count, offset }
+}
+
+// ZIP64 sizes sit in the entry's extra field, in this order, for each field
+// that holds the 0xffffffff placeholder.
+function zip64Extra(buf, at, length, entry) {
+  for (let cursor = at; cursor + 4 <= at + length;) {
+    const id = buf.readUInt16LE(cursor)
+    const size = buf.readUInt16LE(cursor + 2)
+    let field = cursor + 4
+    if (id === 0x0001) {
+      for (const key of ['size', 'compressed', 'local']) {
+        if (entry[key] !== 0xffffffff) continue
+        if (field + 8 > cursor + 4 + size) break
+        entry[key] = Number(buf.readBigUInt64LE(field))
+        field += 8
+      }
+      return
+    }
+    cursor += 4 + size
+  }
+}
+
+function centralDirectory(buf) {
+  const end = endOfCentralDirectory(buf)
   if (end < 0) throw new Error('Resource pack is not a ZIP archive')
-  const count = buf.readUInt16LE(end + 10)
-  const offset = buf.readUInt32LE(end + 16)
-  if (count === 0xffff || offset === 0xffffffff) throw new Error('ZIP64 resource packs are not supported')
-  if (count > 65535) throw new Error('Resource pack has too many entries')
+  const { count, offset } = directoryBounds(buf, end)
+  if (count > 200000) throw new Error('Resource pack has too many entries')
   const entries = []
   let at = offset
   for (let index = 0; index < count; index++) {
     if (at + 46 > buf.length || buf.readUInt32LE(at) !== 0x02014b50) throw new Error('Resource pack ZIP directory is corrupt')
-    const flags = buf.readUInt16LE(at + 8)
-    const method = buf.readUInt16LE(at + 10)
-    const compressed = buf.readUInt32LE(at + 20)
-    const size = buf.readUInt32LE(at + 24)
     const nameLength = buf.readUInt16LE(at + 28)
     const extraLength = buf.readUInt16LE(at + 30)
     const commentLength = buf.readUInt16LE(at + 32)
-    const local = buf.readUInt32LE(at + 42)
     if (at + 46 + nameLength > buf.length) throw new Error('Resource pack ZIP directory is corrupt')
-    entries.push({ name: buf.toString('utf8', at + 46, at + 46 + nameLength), flags, method, compressed, size, local })
+    const entry = {
+      name: buf.toString('utf8', at + 46, at + 46 + nameLength),
+      flags: buf.readUInt16LE(at + 8),
+      method: buf.readUInt16LE(at + 10),
+      compressed: buf.readUInt32LE(at + 20),
+      size: buf.readUInt32LE(at + 24),
+      local: buf.readUInt32LE(at + 42)
+    }
+    if (entry.compressed === 0xffffffff || entry.size === 0xffffffff || entry.local === 0xffffffff) {
+      zip64Extra(buf, at + 46 + nameLength, extraLength, entry)
+    }
+    entries.push(entry)
     at += 46 + nameLength + extraLength + commentLength
   }
   return entries
