@@ -231,9 +231,13 @@
             </section>
             <section id="bot-tab-inventory" class="card tab-panel inventory" role="tabpanel" aria-labelledby="inventory-tab" hidden>
               <h3>Player inventory</h3>
-              <p class="muted small">Read-only. The selected hotbar slot is highlighted; tap or hover an item for its tooltip.</p>
+              <p class="muted small">Click an item to pick it up, then click a slot to place or swap it. Right-click picks up half a stack. The selected hotbar slot is highlighted; hover or tap an item for its tooltip.</p>
               <p id="inventory-status" class="muted" role="status"></p>
               <div id="inventory-slots"></div>
+              <p id="inventory-held" class="inventory-held" hidden></p>
+              <p id="inventory-feedback" class="muted small" role="status"></p>
+              <div class="row"><button id="inventory-return" type="button" class="ghost" hidden>Put held item back</button></div>
+              <div id="inventory-cursor" aria-hidden="true" hidden></div>
               <div id="item-tooltip" role="tooltip" hidden></div>
             </section>
 

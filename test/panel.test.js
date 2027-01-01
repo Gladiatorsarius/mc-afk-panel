@@ -310,6 +310,13 @@ async function testPanel() {
     assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, headers: { host: 'not-local.invalid' } })).status, 403)
     assert.equal((await request({ port, path: '/api/bots/no-such-bot/inventory', cookie: cookieA })).status, 404)
     assert.equal((await request({ port, path: inventoryPath, cookie: cookieA, method: 'POST', body: {} })).status, 404)
+    const clickPath = inventoryPath + '/click'
+    assert.equal((await request({ port, path: clickPath, method: 'POST', body: { token: 'ffffffffffffffffffffffff:1', slot: 9 } })).status, 401, 'inventory click bypassed sign-in')
+    assert.equal((await request({ port, path: clickPath, cookie: cookieA, method: 'POST', body: {} })).status, 400, 'inventory click accepted an empty body')
+    assert.equal((await request({ port, path: clickPath, cookie: cookieA, method: 'POST', body: { token: 'nope', slot: 9 } })).status, 400)
+    assert.equal((await request({ port, path: clickPath, cookie: cookieA, method: 'POST', body: { token: 'ffffffffffffffffffffffff:1', slot: 9 } })).status, 409, 'inventory click ran on an offline bot')
+    assert.equal((await request({ port, path: clickPath, cookie: cookieA, method: 'POST', body: { token: 'ffffffffffffffffffffffff:1', slot: 9 }, headers: { origin: 'https://cross-origin.invalid' } })).status, 403)
+    assert.equal((await request({ port, path: '/api/bots/no-such-bot/inventory/click', cookie: cookieA, method: 'POST', body: { token: 'ffffffffffffffffffffffff:1', slot: 9 } })).status, 404)
 
     eventsA = openEvents(port, cookieA)
     eventsB = openEvents(port, cookieB)
@@ -481,6 +488,9 @@ async function testPanel() {
     assert.doesNotMatch(agent.output(), /FAKE_COMMAND_LOG_CONTENT/)
     assert.doesNotMatch(fs.readFileSync(stateFile, 'utf8'), /FAKE_COMMAND_LOG_CONTENT/)
     assert.deepEqual((await request({ port, path: inventoryPath, cookie: cookieB })).data, { status: 'unsupported', botStatus: 'online' })
+    const unsupportedClick = await request({ port, path: clickPath, cookie: cookieB, method: 'POST', body: { token: 'ffffffffffffffffffffffff:1', slot: 9 } })
+    assert.equal(unsupportedClick.status, 409, 'a non-1.21.8 bot accepted an inventory click')
+    assert.match(unsupportedClick.data.error, /1\.21\.8/)
     const stop = await request({ port, path: '/api/bots/bot/stop', method: 'POST', cookie: cookieA, body: {} })
     assert.equal(stop.status, 200, stop.text)
     await waitFor(async () => botState(await state(port, cookieA)).status === 'offline', 'fake bot did not stop')
