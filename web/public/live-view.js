@@ -36,8 +36,12 @@ function createLiveViewUi({ onUnauthorized }) {
     if (!statePill) return
     const manual = mode === 'manual'
     statePill.classList.toggle('manual', manual)
+    // On a phone the pill has to stay one line, so the countdown is shortened.
+    const compact = window.matchMedia('(max-width: 560px)').matches
     modeText.textContent = manual
-      ? 'You are in control' + (secondsLeft > 0 ? ' · script resumes in ' + secondsLeft + 's' : '')
+      ? 'You are in control' + (secondsLeft > 0
+        ? (compact ? ' · ' + secondsLeft + 's' : ' · script resumes in ' + secondsLeft + 's')
+        : '')
       : 'Script in control'
     takeButton.textContent = manual ? 'Return to script' : 'Take control'
   }
