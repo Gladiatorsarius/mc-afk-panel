@@ -13,7 +13,9 @@ const { Schedules } = require('./schedules')
 const { qaAccountGuard } = require('./qa-account')
 const { readServerMenu, clickServerMenu, closeServerMenu } = require('./server-menu')
 const { createLiveView } = require('./live-view')
+const { createControls, MANUAL_IDLE_MS } = require('./live-view-control')
 const liveView = createLiveView()
+const liveControls = createControls()
 const webhooks = require('./webhooks')
 const { STATE_VERSION, defaultBotSettings, isNewerState, migrateBotSettings } = require('./bot-settings')
 
@@ -905,6 +907,31 @@ async function route(req, res) {
         return runtime.status === 'online' ? runtime.bot : null
       })) return sendJson(res, 409, { error: 'Another tab is using Live View' })
       return
+    }
+
+    if (parts.length === 3 && parts[2] === 'control' && method === 'POST') {
+      const body = await readJson(req)
+      if (!state.bots.includes(bot)) return sendJson(res, 404, { error: 'bot not found' })
+      const runtime = botManager.runtime(bot)
+      if (runtime.status !== 'online' || !runtime.bot) return sendJson(res, 409, { error: 'The bot is offline.' })
+      const action = body?.action
+      if (action === 'take-control') {
+        const until = botManager.claimManual(bot.id, MANUAL_IDLE_MS)
+        stateChanged()
+        return sendJson(res, 200, { ok: true, controlMode: 'manual', manualSecondsLeft: Math.ceil((until - Date.now()) / 1000) })
+      }
+      if (action === 'return-to-script') {
+        botManager.releaseManual(bot.id)
+        stateChanged()
+        return sendJson(res, 200, { ok: true, controlMode: 'script' })
+      }
+      const result = liveControls.apply(bot.id, runtime.bot, action, body || {})
+      if (result.ok && (action === 'walk' || action === 'jump' || action === 'look')) {
+        // Any manual move also takes control, so the panel and the agent agree.
+        botManager.claimManual(bot.id, MANUAL_IDLE_MS)
+        stateChanged()
+      }
+      return sendJson(res, result.error ? 400 : 200, result)
     }
 
     if (parts.length === 3 && parts[2] === 'settings' && method === 'PUT') {

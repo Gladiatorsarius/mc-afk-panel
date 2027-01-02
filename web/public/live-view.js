@@ -8,6 +8,17 @@ function createLiveViewUi({ onUnauthorized }) {
   const placeholder = document.getElementById('live-view-placeholder')
   const status = document.getElementById('live-view-status')
   const detail = document.getElementById('live-view-detail')
+  const controls = document.getElementById('live-view-controls')
+  const controlStatus = document.getElementById('live-view-control-status')
+  const stage = document.getElementById('live-view-stage')
+  const statePill = document.getElementById('live-view-control-state')
+  const modeText = document.getElementById('live-view-control-mode')
+  const takeButton = document.getElementById('live-view-take-control')
+  const fullscreenButton = document.getElementById('live-view-fullscreen')
+  const inventoryButton = document.getElementById('live-view-inventory')
+  const inventoryDrawer = document.getElementById('live-view-inventory-drawer')
+  const inventoryClose = document.getElementById('live-view-inventory-close')
+  const inventoryRefresh = document.getElementById('live-view-inventory-refresh')
   let botId = null
   let active = null
   let bundle = null
@@ -19,6 +30,42 @@ function createLiveViewUi({ onUnauthorized }) {
     placeholder.hidden = false
   }
 
+  // Control ownership is owned by the agent; the pill only mirrors what the
+  // agent says, so the panel can never claim control the bot does not have.
+  function renderControlState(mode, secondsLeft) {
+    if (!statePill) return
+    const manual = mode === 'manual'
+    statePill.classList.toggle('manual', manual)
+    // On a phone the pill has to stay one line, so the countdown is shortened.
+    const compact = window.matchMedia('(max-width: 560px)').matches
+    modeText.textContent = manual
+      ? 'You are in control' + (secondsLeft > 0
+        ? (compact ? ' · ' + secondsLeft + 's' : ' · script resumes in ' + secondsLeft + 's')
+        : '')
+      : 'Script in control'
+    takeButton.textContent = manual ? 'Return to script' : 'Take control'
+  }
+
+  async function setControl(action) {
+    if (!botId) return
+    controlStatus.textContent = action === 'take-control' ? 'Taking control…' : 'Returning to script…'
+    try {
+      const response = await fetch(`/api/bots/${encodeURIComponent(botId)}/control`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action })
+      })
+      const data = await response.json().catch(() => ({}))
+      if (data.error) controlStatus.textContent = data.error
+      else {
+        controlStatus.textContent = ''
+        renderControlState(data.controlMode, data.manualSecondsLeft || 0)
+      }
+    } catch {
+      controlStatus.textContent = 'Could not reach the bot.'
+    }
+  }
+
   function release(run) {
     clearTimeout(run.retryTimer)
     run.request?.abort()
@@ -28,12 +75,22 @@ function createLiveViewUi({ onUnauthorized }) {
   }
 
   function stop(title = 'Live View is off', text = 'Start viewing to see the area around this bot.') {
+    if (active && statePill && !statePill.hidden && statePill.classList.contains('manual')) {
+      // Fire and forget: the agent also releases on its own idle timer.
+      setControl('return-to-script')
+    }
     if (active) {
       const run = active
       active = null
       release(run)
     }
     toggle.textContent = 'Start viewing'
+    controls.hidden = true
+    if (statePill) statePill.hidden = true
+    if (fullscreenButton) fullscreenButton.hidden = true
+    if (document.fullscreenElement === stage && document.exitFullscreen) document.exitFullscreen().catch(() => {})
+    setInventory(false)
+    controlStatus.textContent = ''
     announce(title, text)
   }
 
@@ -116,6 +173,7 @@ function createLiveViewUi({ onUnauthorized }) {
           if (end > 1024 * 1024) throw new Error('World frame exceeds limit')
           const frame = JSON.parse(buffer.slice(0, end))
           buffer = buffer.slice(end + 1)
+          if (frame.type === 'camera') run.camera = { yaw: frame.yaw, pitch: frame.pitch }
           if (frame.type === 'reset') {
             ready = frame.status === 'ready'
             if (frame.status === 'unsupported') return stop('This Minecraft version is not supported', `This preview targets 1.21.8. The bot is using ${frame.version}.`)
@@ -134,12 +192,74 @@ function createLiveViewUi({ onUnauthorized }) {
     if (!request.signal.aborted) retry(run)
   }
 
+  // The drawer itself is rendered by the panel script, which owns the inventory
+  // renderer; the live view only opens and closes it.
+  function setInventory(open) {
+    if (!inventoryDrawer) return
+    inventoryDrawer.hidden = !open
+    if (open) document.dispatchEvent(new CustomEvent('panel:live-view-inventory', { detail: { open: true } }))
+  }
+
+  inventoryButton?.addEventListener('click', () => setInventory(inventoryDrawer.hidden))
+  inventoryClose?.addEventListener('click', () => setInventory(false))
+  inventoryRefresh?.addEventListener('click', () => setInventory(true))
+
+  async function sendControl(action, extra = {}) {
+    if (!botId) return
+    controlStatus.textContent = 'Sending…'
+    const labels = { walk: 'Stepped forward.', jump: 'Jumped.', look: 'Turned.', stop: 'Stopped.' }
+    try {
+      const response = await fetch(`/api/bots/${encodeURIComponent(botId)}/control`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(Object.assign({ action }, extra))
+      })
+      const data = await response.json().catch(() => ({}))
+      controlStatus.textContent = data.error || labels[action] || 'Done.'
+    } catch {
+      controlStatus.textContent = 'Could not reach the bot.'
+    }
+  }
+
+  for (const button of document.querySelectorAll('[data-view-move]')) {
+    button.addEventListener('click', () => {
+      const move = button.dataset.viewMove
+      if (move === 'forward') return sendControl('walk')
+      if (move === 'back') return sendControl('back')
+      if (move === 'jump' || move === 'stop') return sendControl(move)
+      const camera = active?.camera
+      const yaw = (camera ? camera.yaw : 0) + (move === 'left' ? Math.PI / 4 : -Math.PI / 4)
+      sendControl('look', { yaw, pitch: camera ? camera.pitch : 0 })
+    })
+  }
+
+  takeButton?.addEventListener('click', () => {
+    const manual = statePill.classList.contains('manual')
+    setControl(manual ? 'return-to-script' : 'take-control')
+  })
+
+  fullscreenButton?.addEventListener('click', () => {
+    if (!stage) return
+    if (document.fullscreenElement === stage) {
+      document.exitFullscreen?.().catch(() => {})
+      return
+    }
+    stage.requestFullscreen?.().catch(() => { controlStatus.textContent = 'Fullscreen is blocked here.' })
+  })
+  document.addEventListener('fullscreenchange', () => {
+    if (fullscreenButton) fullscreenButton.textContent = document.fullscreenElement === stage ? 'Exit fullscreen' : 'Fullscreen'
+  })
+
   toggle.addEventListener('click', () => {
     if (active) return stop()
     if (!botId || document.hidden) return
     const run = { id: botId, retries: 0 }
     active = run
     toggle.textContent = 'Stop viewing'
+    controls.hidden = false
+    if (statePill) statePill.hidden = false
+    if (fullscreenButton) fullscreenButton.hidden = false
+    controlStatus.textContent = ''
     announce('Starting Live View…')
     connect(run)
   })
@@ -151,6 +271,11 @@ function createLiveViewUi({ onUnauthorized }) {
         botId = next
         stop()
       }
+    },
+    // Called on every panel refresh with the selected bot's state.
+    update(bot) {
+      if (!bot || !statePill || statePill.hidden) return
+      renderControlState(bot.controlMode, bot.manualSecondsLeft || 0)
     }
   }
 }

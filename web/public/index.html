@@ -256,16 +256,46 @@
 
             <section id="bot-tab-live-view" class="card tab-panel" role="tabpanel" aria-labelledby="live-view-tab" hidden>
               <div class="live-view-header">
-                <div><h3>Live View</h3><p class="muted small">First-person · Read-only</p></div>
+                <div><h3>Live View</h3><p class="muted small">First-person · controls and view from this page</p></div>
                 <button id="live-view-toggle" type="button">Start viewing</button>
               </div>
-              <div class="live-view-stage">
+              <div id="live-view-stage" class="live-view-stage">
                 <div id="live-view-canvas" hidden></div>
                 <div id="live-view-placeholder" class="live-view-placeholder">
                   <svg viewBox="0 0 56 56" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m28 5 20 11v24L28 51 8 40V16Zm0 22L8 16m20 11 20-11M28 27v24M18 10.5l20 11v12m-30-5.5 20 11 20-11"/></svg>
                   <strong id="live-view-status" role="status">Live View is off</strong>
                   <span id="live-view-detail">Start viewing to see the area around this bot.</span>
                 </div>
+                <div class="live-view-topbar">
+                  <div id="live-view-control-state" class="live-view-state" hidden>
+                    <span id="live-view-control-mode">Script in control</span>
+                    <button type="button" id="live-view-take-control">Take control</button>
+                  </div>
+                  <button type="button" id="live-view-fullscreen" class="live-view-fullscreen" hidden>Fullscreen</button>
+                </div>
+                <div id="live-view-controls" class="live-view-pad" hidden>
+                  <button type="button" class="view-key" data-view-move="left"><span aria-hidden="true">◀</span>turn left</button>
+                  <button type="button" class="view-key" data-view-move="forward"><span aria-hidden="true">▲</span>forward</button>
+                  <button type="button" class="view-key" data-view-move="back"><span aria-hidden="true">▼</span>back</button>
+                  <button type="button" class="view-key" data-view-move="right"><span aria-hidden="true">▶</span>turn right</button>
+                  <span class="view-split" aria-hidden="true"></span>
+                  <button type="button" class="view-key" data-view-move="jump"><span aria-hidden="true">⤒</span>jump</button>
+                  <button type="button" class="view-key view-key-danger" data-view-move="stop"><span aria-hidden="true">■</span>stop</button>
+                  <span class="view-split" aria-hidden="true"></span>
+                  <button type="button" class="view-key" id="live-view-inventory"><span aria-hidden="true">▤</span>inventory</button>
+                </div>
+                <div id="live-view-inventory-drawer" class="live-view-inventory" hidden>
+                  <div class="live-view-inventory-head">
+                    <strong>Inventory</strong>
+                    <span class="row">
+                      <button type="button" id="live-view-inventory-refresh" class="ghost">Refresh</button>
+                      <button type="button" id="live-view-inventory-close" class="ghost">Close</button>
+                    </span>
+                  </div>
+                  <p id="live-view-inventory-status" class="muted small" role="status"></p>
+                  <div id="live-view-inventory-slots"></div>
+                </div>
+                <p id="live-view-control-status" class="live-view-control-status" role="status"></p>
               </div>
               <p class="live-view-footer"><span>Pauses when you leave this tab.</span><span>First target: Minecraft Java 1.21.8</span></p>
             </section>

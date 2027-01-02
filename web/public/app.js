@@ -324,6 +324,55 @@ function showInventory(snapshot) {
   }) : []))
 }
 
+// ---- live view inventory drawer -------------------------------------------
+
+// The live view owns the drawer's open state; the panel owns the renderer, so
+// both the Inventory tab and the drawer draw the same slots.
+let liveViewInventory = null
+
+async function refreshLiveViewInventory() {
+  const drawer = $('live-view-inventory-drawer')
+  if (!drawer || drawer.hidden || !selectedBotId) return
+  const status = $('live-view-inventory-status')
+  const list = $('live-view-inventory-slots')
+  const controller = new AbortController()
+  liveViewInventory = controller
+  status.textContent = 'Loading player inventory…'
+  let snapshot
+  try {
+    snapshot = await api('/api/bots/' + encodeURIComponent(selectedBotId) + '/inventory', { signal: controller.signal })
+  } catch {
+    if (liveViewInventory === controller) status.textContent = 'Could not load the inventory.'
+    return
+  }
+  if (liveViewInventory !== controller) return
+  const ready = snapshot.status === 'ready' && Array.isArray(snapshot.slots) && snapshot.slots.length === 46
+  status.textContent = ready ? '' : (({
+    offline: 'Bot is not connected.',
+    unsupported: 'Inventory is supported for Minecraft 1.21.8 only.',
+    missing: 'This bot is no longer available.'
+  })[snapshot.status] || 'Inventory is unavailable right now.')
+  list.replaceChildren(...(ready ? inventoryGroups.map(([title, indexes, labels]) => {
+    const entries = indexes.map((index, i) => inventorySlot(index, snapshot.slots[index], {
+      label: labels ? labels[i] : String(i + 1),
+      selected: index >= 36 && index <= 44 && index - 36 === snapshot.selectedHotbar
+    }))
+    return el('section', { class: 'mc-section' }, [
+      el('h4', { text: title }),
+      el('ol', { class: 'mc-grid' + (labels ? ' compact' : '') }, entries)
+    ])
+  }) : []))
+}
+
+document.addEventListener('panel:live-view-inventory', (event) => {
+  if (!event.detail?.open) {
+    liveViewInventory?.abort?.()
+    liveViewInventory = null
+    return
+  }
+  refreshLiveViewInventory()
+})
+
 function stopInventoryView() {
   if (!inventoryView) return
   const view = inventoryView
@@ -1121,6 +1170,7 @@ function renderBotDetail() {
   $('detail-join').textContent = bot.joinCommand || 'No primary command'
   $('detail-last-error').textContent = bot.lastError || ''
   $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
+  viewer.update(bot)
   $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
   renderCommandComposer(bot, server)
   if (!settingsDirty) renderSettings(bot)

@@ -142,16 +142,53 @@ class BotManager {
         windowToken: 0,
         scriptRun: null,
         scriptReservation: null,
-        rejoining: false
+        rejoining: false,
+        manualUntil: 0,
+        manualTimer: null
       })
     }
     return this.runtimes.get(bot.id)
   }
 
+  // Manual control from the live view: the panel drives the bot until it says
+  // it is done, or until MANUAL_IDLE_MS passes with no input. A closed tab or a
+  // dropped connection therefore falls back to the script on its own.
+  claimManual(botId, ms) {
+    const rt = this.runtimes.get(botId)
+    if (!rt) return 0
+    const until = Date.now() + ms
+    rt.manualUntil = until
+    if (rt.manualTimer) clearTimeout(rt.manualTimer)
+    rt.manualTimer = setTimeout(() => {
+      if (rt.manualUntil !== until) return
+      rt.manualUntil = 0
+      rt.manualTimer = null
+      this.changed()
+    }, ms)
+    if (rt.manualTimer.unref) rt.manualTimer.unref()
+    return until
+  }
+
+  releaseManual(botId) {
+    const rt = this.runtimes.get(botId)
+    if (!rt) return
+    rt.manualUntil = 0
+    if (rt.manualTimer) clearTimeout(rt.manualTimer)
+    rt.manualTimer = null
+  }
+
+  manualActive(botId) {
+    const rt = this.runtimes.get(botId)
+    return !!rt && rt.manualUntil > Date.now()
+  }
+
   describe(bot) {
     const rt = this.runtime(bot)
+    const manualSeconds = rt.manualUntil > Date.now() ? Math.ceil((rt.manualUntil - Date.now()) / 1000) : 0
     return {
       status: rt.status,
+      controlMode: manualSeconds ? 'manual' : 'script',
+      manualSecondsLeft: manualSeconds,
       attempt: rt.attempt,
       retryAt: rt.retryAt || null,
       lastError: rt.lastError,
@@ -759,7 +796,7 @@ class BotManager {
       const rt = this.runtime(bot)
       if (bot.desiredState !== 'running') continue
       if (rt.status === 'scheduled' && now >= rt.retryAt) this.connect(bot)
-      if (rt.status === 'online' && rt.bot && bot.settings.antiIdle && !rt.scriptRun && !rt.scriptReservation && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
+      if (rt.status === 'online' && rt.bot && bot.settings.antiIdle && !rt.scriptRun && !rt.scriptReservation && !this.manualActive(bot.id) && now - rt.lastLook >= ANTI_IDLE_LOOK_MS) {
         rt.lastLook = now
         try { rt.bot.look(Math.random() * Math.PI * 2, 0, false) } catch {}
       }
