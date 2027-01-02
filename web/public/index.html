@@ -266,11 +266,13 @@
                   <strong id="live-view-status" role="status">Live View is off</strong>
                   <span id="live-view-detail">Start viewing to see the area around this bot.</span>
                 </div>
-                <div id="live-view-control-state" class="live-view-state" hidden>
-                  <span id="live-view-control-mode">Script in control</span>
-                  <button type="button" id="live-view-take-control">Take control</button>
+                <div class="live-view-topbar">
+                  <div id="live-view-control-state" class="live-view-state" hidden>
+                    <span id="live-view-control-mode">Script in control</span>
+                    <button type="button" id="live-view-take-control">Take control</button>
+                  </div>
+                  <button type="button" id="live-view-fullscreen" class="live-view-fullscreen" hidden>Fullscreen</button>
                 </div>
-                <button type="button" id="live-view-fullscreen" class="live-view-fullscreen" hidden>Fullscreen</button>
                 <div id="live-view-controls" class="live-view-pad" hidden>
                   <button type="button" class="view-key" data-view-move="left"><span aria-hidden="true">◀</span>turn left</button>
                   <button type="button" class="view-key" data-view-move="forward"><span aria-hidden="true">▲</span>forward</button>
