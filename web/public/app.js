@@ -1110,6 +1110,12 @@ function renderBotDetail() {
   $('detail-status').textContent = bot.status || 'offline'
   $('detail-uptime').textContent = bot.status === 'online' ? formatDuration(bot.onlineSeconds || 0) : '—'
   $('detail-join').textContent = bot.joinCommand || 'No primary command'
+  $('detail-session-start').textContent = bot.sessionStartedAt ? new Date(bot.sessionStartedAt).toLocaleTimeString() : '—'
+  $('detail-reconnects').textContent = String(bot.reconnects || 0)
+  $('detail-kicks').textContent = String(bot.kicksToday || 0)
+  $('detail-last-kick').textContent = bot.lastKickReason
+    ? bot.lastKickReason + (bot.lastKickAt ? ' · ' + new Date(bot.lastKickAt).toLocaleTimeString() : '')
+    : '—'
   $('detail-last-error').textContent = bot.lastError || ''
   $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
   $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
