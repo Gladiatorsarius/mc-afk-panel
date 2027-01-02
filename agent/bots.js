@@ -18,6 +18,42 @@ const CONNECT_TIMEOUT_MS = 75000
 const ONLINE_RESET_MS = 120000
 const DEFAULT_JOIN_DELAY_MS = 1500
 const ANTI_IDLE_LOOK_MS = 30000
+
+// Session stats are about this agent's run: they reset when the agent restarts.
+function dayKey(at) {
+  return new Date(at).toISOString().slice(0, 10)
+}
+
+function noteSessionStart(stats, at = Date.now()) {
+  if (!stats) return stats
+  if (stats.sessionStartedAt) stats.reconnects = (stats.reconnects || 0) + 1
+  stats.sessionStartedAt = at
+  return stats
+}
+
+function noteKick(stats, reason, at = Date.now()) {
+  if (!stats) return stats
+  const day = dayKey(at)
+  if (stats.kickDay !== day) {
+    stats.kickDay = day
+    stats.kicksToday = 0
+  }
+  stats.kicksToday = (stats.kicksToday || 0) + 1
+  stats.lastKickAt = at
+  stats.lastKickReason = String(reason || '').slice(0, 300)
+  return stats
+}
+
+function sessionStats(stats, now = Date.now()) {
+  const source = stats || {}
+  return {
+    sessionStartedAt: source.sessionStartedAt || null,
+    reconnects: source.reconnects || 0,
+    kicksToday: source.kickDay === dayKey(now) ? source.kicksToday || 0 : 0,
+    lastKickReason: source.lastKickReason || null,
+    lastKickAt: source.lastKickAt || null
+  }
+}
 const LOG_ENTRY_LIMIT = 100
 const LOG_TEXT_LIMIT = 4096
 const CONSOLE_CLOSE_SETTLE_MS = 2000
@@ -142,7 +178,8 @@ class BotManager {
         windowToken: 0,
         scriptRun: null,
         scriptReservation: null,
-        rejoining: false
+        rejoining: false,
+        stats: { sessionStartedAt: 0, reconnects: 0, kickDay: '', kicksToday: 0, lastKickAt: 0, lastKickReason: '' }
       })
     }
     return this.runtimes.get(bot.id)
@@ -155,7 +192,8 @@ class BotManager {
       attempt: rt.attempt,
       retryAt: rt.retryAt || null,
       lastError: rt.lastError,
-      onlineSeconds: rt.status === 'online' && rt.onlineAt ? Math.round((Date.now() - rt.onlineAt) / 1000) : 0
+      onlineSeconds: rt.status === 'online' && rt.onlineAt ? Math.round((Date.now() - rt.onlineAt) / 1000) : 0,
+      ...sessionStats(rt.stats)
     }
   }
 
@@ -483,6 +521,7 @@ class BotManager {
           text = ChatMessage.fromNotch(reason).toString() || text
         } catch {}
         rt.kickDisplay = this.redact(text).slice(0, 300)
+        noteKick(rt.stats, rt.kickDisplay || rt.kickReason)
         this.logBot(bot, `${rt.spawnedThisAttempt ? 'kicked' : 'join rejected'}: ${rt.kickDisplay}`)
       })
 
@@ -527,6 +566,7 @@ class BotManager {
           return
         }
         rt.onlineAt = Date.now()
+        noteSessionStart(rt.stats, rt.onlineAt)
         rt.lastError = null
         rt.lastLook = Date.now()
         clearTimeout(rt.resetTimer)
@@ -792,5 +832,8 @@ module.exports = {
   nextDelay,
   DEFAULT_JOIN_DELAY_MS,
   TRANSIENT_DELAYS,
-  JOIN_DELAYS
+  JOIN_DELAYS,
+  noteSessionStart,
+  noteKick,
+  sessionStats
 }
