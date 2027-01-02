@@ -1,7 +1,7 @@
 'use strict'
 
 const assert = require('assert')
-const { createControls, MIN_INTERVAL, WALK_MS, JUMP_MS } = require('../agent/live-view-control')
+const { createControls, MIN_INTERVAL, WALK_MS, JUMP_MS, MANUAL_IDLE_MS } = require('../agent/live-view-control')
 
 function fakeBot(overrides = {}) {
   const calls = []
@@ -82,5 +82,16 @@ controls.apply('b7', bot, 'walk')
 const cleared = calls.length
 controls.stopAll()
 assert.deepEqual(calls.slice(cleared), [['forward', false]])
+
+// back steps backwards for the same burst as forward
+clock += MIN_INTERVAL + 1
+const backAt = calls.length
+const backed = controls.apply('b8', bot, 'back')
+assert.strictEqual(backed.ok, true)
+assert.strictEqual(backed.duration, WALK_MS)
+assert.deepEqual(calls.slice(backAt), [['back', true]])
+
+// manual control hands the bot back after a bounded idle window
+assert.strictEqual(MANUAL_IDLE_MS, 15000)
 
 console.log('live-view control tests passed')

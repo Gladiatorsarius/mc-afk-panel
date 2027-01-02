@@ -1170,6 +1170,7 @@ function renderBotDetail() {
   $('detail-join').textContent = bot.joinCommand || 'No primary command'
   $('detail-last-error').textContent = bot.lastError || ''
   $('detail-toggle').textContent = bot.desiredState === 'running' ? 'Stop bot' : 'Start bot'
+  viewer.update(bot)
   $('detail-sign-in').hidden = bot.status !== 'needsLogin' || !account
   renderCommandComposer(bot, server)
   if (!settingsDirty) renderSettings(bot)

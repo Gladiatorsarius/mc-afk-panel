@@ -7,8 +7,10 @@ const MIN_INTERVAL = 400 // One action per bot per 400ms.
 const WALK_MS = 700
 const JUMP_MS = 250
 const MAX_LOOK = Math.PI
+// How long manual control survives without input before the script gets the bot back.
+const MANUAL_IDLE_MS = 15000
 
-const STATE = { walk: 'forward', jump: 'jump' }
+const STATE = { walk: 'forward', jump: 'jump', back: 'back' }
 
 function finite(value) {
   return typeof value === 'number' && Number.isFinite(value)
@@ -60,12 +62,13 @@ function createControls({ now = Date.now, setTimer = setTimeout, clearTimer = cl
     if (previous !== undefined && at - previous < MIN_INTERVAL) {
       return { error: 'Slow down: one move every ' + MIN_INTERVAL + 'ms.' }
     }
-    if (action === 'walk' || action === 'jump') {
+    if (action === 'walk' || action === 'jump' || action === 'back') {
       const state = STATE[action]
       if (typeof bot.setControlState !== 'function') return { error: 'This bot cannot be moved.' }
-      start(botId, bot, state, action === 'walk' ? WALK_MS : JUMP_MS)
+      const duration = action === 'jump' ? JUMP_MS : WALK_MS
+      start(botId, bot, state, duration)
       lastAction.set(botId, at)
-      return { ok: true, action, duration: action === 'walk' ? WALK_MS : JUMP_MS }
+      return { ok: true, action, duration }
     }
     if (action === 'look') {
       const { yaw, pitch } = params
@@ -86,4 +89,4 @@ function createControls({ now = Date.now, setTimer = setTimeout, clearTimer = cl
   return { apply, stopAll, release }
 }
 
-module.exports = { createControls, MIN_INTERVAL, WALK_MS, JUMP_MS, VERSION }
+module.exports = { createControls, MIN_INTERVAL, WALK_MS, JUMP_MS, VERSION, MANUAL_IDLE_MS }
